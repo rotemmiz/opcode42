@@ -89,7 +89,7 @@ func (m Model) executeTUICommand(name string) (Model, tea.Cmd) {
 	step := m.scrollLines()
 	switch name {
 	case "session.list":
-		m.modal, m.modalSel = modalSessions, 0
+		m = m.openModal(modalSessions, 0)
 		m = m.rerenderChrome()
 		return m, loadSessionsCmd(m.ctx, m.client)
 	case "session.new":

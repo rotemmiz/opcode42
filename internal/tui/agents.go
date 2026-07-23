@@ -79,12 +79,22 @@ func (m Model) cycleAgent(dir int) Model {
 	if len(list) == 0 {
 		return m
 	}
-	cur := 0
+	cur := -1
 	for i, a := range list {
 		if a.name == m.agent {
 			cur = i
 			break
 		}
+	}
+	if cur < 0 {
+		// Active agent isn't cycleable (e.g. a subagent) — land on the
+		// first/last primary rather than pretending we were already at 0.
+		if dir < 0 {
+			m.agent = list[len(list)-1].name
+		} else {
+			m.agent = list[0].name
+		}
+		return m
 	}
 	next := cur + dir
 	if next < 0 {

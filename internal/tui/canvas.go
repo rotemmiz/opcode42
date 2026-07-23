@@ -249,7 +249,11 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 		}
 		if st := m.toolStageView(sw); st != "" {
 			sh := lipgloss.Height(st)
-			y := m.height - sh - 4
+			footerH := m.footerHeight
+			if footerH < 1 {
+				footerH = lipgloss.Height(m.buildFooter(m.leftColumnWidth()))
+			}
+			y := m.height - footerH - sh
 			if y < 0 {
 				y = 0
 			}

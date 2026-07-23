@@ -4,10 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	"image/png"
 	"os"
 	"os/exec"
 	"runtime"
@@ -179,17 +175,20 @@ close access fileRef
 	if err != nil || len(b) == 0 {
 		return "", nil, false
 	}
-	// Re-encode TIFF→PNG if needed so attachments always get a .png.
-	if !bytes.HasPrefix(b, []byte{0x89, 0x50, 0x4e, 0x47}) {
-		img, _, err := image.Decode(bytes.NewReader(b))
-		if err != nil {
-			return "image/png", b, true // best effort; open whatever we got
-		}
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, img); err != nil {
-			return "image/png", b, true
-		}
-		b = buf.Bytes()
+	pngMagic := []byte{0x89, 0x50, 0x4e, 0x47}
+	if bytes.HasPrefix(b, pngMagic) {
+		return "image/png", b, true
+	}
+	// TIFF (and other) clipboard payloads: convert via sips so we never
+	// label non-PNG bytes as image/png.
+	pngPath := path + ".png"
+	if err := exec.Command("sips", "-s", "format", "png", path, "--out", pngPath).Run(); err != nil {
+		return "", nil, false
+	}
+	defer os.Remove(pngPath)
+	b, err = os.ReadFile(pngPath)
+	if err != nil || !bytes.HasPrefix(b, pngMagic) {
+		return "", nil, false
 	}
 	return "image/png", b, true
 }
