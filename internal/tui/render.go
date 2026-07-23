@@ -202,7 +202,7 @@ func (m Model) renderMessage(msg Message, parts []Part) string {
 
 // errorLine renders an assistant error in red.
 func (m Model) errorLine(e *MsgError) string {
-	return lipgloss.NewStyle().Foreground(m.styles.P.Red).Width(m.contentWidth()).
+	return m.styles.Ink(m.styles.P.Red).Width(m.contentWidth()).
 		Render("⚠ " + e.Name + ": " + e.text())
 }
 
@@ -228,13 +228,14 @@ func (m Model) compactionDivider() string {
 	const title = " Compaction "
 	titleW := lipgloss.Width(title)
 	rule := lipgloss.NormalBorder().Top
+	ink := m.styles.Ink(m.styles.P.BorderActive)
 	if titleW >= w {
-		return lipgloss.NewStyle().Foreground(m.styles.P.BorderActive).Render(truncate(title, w))
+		return ink.Render(truncate(title, w))
 	}
 	left := (w - titleW) / 2
 	right := w - titleW - left
 	line := strings.Repeat(rule, left) + title + strings.Repeat(rule, right)
-	return lipgloss.NewStyle().Foreground(m.styles.P.BorderActive).Render(line)
+	return ink.Render(line)
 }
 
 // prose renders assistant text as styled markdown via glamour (plan 08c M4).
@@ -462,7 +463,7 @@ func (m Model) composerView() string {
 		above = append(above, strings.Join(chips, " "))
 	}
 	if m.shellMode {
-		above = append(above, lipgloss.NewStyle().Foreground(s.P.Red).Render("! shell — enter run · esc cancel"))
+		above = append(above, s.Ink(s.P.Red).Render("! shell — enter run · esc cancel"))
 	}
 
 	innerW := m.composerInnerWidth()
@@ -513,26 +514,30 @@ func (m Model) composerInnerWidth() int {
 // "no model" placeholder so the line is never just the agent name.
 func (m Model) composerModeLine(width int) string {
 	s := m.styles
-	mode := lipgloss.NewStyle().Foreground(m.modeColor(s.P)).Bold(true).Render(m.modeName())
+	elev := s.P.BgElev
+	base := s.Base.Background(elev)
+	dim := s.Dim.Background(elev)
+	faint := s.Faint.Background(elev)
+	mode := s.InkOn(m.modeColor(s.P), elev).Bold(true).Render(m.modeName())
 	left := mode
 	if !m.shellMode && !m.exiting {
 		if m.model.ok() {
-			left += s.Faint.Render(" · ") + s.Base.Render(m.model.Model)
+			left += faint.Render(" · ") + base.Render(m.model.Model)
 			if m.model.Provider != "" {
-				left += " " + s.Faint.Render(m.model.Provider)
+				left += " " + faint.Render(m.model.Provider)
 			}
 			if v := m.model.effectiveVariant(); v != "" {
-				left += s.Faint.Render(" · ") +
-					lipgloss.NewStyle().Foreground(s.P.Amber).Bold(true).Render(v)
+				left += faint.Render(" · ") +
+					s.InkOn(s.P.Amber, elev).Bold(true).Render(v)
 			}
 		} else {
-			left += s.Faint.Render(" · ") + s.Dim.Render("no model")
+			left += faint.Render(" · ") + dim.Render("no model")
 		}
 	}
 	if width < 8 {
 		return left
 	}
-	return lipgloss.NewStyle().Background(s.P.BgElev).Width(width).Render(left)
+	return lipgloss.NewStyle().Background(elev).Width(width).Render(left)
 }
 
 // composerHintLine is the row under the elevated box (opencode prompt status
@@ -554,7 +559,7 @@ func (m Model) composerHintLine(width int) string {
 	default:
 		if m.screen == ScreenSession && m.animating() {
 			frame := spinnerFrames[m.animFrame%len(spinnerFrames)]
-			spinGlyph := lipgloss.NewStyle().Foreground(s.P.Accent()).Render(frame)
+			spinGlyph := s.Ink(s.P.Accent()).Render(frame)
 			left = spinGlyph + " " + scannerFrame("thinking…", m.animFrame, s.P)
 			left += s.Faint.Render("  ") + s.Base.Render("esc") + " " + s.Faint.Render("interrupt")
 		}

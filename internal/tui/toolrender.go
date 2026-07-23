@@ -264,14 +264,14 @@ func (m Model) statusGlyph(status string) (string, lipgloss.Style) {
 	s := m.styles
 	switch status {
 	case "completed":
-		return "✓", lipgloss.NewStyle().Foreground(s.P.Green)
+		return "✓", s.Ink(s.P.Green)
 	case "error":
-		return "✗", lipgloss.NewStyle().Foreground(s.P.Red)
+		return "✗", s.Ink(s.P.Red)
 	case "running":
 		frame := spinnerFrames[m.animFrame%len(spinnerFrames)]
-		return frame, lipgloss.NewStyle().Foreground(s.P.Accent())
+		return frame, s.Ink(s.P.Accent())
 	default: // pending or empty
-		return "•", lipgloss.NewStyle().Foreground(s.P.Amber)
+		return "•", s.Ink(s.P.Amber)
 	}
 }
 
@@ -362,7 +362,7 @@ func (m Model) toolRow(p Part) string {
 
 	// ── Error sub-line ─────────────────────────────────────────────────────────
 	if st.Status == "error" && st.Error != "" {
-		errLine := "  " + lipgloss.NewStyle().Foreground(s.P.Red).
+		errLine := "  " + s.Ink(s.P.Red).
 			Render(truncate(firstLine(st.Error), cw-2))
 		lines = append(lines, errLine)
 	}
@@ -527,14 +527,11 @@ func (m Model) renderTodos(todos []todoItem, contentW int) string {
 		default: // pending
 			glyph, fg = "[ ]", s.P.FgFaint
 		}
-		row := lipgloss.NewStyle().Foreground(fg).Render(glyph) + " " +
-			lipgloss.NewStyle().Foreground(fg).Background(s.P.BgPanel).
-				Width(panelW-4). // 4 = "[✓] "
-				Render(td.Content)
-		// wrap each todo row in BgPanel so the full width is painted
+		// wrap each todo row in BgPanel so the full width is painted; glyph
+		// must also pin BgPanel (Fg-only → black slab on light terminals).
+		inked := s.InkOn(fg, s.P.BgPanel).Render(glyph) + " " + td.Content
 		sb.WriteString("  " + lipgloss.NewStyle().Background(s.P.BgPanel).
-			Width(panelW).Render(lipgloss.NewStyle().Foreground(fg).Render(glyph)+" "+td.Content) + "\n")
-		_ = row // unused; using the combined render above
+			Width(panelW).Render(inked) + "\n")
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }

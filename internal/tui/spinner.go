@@ -305,7 +305,9 @@ func scannerFrame(label string, frame int, p theme.Palette) string {
 	for i, r := range runes {
 		dist := headPos - i
 		col := trailColor(dist, p)
-		sb.WriteString(lipgloss.NewStyle().Foreground(col).Render(string(r)))
+		// Pin stream Bg — Foreground-only cells become black slabs on light
+		// terminals once composed onto the canvas.
+		sb.WriteString(lipgloss.NewStyle().Foreground(col).Background(p.Bg).Render(string(r)))
 	}
 	return sb.String()
 }

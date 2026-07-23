@@ -47,6 +47,38 @@ func TestSectionIsPurpleBold(t *testing.T) {
 	}
 }
 
+func TestTextStylesPinBackground(t *testing.T) {
+	for _, named := range []struct {
+		name string
+		p    Palette
+	}{
+		{"dark", Default()},
+		{"light", Light()},
+	} {
+		s := New(named.p)
+		checks := []struct {
+			label string
+			got   any
+		}{
+			{"Base", s.Base.GetBackground()},
+			{"Dim", s.Dim.GetBackground()},
+			{"Faint", s.Faint.GetBackground()},
+			{"Ghost", s.Ghost.GetBackground()},
+			{"Section", s.Section.GetBackground()},
+			{"Accent", s.Accent.GetBackground()},
+			{"Ink", s.Ink(named.p.Green).GetBackground()},
+		}
+		for _, c := range checks {
+			if c.got != named.p.Bg {
+				t.Errorf("%s %s bg = %v, want %v", named.name, c.label, c.got, named.p.Bg)
+			}
+		}
+		if got := s.InkOn(named.p.Green, named.p.BgPanel).GetBackground(); got != named.p.BgPanel {
+			t.Errorf("%s InkOn bg = %v, want panel %v", named.name, got, named.p.BgPanel)
+		}
+	}
+}
+
 // TestPaletteNoZeroTokens is the M1 contract test: every field in the Diff,
 // Markdown, and Syntax sub-structs plus BorderActive must be non-empty for all
 // registered palettes. M2 (JSON theme loader) relies on this invariant to

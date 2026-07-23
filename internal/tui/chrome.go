@@ -223,6 +223,14 @@ func mcpStatusLabel(status string) string {
 // rather than the terminal default. (plan 08c M8 / Tier 0 fill rule)
 func (m Model) sidebarView() string {
 	s := m.styles
+	// Pin text + dots to BgPanel. Shared Base/Dim/… use stream Bg; on the
+	// light theme that left stream-colored (or, pre-pin, black) slabs inside
+	// the panel for every glyph whose style did not own the surface.
+	panelBg := s.P.BgPanel
+	base := s.Base.Background(panelBg)
+	dim := s.Dim.Background(panelBg)
+	faint := s.Faint.Background(panelBg)
+	section := s.Section.Background(panelBg)
 	var b strings.Builder
 
 	title := "session"
@@ -238,19 +246,19 @@ func (m Model) sidebarView() string {
 
 	// Session title: wrap to content width (opencode wraps; plan 08h H2 — no
 	// needless ellipsis when the panel has room for more lines).
-	b.WriteString(s.Section.Width(sidebarContentWidth).Render(title) + "\n\n")
+	b.WriteString(section.Width(sidebarContentWidth).Render(title) + "\n\n")
 
 	// CONTEXT section — token counts + cost (opencode sidebar scene 06).
-	b.WriteString(s.Dim.Render("CONTEXT") + "\n")
+	b.WriteString(dim.Render("CONTEXT") + "\n")
 	if ss := m.currentSession(); ss != nil && ss.Tokens.Total() > 0 {
 		// Input tokens line.
-		b.WriteString(s.Faint.Render("in  ") + s.Base.Render(humanInt(ss.Tokens.Input)) + "\n")
+		b.WriteString(faint.Render("in  ") + base.Render(humanInt(ss.Tokens.Input)) + "\n")
 		// Output tokens line.
-		b.WriteString(s.Faint.Render("out ") + s.Base.Render(humanInt(ss.Tokens.Output)) + "\n")
+		b.WriteString(faint.Render("out ") + base.Render(humanInt(ss.Tokens.Output)) + "\n")
 		// Total + cost on one line when cost is non-zero.
-		total := s.Base.Render(humanInt(ss.Tokens.Total())) + s.Faint.Render(" total")
+		total := base.Render(humanInt(ss.Tokens.Total())) + faint.Render(" total")
 		if ss.Cost > 0 {
-			total += s.Faint.Render("  ") + s.Dim.Render(fmt.Sprintf("$%.4f", ss.Cost))
+			total += faint.Render("  ") + dim.Render(fmt.Sprintf("$%.4f", ss.Cost))
 		}
 		b.WriteString(total + "\n")
 	} else {
@@ -263,7 +271,7 @@ func (m Model) sidebarView() string {
 		if limit <= 0 {
 			limit = defaultContextLimit
 		}
-		b.WriteString(s.Base.Render("0") + s.Faint.Render(" / "+humanInt(limit)) + "\n")
+		b.WriteString(base.Render("0") + faint.Render(" / "+humanInt(limit)) + "\n")
 	}
 
 	b.WriteString("\n")
@@ -273,14 +281,14 @@ func (m Model) sidebarView() string {
 	// least one server is configured (mirrors the plugin's
 	// `<Show when={list().length > 0}>`).
 	if len(m.mcpServers) > 0 {
-		b.WriteString(s.Dim.Render("MCP") + "\n")
+		b.WriteString(dim.Render("MCP") + "\n")
 		for _, srv := range m.mcpServers {
-			dot := lipgloss.NewStyle().Foreground(mcpDotColor(srv.Status, s.P)).Render("•")
+			dot := s.InkOn(mcpDotColor(srv.Status, s.P), panelBg).Render("•")
 			label := srv.Name
 			if lbl := mcpStatusLabel(srv.Status); lbl != "" {
 				label += "  " + lbl
 			}
-			b.WriteString(dot + " " + s.Base.Render(truncate(label, sidebarWidth-4)) + "\n")
+			b.WriteString(dot + " " + base.Render(truncate(label, sidebarWidth-4)) + "\n")
 		}
 		b.WriteString("\n")
 	}
@@ -289,21 +297,21 @@ func (m Model) sidebarView() string {
 	// LSP client with a connected/error status dot; "servers will activate as
 	// files are read" placeholder when none have spawned yet (lsp is lazy —
 	// see internal/server/lsp_handlers.go).
-	b.WriteString(s.Dim.Render("LSP") + "\n")
+	b.WriteString(dim.Render("LSP") + "\n")
 	if len(m.lspServers) == 0 {
-		b.WriteString(s.Faint.Render("LSPs will activate as files are read") + "\n")
+		b.WriteString(faint.Render("LSPs will activate as files are read") + "\n")
 	} else {
 		for _, it := range m.lspServers {
 			col := s.P.Green
 			if it.Status != "connected" {
 				col = s.P.Red
 			}
-			dot := lipgloss.NewStyle().Foreground(col).Render("•")
+			dot := s.InkOn(col, panelBg).Render("•")
 			label := it.ID
 			if it.Root != "" {
 				label += " " + it.Root
 			}
-			b.WriteString(dot + " " + s.Faint.Render(truncate(label, sidebarWidth-4)) + "\n")
+			b.WriteString(dot + " " + faint.Render(truncate(label, sidebarWidth-4)) + "\n")
 		}
 	}
 
@@ -313,7 +321,7 @@ func (m Model) sidebarView() string {
 	// when completed) + the child's subagentLabel. Omitted when no children.
 	if kids := m.childrenOf(m.cfg.SessionID); len(kids) > 0 {
 		b.WriteString("\n")
-		b.WriteString(s.Dim.Render("AGENTS") + "\n")
+		b.WriteString(dim.Render("AGENTS") + "\n")
 		for _, kid := range kids {
 			status := m.childStatus(kid.ID)
 			var glyph string
@@ -331,9 +339,9 @@ func (m Model) sidebarView() string {
 			default:
 				glyph, col = "•", s.P.FgFaint
 			}
-			dot := lipgloss.NewStyle().Foreground(col).Render(glyph)
+			dot := s.InkOn(col, panelBg).Render(glyph)
 			label := truncate(subagentLabel(kid), sidebarContentWidth-2)
-			b.WriteString(dot + " " + s.Base.Render(label) + "\n")
+			b.WriteString(dot + " " + base.Render(label) + "\n")
 		}
 	}
 
@@ -346,13 +354,13 @@ func (m Model) sidebarView() string {
 	if dir != "" {
 		cwd := truncate(collapseHome(dir), sidebarContentWidth)
 		if br := gitBranch(dir); br != "" {
-			cwd += s.Faint.Render(":") + s.Dim.Render(br)
+			cwd += faint.Render(":") + dim.Render(br)
 			cwd = truncate(cwd, sidebarContentWidth)
 		}
-		foot.WriteString(s.Faint.Render(cwd) + "\n")
+		foot.WriteString(faint.Render(cwd) + "\n")
 	}
-	dot := lipgloss.NewStyle().Foreground(s.P.Green).Render("•")
-	foot.WriteString(dot + " " + s.Base.Bold(true).Render("Opcode42") + s.Faint.Render(" dev") + "\n")
+	dot := s.InkOn(s.P.Green, panelBg).Render("•")
+	foot.WriteString(dot + " " + base.Bold(true).Render("Opcode42") + faint.Render(" dev") + "\n")
 
 	pad := m.height - lipgloss.Height(body) - lipgloss.Height(foot.String())
 	if pad < 0 {

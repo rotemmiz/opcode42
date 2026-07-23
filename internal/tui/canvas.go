@@ -159,6 +159,10 @@ func (m Model) composeCanvas() *lipgloss.Canvas {
 	// which was the "ragged line width" bug). Re-applying the Bg style to
 	// any zero-style cell makes every cell opaque Bg again — the structural
 	// "canvas owns every cell" guarantee.
+	//
+	// Fg-only cells (Foreground set, Bg nil) are NOT IsZero — they were the
+	// light-theme "black slab" bug. Fill nil Bg with theme Bg so every glyph
+	// owns a surface color even when a call site forgot to pin Background.
 	for y := 0; y < m.height; y++ {
 		for x := 0; x < m.width; x++ {
 			c := canvas.CellAt(x, y)
@@ -172,6 +176,8 @@ func (m Model) composeCanvas() *lipgloss.Canvas {
 					c.Content = " "
 					c.Width = 1
 				}
+			} else if c.Style.Bg == nil {
+				c.Style.Bg = m.styles.P.Bg
 			}
 		}
 	}
@@ -468,8 +474,8 @@ func (m Model) splashContent(w, h int) string {
 	if m.err != nil {
 		statusLine = m.err.Error()
 	}
-	status := lipgloss.NewStyle().Foreground(s.P.FgFaint).Width(w).Align(lipgloss.Center).Render(statusLine)
-	hint := lipgloss.NewStyle().Foreground(s.P.FgFaint).Width(w).Align(lipgloss.Center).Render("enter send · ctrl+j newline · ctrl+p commands · ctrl+c quit")
+	status := s.Faint.Width(w).Align(lipgloss.Center).Render(statusLine)
+	hint := s.Faint.Width(w).Align(lipgloss.Center).Render("enter send · ctrl+j newline · ctrl+p commands · ctrl+c quit")
 	blank := lipgloss.NewStyle().Width(w).Render("")
 
 	body := lipgloss.JoinVertical(lipgloss.Left, wordmark, blank, composer, blank, hint, blank, status)

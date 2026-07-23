@@ -494,16 +494,21 @@ type Styles struct {
 }
 
 // New builds the Styles for a palette.
+//
+// Text styles pin Background to the stream Bg. Foreground-only styles write
+// canvas cells with Fg set and Bg nil; composeCanvas only re-fills fully
+// zero styles, so nil-Bg cells render as black slabs on light terminals.
+// Pinning Bg here is the structural fix (light-theme bg-slab audit).
 func New(p Palette) Styles {
 	return Styles{
 		P:         p,
-		Base:      lipgloss.NewStyle().Foreground(p.Fg),
-		Dim:       lipgloss.NewStyle().Foreground(p.FgDim),
-		Faint:     lipgloss.NewStyle().Foreground(p.FgFaint),
-		Ghost:     lipgloss.NewStyle().Foreground(p.FgGhost),
-		Section:   lipgloss.NewStyle().Foreground(p.Purple).Bold(true),
+		Base:      lipgloss.NewStyle().Foreground(p.Fg).Background(p.Bg),
+		Dim:       lipgloss.NewStyle().Foreground(p.FgDim).Background(p.Bg),
+		Faint:     lipgloss.NewStyle().Foreground(p.FgFaint).Background(p.Bg),
+		Ghost:     lipgloss.NewStyle().Foreground(p.FgGhost).Background(p.Bg),
+		Section:   lipgloss.NewStyle().Foreground(p.Purple).Bold(true).Background(p.Bg),
 		Selection: lipgloss.NewStyle().Background(p.SelBg).Foreground(p.SelFg).Bold(true),
-		Accent:    lipgloss.NewStyle().Foreground(p.Accent()),
+		Accent:    lipgloss.NewStyle().Foreground(p.Accent()).Background(p.Bg),
 	}
 }
 
@@ -516,6 +521,20 @@ func New(p Palette) Styles {
 // BgSel for hover rows, or Bg for the base surface.
 func (s Styles) Surface(bg Color) lipgloss.Style {
 	return lipgloss.NewStyle().Background(bg).Foreground(s.P.Fg)
+}
+
+// Ink is foreground-colored text on the stream Bg — use for ad-hoc colored
+// spans (accents, status dots) that previously set Foreground alone and left
+// nil-Bg black slabs on light terminals.
+func (s Styles) Ink(fg Color) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(fg).Background(s.P.Bg)
+}
+
+// InkOn is foreground-colored text on an explicit surface (sidebar panel,
+// composer elev, tool panel). Prefer this inside Surface(...) blocks so text
+// matches the surrounding panel rather than stream Bg.
+func (s Styles) InkOn(fg, bg Color) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(fg).Background(bg)
 }
 
 // DefaultStyles returns the Styles for the default palette.
