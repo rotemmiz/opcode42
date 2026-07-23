@@ -248,31 +248,15 @@ func (m Model) sidebarView() string {
 	// needless ellipsis when the panel has room for more lines).
 	b.WriteString(section.Width(sidebarContentWidth).Render(title) + "\n\n")
 
-	// CONTEXT section — token counts + cost (opencode sidebar scene 06).
+	// CONTEXT section — last-assistant token total + % of context window +
+	// session cost (opencode feature-plugins/sidebar/context.tsx). Not the
+	// session.Tokens in/out aggregates (those can sum many turns into
+	// nonsensical multi-million "in" counts).
 	b.WriteString(dim.Render("CONTEXT") + "\n")
-	if ss := m.currentSession(); ss != nil && ss.Tokens.Total() > 0 {
-		// Input tokens line.
-		b.WriteString(faint.Render("in  ") + base.Render(humanInt(ss.Tokens.Input)) + "\n")
-		// Output tokens line.
-		b.WriteString(faint.Render("out ") + base.Render(humanInt(ss.Tokens.Output)) + "\n")
-		// Total + cost on one line when cost is non-zero.
-		total := base.Render(humanInt(ss.Tokens.Total())) + faint.Render(" total")
-		if ss.Cost > 0 {
-			total += faint.Render("  ") + dim.Render(fmt.Sprintf("$%.4f", ss.Cost))
-		}
-		b.WriteString(total + "\n")
-	} else {
-		// E5: draft (no messages) — show "0 / <limit>" instead of the bare
-		// em-dash placeholder so the gauge reads as a context bar, not a
-		// blank. The limit resolves synchronously from the cached providers
-		// catalog (m.choices); when the cache isn't populated yet or the
-		// active model isn't in it, fall back to a constant default.
-		limit := m.contextLimitForActiveModel()
-		if limit <= 0 {
-			limit = defaultContextLimit
-		}
-		b.WriteString(base.Render("0") + faint.Render(" / "+humanInt(limit)) + "\n")
-	}
+	ctx := m.sidebarContext()
+	b.WriteString(base.Render(humanInt(ctx.tokens)) + faint.Render(" tokens") + "\n")
+	b.WriteString(base.Render(strconv.Itoa(ctx.percent)) + faint.Render("% used") + "\n")
+	b.WriteString(faint.Render(fmt.Sprintf("$%.2f spent", ctx.cost)) + "\n")
 
 	b.WriteString("\n")
 
@@ -347,17 +331,18 @@ func (m Model) sidebarView() string {
 
 	body := b.String()
 
-	// Footer pinned to the bottom: cwd:branch, then green • Opcode42 version
-	// (opencode sidebar footer.tsx:67-77; plan 08h H3). Trailing blank lifts
-	// the block off the terminal floor inside the padded panel.
+	// Footer pinned to the bottom: cwd + branch (wrapped, no ellipsis), then
+	// green • Opcode42 version (opencode sidebar footer.tsx:67-77; plan 08h H3).
+	// Trailing blank lifts the block off the terminal floor inside the padded panel.
 	var foot strings.Builder
 	if dir != "" {
-		cwd := truncate(collapseHome(dir), sidebarContentWidth)
+		cwd := collapseHome(dir)
+		// Wrap path and branch separately so long repos stay readable — never
+		// truncate with "…" (sidebar has vertical room; stream wrap rule).
+		foot.WriteString(faint.Width(sidebarContentWidth).Render(cwd) + "\n")
 		if br := gitBranch(dir); br != "" {
-			cwd += faint.Render(":") + dim.Render(br)
-			cwd = truncate(cwd, sidebarContentWidth)
+			foot.WriteString(dim.Width(sidebarContentWidth).Render(br) + "\n")
 		}
-		foot.WriteString(faint.Render(cwd) + "\n")
 	}
 	dot := s.InkOn(s.P.Green, panelBg).Render("•")
 	// Space + label must own panelBg; an unstyled " " becomes stream-Bg white
@@ -385,12 +370,69 @@ func (m Model) sidebarView() string {
 		Render(panel)
 }
 
-// defaultContextLimit is the fallback context-window size shown in the sidebar
-// gauge when the providers cache is empty (before the first /provider response
-// arrives) or the active model isn't found in it. opencode falls back to the
-// resolved model's limit.context; we fall back to this constant so the gauge
-// is never blank on a draft session (plan 08e §E5).
+// defaultContextLimit is the fallback context-window size used when computing
+// "% used" / the usage chip when the providers cache is empty or the
+// last/active model isn't found. Opencode leaves percent null (renders as 0%)
+// when the model isn't resolved; we keep a denominator so the chip still
+// shows a percent once tokens exist.
 const defaultContextLimit = 128000
+
+// sidebarContextStats is the CONTEXT panel's three numbers (opencode
+// sidebar/context.tsx): token total from the last assistant message with
+// output > 0, percent of that model's context window, and session spend.
+type sidebarContextStats struct {
+	tokens  int
+	percent int
+	cost    float64
+}
+
+// sidebarContext computes the CONTEXT panel stats. tokens = input+output+
+// reasoning+cache on the last assistant turn with output > 0 (not the
+// session-lifetime aggregate — that produced multi-million "in" figures).
+func (m Model) sidebarContext() sidebarContextStats {
+	var cost float64
+	if ss := m.currentSession(); ss != nil {
+		cost = ss.Cost
+	}
+	msgs := m.store.messages[m.cfg.SessionID]
+	var last *Message
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "assistant" && msgs[i].Tokens.Output > 0 {
+			last = &msgs[i]
+			break
+		}
+	}
+	if last == nil {
+		return sidebarContextStats{cost: cost}
+	}
+	tokens := int(last.Tokens.Total())
+	limit := m.contextLimitFor(last.ProviderID, last.ModelID)
+	if limit <= 0 {
+		limit = m.contextLimitForActiveModel()
+	}
+	if limit <= 0 {
+		limit = defaultContextLimit
+	}
+	pct := 0
+	if limit > 0 && tokens > 0 {
+		pct = int(math.Round(float64(tokens) / float64(limit) * 100))
+	}
+	return sidebarContextStats{tokens: tokens, percent: pct, cost: cost}
+}
+
+// contextLimitFor resolves a specific provider/model's context-window size
+// from the cached catalog (opencode looks up last.providerID/modelID).
+func (m Model) contextLimitFor(provider, model string) int {
+	if provider == "" || model == "" {
+		return 0
+	}
+	for _, ch := range m.choices {
+		if ch.Provider == provider && ch.Model == model {
+			return ch.ContextLimit
+		}
+	}
+	return 0
+}
 
 // contextLimitForActiveModel resolves the active model's context-window size
 // from the cached providers catalog (m.choices). Returns 0 when the cache is
@@ -401,45 +443,21 @@ func (m Model) contextLimitForActiveModel() int {
 	if !m.model.ok() {
 		return 0
 	}
-	for _, ch := range m.choices {
-		if ch.Provider == m.model.Provider && ch.Model == m.model.Model {
-			return ch.ContextLimit
-		}
-	}
-	return 0
+	return m.contextLimitFor(m.model.Provider, m.model.Model)
 }
 
 // usageChip formats the opencode prompt usage line (prompt/index.tsx:259-277):
 // "<tokens> (<pct%>) · $<cost>" from the last assistant message with
 // tokens.output > 0 plus the session cost. Empty when nothing to show.
 func (m Model) usageChip() string {
-	msgs := m.store.messages[m.cfg.SessionID]
-	var last *Message
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == "assistant" && msgs[i].Tokens.Output > 0 {
-			last = &msgs[i]
-			break
-		}
-	}
-	if last == nil {
+	ctx := m.sidebarContext()
+	if ctx.tokens <= 0 {
 		return ""
 	}
-	tokens := int(last.Tokens.Total())
-	if tokens <= 0 {
-		return ""
-	}
-	context := formatNumber(tokens)
-	limit := m.contextLimitForActiveModel()
-	if limit <= 0 {
-		limit = defaultContextLimit
-	}
-	if limit > 0 {
-		pct := int(math.Round(float64(tokens) / float64(limit) * 100))
-		context = fmt.Sprintf("%s (%d%%)", formatNumber(tokens), pct)
-	}
+	context := fmt.Sprintf("%s (%d%%)", formatNumber(ctx.tokens), ctx.percent)
 	parts := []string{context}
-	if ss := m.currentSession(); ss != nil && ss.Cost > 0 {
-		parts = append(parts, fmt.Sprintf("$%.4f", ss.Cost))
+	if ctx.cost > 0 {
+		parts = append(parts, fmt.Sprintf("$%.4f", ctx.cost))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -475,6 +493,54 @@ func truncate(s string, n int) string {
 		r = r[:n-1]
 	}
 	return string(r) + "…"
+}
+
+// padRight left-aligns s in a field of width by right-padding with spaces.
+func padRight(s string, width int) string {
+	w := lipgloss.Width(s)
+	if w >= width {
+		return s
+	}
+	return s + strings.Repeat(" ", width-w)
+}
+
+// wrapPlain word-wraps (and hard-breaks) plain text to at most n columns.
+// Unlike truncate, nothing is dropped — chat-stream copy uses this so long
+// paths/commands/prose reflow instead of ending in "…".
+func wrapPlain(s string, n int) string {
+	if n <= 0 {
+		return s
+	}
+	if lipgloss.Width(s) <= n && !strings.Contains(s, "\n") {
+		return s
+	}
+	return lipgloss.Wrap(s, n, "")
+}
+
+// prefixWrap renders prefix + body with body wrapped to the remaining width.
+// Continuation lines are indented to align under the body (after prefix).
+// styleLine styles each wrapped line of body (plain text in, styled out).
+func prefixWrap(prefix, body string, totalWidth int, styleLine func(string) string) string {
+	prefW := lipgloss.Width(prefix)
+	budget := totalWidth - prefW
+	if budget < 1 {
+		budget = 1
+	}
+	lines := strings.Split(wrapPlain(body, budget), "\n")
+	pad := strings.Repeat(" ", prefW)
+	out := make([]string, 0, len(lines))
+	for i, line := range lines {
+		styled := line
+		if styleLine != nil {
+			styled = styleLine(line)
+		}
+		if i == 0 {
+			out = append(out, prefix+styled)
+		} else {
+			out = append(out, pad+styled)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // collapseHome shortens a $HOME-prefixed path to ~/… for the sidebar footer.

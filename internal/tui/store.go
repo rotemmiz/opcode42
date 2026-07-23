@@ -48,11 +48,29 @@ type Message struct {
 	SessionID string    `json:"sessionID"`
 	Role      string    `json:"role"`
 	Error     *MsgError `json:"error,omitempty"`
+	// Agent is the user/assistant agent name (wire `agent`). Used to restore
+	// Build/Plan (etc.) when opening a session — opencode prompt/index.tsx:317-325.
+	Agent string `json:"agent,omitempty"`
+	// Model is the user-message nested model block ({providerID,modelID,variant}).
+	// Assistant messages carry providerID/modelID/variant at the top level instead.
+	Model *MessageModel `json:"model,omitempty"`
+	// ProviderID / ModelID / Variant are assistant-message top-level fields
+	// (openapi AssistantMessage); ignored for display prefs (user Model wins).
+	ProviderID string `json:"providerID,omitempty"`
+	ModelID    string `json:"modelID,omitempty"`
+	Variant    string `json:"variant,omitempty"`
 	// Tokens is the assistant message's cumulative token usage (wire field
 	// `tokens`). User messages carry no tokens — the field stays zero. The
 	// sidebar's context gauge reads the last assistant message's tokens to
 	// populate on session switch before a new turn arrives (plan 08e §E5).
 	Tokens MessageTokens `json:"tokens,omitempty"`
+}
+
+// MessageModel is the user-message model block (openapi UserMessage.model).
+type MessageModel struct {
+	ProviderID string `json:"providerID"`
+	ModelID    string `json:"modelID"`
+	Variant    string `json:"variant,omitempty"`
 }
 
 // MessageTokens mirrors the assistant message's token accounting block

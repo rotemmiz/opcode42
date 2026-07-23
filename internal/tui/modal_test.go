@@ -273,3 +273,23 @@ func TestIsFilterableModal(t *testing.T) {
 		}
 	}
 }
+
+// TestPalette_ScrollKeepsStableHeight pins ctrl+p Commands: scrolling through
+// long labels must not change the panel height (↑/↓ cues reserved; rows truncated).
+func TestPalette_ScrollKeepsStableHeight(t *testing.T) {
+	m := New(Config{URL: "http://x"})
+	m.width, m.height = 120, 40
+	m.modal = modalPalette
+	m.modalSel = 0
+	h0 := lipgloss.Height(m.buildModalPanel().panel)
+	for sel := 0; sel < len(paletteItems); sel++ {
+		m.modalSel = sel
+		h := lipgloss.Height(m.buildModalPanel().panel)
+		if h != h0 {
+			t.Fatalf("palette height changed while scrolling: sel=0 → %d, sel=%d → %d", h0, sel, h)
+		}
+	}
+	if h0 < 16 {
+		t.Fatalf("palette height %d looks too small for a fixed 12-row window", h0)
+	}
+}

@@ -25,6 +25,28 @@ func TestDefaultPaletteMatchesTokens(t *testing.T) {
 	}
 }
 
+func TestOn_PinsTextToSurface(t *testing.T) {
+	s := DefaultStyles()
+	elev := s.P.BgElev
+	ink := s.On(elev)
+	if ink.Bg != elev {
+		t.Fatalf("On.Bg = %v, want elev %v", ink.Bg, elev)
+	}
+	if ink.Base.GetBackground() != elev {
+		t.Fatalf("On.Base bg = %v, want elev", ink.Base.GetBackground())
+	}
+	if ink.Faint.GetBackground() != elev {
+		t.Fatalf("On.Faint bg = %v, want elev", ink.Faint.GetBackground())
+	}
+	if ink.Section.GetBackground() != elev {
+		t.Fatalf("On.Section bg = %v, want elev", ink.Section.GetBackground())
+	}
+	// Stream-pinned styles must stay on stream Bg (regression: On must not mutate s).
+	if s.Base.GetBackground() != s.P.Bg {
+		t.Fatalf("Styles.Base mutated by On: got %v", s.Base.GetBackground())
+	}
+}
+
 func TestSelectionStyleColors(t *testing.T) {
 	s := DefaultStyles()
 	// The canonical cursor row is amber bg + near-black fg, bold.

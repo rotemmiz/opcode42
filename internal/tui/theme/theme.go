@@ -523,6 +523,53 @@ func (s Styles) Surface(bg Color) lipgloss.Style {
 	return lipgloss.NewStyle().Background(bg).Foreground(s.P.Fg)
 }
 
+// SurfaceInk is Base/Dim/Faint/Section/Accent cloned onto an explicit surface
+// background. Nested Render calls keep that bg (lipgloss does not inherit a
+// parent Background), so text on modals/autocomplete/diff panes must use
+// On(surface) instead of the stream-pinned Base/Dim/… styles — otherwise
+// every glyph is a stream-Bg slab on the panel (black-on-charcoal on dark
+// themes, white-on-gray on light).
+type SurfaceInk struct {
+	Bg      Color
+	Base    lipgloss.Style
+	Dim     lipgloss.Style
+	Faint   lipgloss.Style
+	Ghost   lipgloss.Style
+	Section lipgloss.Style
+	Accent  lipgloss.Style
+}
+
+// On returns text styles pinned to bg for content rendered inside a Surface
+// of the same color. Theme-agnostic: pass BgElev for modals/slash, BgPanel
+// for sidebar/tool panels, Bg for fullscreen panes (diff tree).
+func (s Styles) On(bg Color) SurfaceInk {
+	return SurfaceInk{
+		Bg:      bg,
+		Base:    s.Base.Background(bg),
+		Dim:     s.Dim.Background(bg),
+		Faint:   s.Faint.Background(bg),
+		Ghost:   s.Ghost.Background(bg),
+		Section: s.Section.Background(bg),
+		Accent:  s.Accent.Background(bg),
+	}
+}
+
+// Ink is foreground-colored text on this surface (status dots, +/- stats).
+func (si SurfaceInk) Ink(fg Color) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(fg).Background(si.Bg)
+}
+
+// Space is a single space that owns the surface bg (unstyled " " becomes a
+// stream-Bg gap between styled spans).
+func (si SurfaceInk) Space() string {
+	return lipgloss.NewStyle().Background(si.Bg).Render(" ")
+}
+
+// Row pads content to width with the surface background.
+func (si SurfaceInk) Row(width int, content string) string {
+	return lipgloss.NewStyle().Background(si.Bg).Foreground(si.Base.GetForeground()).Width(width).Render(content)
+}
+
 // Ink is foreground-colored text on the stream Bg — use for ad-hoc colored
 // spans (accents, status dots) that previously set Foreground alone and left
 // nil-Bg black slabs on light terminals.

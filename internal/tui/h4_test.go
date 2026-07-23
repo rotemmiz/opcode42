@@ -63,7 +63,7 @@ func TestH4_ModalRowAtY_NoRowsWhenRename(t *testing.T) {
 func TestH4_ModalMouseMotion_UpdatesSel(t *testing.T) {
 	m := New(Config{URL: "http://x"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
-	m.modal, m.modalSel = modalPalette, 0
+	m = m.openModal(modalPalette, 0)
 
 	b := m.buildModalPanel()
 	px, py, ok := centeredCardPos(m.width, m.height, b.panel)
@@ -84,12 +84,39 @@ func TestH4_ModalMouseMotion_UpdatesSel(t *testing.T) {
 	}
 }
 
+// TestH4_ModalMouseMotion_HoverDoesNotScrollWindow pins sticky list windowing:
+// hovering a visible row must not change modalListOff (no recenter scroll).
+func TestH4_ModalMouseMotion_HoverDoesNotScrollWindow(t *testing.T) {
+	m := New(Config{URL: "http://x"})
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = m.openModal(modalPalette, 0)
+	off := m.modalListOff
+
+	b := m.buildModalPanel()
+	px, py, ok := centeredCardPos(m.width, m.height, b.panel)
+	if !ok {
+		t.Fatal("centeredCardPos should succeed")
+	}
+	// Hover several rows within the first window.
+	for i := 1; i < 5; i++ {
+		x, y := px+2, py+2+b.rowFirstLine+i
+		next, _ := step(t, m, tea.MouseMotionMsg{X: x, Y: y})
+		m = next
+		if m.modalListOff != off {
+			t.Fatalf("hover row %d scrolled modalListOff %d → %d", i, off, m.modalListOff)
+		}
+		if m.modalSel != i {
+			t.Fatalf("hover row %d: modalSel=%d", i, m.modalSel)
+		}
+	}
+}
+
 // TestH4_ModalMouseMotion_OutsidePanelIsNoop hovering outside the panel must
 // leave modalSel untouched.
 func TestH4_ModalMouseMotion_OutsidePanelIsNoop(t *testing.T) {
 	m := New(Config{URL: "http://x"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
-	m.modal, m.modalSel = modalPalette, 5
+	m = m.openModal(modalPalette, 5)
 
 	next, _ := step(t, m, tea.MouseMotionMsg{X: 0, Y: 0})
 	if next.modalSel != 5 {
@@ -265,7 +292,7 @@ func TestH4_ModalTakesPriorityOverAutocomplete(t *testing.T) {
 	m := New(Config{URL: "http://x"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
 	m.ac = autocomplete{open: true, mode: acSlash, items: []slashItem{{name: "/new", kind: slashBuiltin}}, sel: 0}
-	m.modal, m.modalSel = modalPalette, 0
+	m = m.openModal(modalPalette, 0)
 
 	b := m.buildModalPanel()
 	px, py, _ := centeredCardPos(m.width, m.height, b.panel)

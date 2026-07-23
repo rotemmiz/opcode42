@@ -57,6 +57,46 @@ func (m Model) agentSelIndex() int {
 	return 0
 }
 
+// cycleableAgents are the agents tab/shift+tab walk (opencode local.tsx:
+// mode !== "subagent" && !hidden). Hidden agents are already dropped by
+// loadAgentsCmd; subagents stay out of the Build↔Plan cycle.
+func (m Model) cycleableAgents() []agentItem {
+	out := make([]agentItem, 0, len(m.agents))
+	for _, a := range m.agents {
+		if a.mode == "subagent" {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// cycleAgent moves ±1 through cycleableAgents (tab / shift+tab /
+// agent.cycle[.reverse]). Empty list leaves the model unchanged so the
+// caller can kick loadAgentsCmd.
+func (m Model) cycleAgent(dir int) Model {
+	list := m.cycleableAgents()
+	if len(list) == 0 {
+		return m
+	}
+	cur := 0
+	for i, a := range list {
+		if a.name == m.agent {
+			cur = i
+			break
+		}
+	}
+	next := cur + dir
+	if next < 0 {
+		next = len(list) - 1
+	}
+	if next >= len(list) {
+		next = 0
+	}
+	m.agent = list[next].name
+	return m
+}
+
 // themeSelIndex is the position of the active theme in the registry.
 func (m Model) themeSelIndex() int {
 	for i, n := range theme.Palettes() {

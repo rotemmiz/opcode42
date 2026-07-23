@@ -423,7 +423,14 @@ func hashText(s string) string {
 // and only re-renders the trailing partial block each frame — avoiding the
 // O(n²) full-text re-parse this path incurs on every delta (plan 17 §D3).
 func (m Model) renderMarkdown(text string) string {
-	width := m.contentWidth()
+	return m.renderMarkdownAt(text, m.contentWidth())
+}
+
+// renderMarkdownAt is renderMarkdown with an explicit wrap width.
+func (m Model) renderMarkdownAt(text string, width int) string {
+	if width < 1 {
+		width = 1
+	}
 	key := mdCacheKey{
 		textHash:  hashText(text),
 		width:     width,
@@ -516,10 +523,17 @@ func (m Model) renderMarkdownUncached(text string, width int) string {
 // markdown_test.go (BenchmarkRenderMarkdown_StreamingPart) exercises the
 // incremental path and asserts sub-quadratic scaling over a growing text.
 func (m Model) renderMarkdownStreaming(partID, text string) string {
+	return m.renderMarkdownStreamingAt(partID, text, m.contentWidth())
+}
+
+// renderMarkdownStreamingAt is the streaming path with an explicit wrap width.
+func (m Model) renderMarkdownStreamingAt(partID, text string, width int) string {
 	if partID == "" {
-		return m.renderMarkdown(text)
+		return m.renderMarkdownAt(text, width)
 	}
-	width := m.contentWidth()
+	if width < 1 {
+		width = 1
+	}
 	stable, streaming := splitMarkdownBlocks(text)
 
 	// Stable blocks: serve from the per-block cache; render on miss.

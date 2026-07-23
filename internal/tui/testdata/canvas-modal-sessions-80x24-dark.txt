@@ -1,4 +1,4 @@
-                                                                                
+  session ses_a                                                                 
                                                                                 
                                                                                 
                                                                                 
@@ -15,10 +15,10 @@
            │                                                        │           
            │  enter open · ctrl+n new · ctrl+d delete · t subtree   │           
            │  · esc close                                           │           
-           │                                                        │           
-           ╰────────────────────────────────────────────────────────╯           
-                                                                                
-                                                                                
-                                                                                
+  ┃        │                                                        │           
+  ┃  Ask an╰────────────────────────────────────────────────────────╯           
+  ┃                                                                             
+  ┃  Build · no model                                                           
+                                                   tab agents  ctrl+p commands  
                                                                                 
                                                                                 

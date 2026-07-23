@@ -124,16 +124,11 @@ func (m Model) composeCanvas() *lipgloss.Canvas {
 	}
 
 	// Collect body + overlay layers and draw them in z-order onto the canvas.
-	// When a centered modal-class overlay (diff/modal) is active the session
-	// body is skipped entirely — matching the v1 renderView switch, which
-	// never rendered the body under a modal. Only the base Bg fill + the
-	// overlay layers compose, so the fully-covered body work is avoided and
-	// no stale body cells leak around the modal.
-	//
-	// Plan 17 §A4: permission/question are footer panels, NOT centered
-	// modals — the body STAYS when only a footer panel is up, so the stream
-	// remains visible above the panel (matching opencode). The body is
-	// skipped only when modalClassActive() is true (diff/modal).
+	// Full-screen overlays (diff reviewer) skip the body. Floating dialogs
+	// (palette, sessions, models, …) keep the session underneath — matching
+	// opencode's DialogSelect, which overlays the live stream rather than
+	// blanking it. Permission/question footer panels also keep the body
+	// (plan 17 §A4).
 	modalClassActive := m.modalClassActive()
 	var layers []*lipgloss.Layer
 	if !modalClassActive {
@@ -240,7 +235,7 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 	// permission/question intercepts keys before the leader check in
 	// Update, so the states are mutually exclusive in practice; the guard
 	// is defensive.
-	if m.leader && !m.modalClassActive() && !m.footerPanelActive() {
+	if m.leader && m.modal == modalNone && !m.modalClassActive() && !m.footerPanelActive() {
 		if wkv := m.whichKeyView(); wkv != "" {
 			layers = append(layers, lipgloss.NewLayer(wkv).
 				X(m.whichKeyLayerX()).
@@ -251,21 +246,14 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 
 	// Modals / blocking overlays. Two placement strategies:
 	//
-	//  - Centered modals (diff, modal): each renderer already centers itself
-	//    via centerScreen / lipgloss.Place, so we place the already-centered
-	//    string directly at (0,0) — no outer Place (that would double-Place).
-	//    The body is skipped upstream (modalClassActive) so the full-screen
-	//    Place string doesn't cover a rendered body.
-	//  - Footer panels (permission, question): plan 17 §B1 — opencode renders
-	//    these as a footer-region panel (bottom of screen), NOT a centered
-	//    modal. The body STAYS so the stream is visible above the panel. The
-	//    panel body (sized innerW × panelH, BgElev bg) is placed at
-	//    X(streamGutter) so the panel surface aligns with the stream surface
-	//    (plan 18 §B2 review fix) and Y = m.height - panelH so it sits at the
-	//    bottom; its blank padding doesn't paint over the body layer above it.
-	//
-	// The renderView priority is preserved (permission > question > diff >
-	// modal); only one is active per the model state.
+	//  - Floating dialogs (palette, sessions, models, …): card-only layer at
+	//    centeredCardPos so the session body stays visible underneath
+	//    (opencode DialogSelect).
+	//  - Full-screen diff: placed at (0,0); body skipped via modalClassActive.
+	//  - Footer panels (permission, question): plan 17 §B1 — bottom of screen
+	//    with the stream still visible above. Placed at X(streamGutter) so the
+	//    panel surface aligns with the stream (plan 18 §B2) and
+	//    Y = m.height - panelH.
 	switch {
 	case m.pendingPermission() != nil:
 		if p := m.permissionView(); p != "" {
@@ -292,8 +280,17 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 			layers = append(layers, lipgloss.NewLayer(d).X(0).Y(0).Z(zModal))
 		}
 	case m.modal != modalNone:
-		if mv := m.modalView(); mv != "" {
-			layers = append(layers, lipgloss.NewLayer(mv).X(0).Y(0).Z(zModal))
+		// Card-only layer at the centered (x,y) — do NOT use centerScreen's
+		// full-frame Place padding, which would paint opaque blank cells over
+		// the session (ctrl+p looked like an empty screen).
+		panel := m.buildModalPanel().panel
+		if panel != "" {
+			if x, y, ok := centeredCardPos(m.width, m.height, panel); ok {
+				layers = append(layers, lipgloss.NewLayer(panel).X(x).Y(y).Z(zModal))
+			} else {
+				// Panel larger than the canvas: fall back to a full-frame place.
+				layers = append(layers, lipgloss.NewLayer(centerScreen(m.width, m.height, panel)).X(0).Y(0).Z(zModal))
+			}
 		}
 	}
 
@@ -305,20 +302,13 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 	return layers
 }
 
-// modalClassActive reports whether any centered modal-class overlay (diff
-// reviewer, or a modal) is currently active. Used by the which-key overlay
-// guard to avoid composing the strip under a modal — the leader and a modal
-// are mutually exclusive in practice (handleLeaderKey clears the leader
-// before opening a modal), but the guard is defensive. Also used by
-// composeCanvas to skip the body layers under a centered modal.
-//
-// Plan 17 §A4: permission/question footer panels are NOT in this set. They
-// are footer panels (footerPanelActive), not centered modals — opencode
-// keeps the stream visible above the footer panel, so the body must NOT be
-// skipped when only a footer panel is up. Only true centered modals (diff,
-// sessions, help, palette, etc.) hide the body.
+// modalClassActive reports whether a full-screen overlay is active and the
+// session body should be skipped. Only the diff reviewer is full-screen —
+// command palette / sessions / models / agents / themes float as a card over
+// the live session (opencode DialogSelect). Permission/question stay footer
+// panels (footerPanelActive). Used by composeCanvas and the which-key guard.
 func (m Model) modalClassActive() bool {
-	return m.diff.open || m.modal != modalNone
+	return m.diff.open
 }
 
 // footerPanelActive reports whether a footer-region panel (permission or
@@ -385,7 +375,7 @@ func (m Model) sessionLayers() []*lipgloss.Layer {
 	// fallback), render it live so the output is still correct.
 	bodyLines := m.bodyLines
 	if len(bodyLines) == 0 {
-		header := m.styles.Section.Render(truncate(m.sessionTitle(m.cfg.SessionID), innerW))
+		header := m.styles.Section.Width(innerW).Render(m.sessionTitle(m.cfg.SessionID))
 		blocks := m.sessionStreamBlocks(m.cfg.SessionID)
 		body := header + "\n\n" + strings.Join(blocks, "\n\n")
 		bodyLines = strings.Split(body, "\n")
@@ -547,9 +537,10 @@ func positionedPopup(content string, x, y, z int) *lipgloss.Layer {
 }
 
 // acPopupX/Y returns the position for the autocomplete popup: just above the
-// composer (the composer is the bottom row of the footer; the popup sits one
-// row above it). The popup is left-aligned with the composer.
-func (m Model) acPopupX() int { return 0 }
+// composer (the composer is the bottom of the footer; the popup sits on top
+// of it). X aligns with the stream/composer column (streamGutter), matching
+// opencode's autocomplete left = anchor.x.
+func (m Model) acPopupX() int { return streamGutter }
 
 func (m Model) acPopupY() int {
 	// Plan 08g: composerView already includes the under-box hint row. Do not

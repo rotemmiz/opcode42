@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"os"
 	"strconv"
 	"strings"
 
@@ -71,6 +72,7 @@ const (
 	paRedo          // messages_redo (08f H1b)
 	paTerminalTitle // terminal.title.toggle (08f H6)
 	paToggleOsc52   // clipboard.osc52.toggle (08f H11 / plan G.13)
+	paToggleMouse   // terminal text selection (disables mouse capture; 08f G.2/G.14)
 
 	// Display toggles (08f H7 / plan G.11 — opencode app.toggle.*).
 	paToggleAnimations       // app.toggle.animations
@@ -119,9 +121,10 @@ var paletteItems = []paletteCmd{
 	{"Open docs", paDocs},
 	{"Refresh sessions", paRefresh},
 	{"Toggle terminal title", paTerminalTitle},
-	{"Toggle OSC 52 clipboard", paToggleOsc52},    // label resolved dynamically — paletteLabel
-	{"Disable animations", paToggleAnimations},    // label resolved dynamically — paletteLabel
-	{"Disable file context", paToggleFileContext}, // label resolved dynamically — paletteLabel
+	{"Toggle OSC 52 clipboard", paToggleOsc52},        // label resolved dynamically — paletteLabel
+	{"Enable terminal text selection", paToggleMouse}, // label resolved dynamically — paletteLabel
+	{"Disable animations", paToggleAnimations},        // label resolved dynamically — paletteLabel
+	{"Disable file context", paToggleFileContext},     // label resolved dynamically — paletteLabel
 	{"Toggle diff file tree", paToggleDiffTree},
 	{"Disable paste summary", paTogglePasteSummary},                   // label resolved dynamically — paletteLabel
 	{"Disable session directory filtering", paToggleSessionDirFilter}, // label resolved dynamically — paletteLabel
@@ -140,6 +143,13 @@ func (m Model) paletteLabel(it paletteCmd) string {
 			return "Disable OSC 52 clipboard"
 		}
 		return "Enable OSC 52 clipboard"
+	case paToggleMouse:
+		// mouseDisabled → native terminal drag-select works (plan 08f G.2
+		// known divergence: Bubble Tea has no in-app selection model).
+		if m.mouseDisabled {
+			return "Disable terminal text selection"
+		}
+		return "Enable terminal text selection"
 	case paToggleAnimations:
 		if m.noAnim {
 			return "Enable animations"
@@ -456,6 +466,52 @@ func (m Model) modalCount() int {
 	return len(rows)
 }
 
+// modalListMaxRows is the visible row budget for windowed list modals
+// (buildModalPanel). Help is unwindowed.
+func (m Model) modalListMaxRows() int {
+	if m.modal == modalHelp {
+		return m.modalCount()
+	}
+	if m.modal == modalConnect {
+		return 10
+	}
+	return 12
+}
+
+// ensureModalListVisible scrolls modalListOff so modalSel stays inside the
+// sticky window. Used by keyboard nav only — mouse hover must not call this
+// (hover only highlights rows already on screen).
+func (m Model) ensureModalListVisible() Model {
+	maxRows := m.modalListMaxRows()
+	n := m.modalCount()
+	if m.modal == modalConnect {
+		n = len(m.discoveredServers)
+	}
+	if n <= maxRows {
+		m.modalListOff = 0
+		return m
+	}
+	if m.modalSel < m.modalListOff {
+		m.modalListOff = m.modalSel
+	}
+	if m.modalSel >= m.modalListOff+maxRows {
+		m.modalListOff = m.modalSel - maxRows + 1
+	}
+	if hi := n - maxRows; m.modalListOff > hi {
+		m.modalListOff = hi
+	}
+	if m.modalListOff < 0 {
+		m.modalListOff = 0
+	}
+	return m
+}
+
+// openModal opens a list modal at sel and resets the sticky list window.
+func (m Model) openModal(kind modalKind, sel int) Model {
+	m.modal, m.modalSel, m.modalListOff = kind, sel, 0
+	return m.ensureModalListVisible()
+}
+
 // modalSelect dispatches the highlighted row.
 func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 	switch m.modal {
@@ -468,26 +524,26 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 		case paNewSession:
 			return m, newSessionCmd(m.ctx, m.client)
 		case paSwitchSession:
-			m.modal, m.modalSel = modalSessions, 0
+			m = m.openModal(modalSessions, 0)
 			return m, loadSessionsCmd(m.ctx, m.client)
 		case paSwitchModel: // open pre-highlighted on the active model, refresh
-			m.modal, m.modalSel = modalModels, m.modelSelIndex()
+			m = m.openModal(modalModels, m.modelSelIndex())
 			return m, loadProvidersCmd(m.ctx, m.client)
 		case paSwitchAgent:
-			m.modal, m.modalSel = modalAgents, m.agentSelIndex()
+			m = m.openModal(modalAgents, m.agentSelIndex())
 			return m, loadAgentsCmd(m.ctx, m.client)
 		case paSwitchTheme:
-			m.modal, m.modalSel = modalThemes, m.themeSelIndex()
+			m = m.openModal(modalThemes, m.themeSelIndex())
 			return m, nil
 		case paTimeline:
-			m.modal, m.modalSel = modalTimeline, 0
+			m = m.openModal(modalTimeline, 0)
 			return m, nil
 		case paUndo:
 			return m.undoLastTurn()
 		case paRedo:
 			return m.redoTurn()
 		case paStatus:
-			m.modal, m.modalSel = modalStatus, 0
+			m = m.openModal(modalStatus, 0)
 			return m, nil
 		case paRename:
 			return m.openRename()
@@ -509,7 +565,7 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			}
 			// DialogForkFromTimeline (plan 08f H9) — pick full session or
 			// an anchored user turn instead of forking immediately.
-			m.modal, m.modalSel = modalFork, 0
+			m = m.openModal(modalFork, 0)
 			return m, nil
 		case paDelete:
 			if m.cfg.SessionID == "" {
@@ -521,18 +577,18 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 		case paTerminal:
 			return m.focusOrOpenPTY()
 		case paVariant:
-			m.modal, m.modalSel = modalVariant, m.variantSelIndex()
+			m = m.openModal(modalVariant, m.variantSelIndex())
 			return m, nil
 		case paStash:
 			return m.stashDraft(), nil
 		case paStashList:
-			m.modal, m.modalSel = modalStash, 0
+			m = m.openModal(modalStash, 0)
 			return m, nil
 		case paMCP:
-			m.modal, m.modalSel = modalMCP, 0
+			m = m.openModal(modalMCP, 0)
 			return m, loadMCPCmd(m.ctx, m.client)
 		case paSkills:
-			m.modal, m.modalSel = modalSkills, 0
+			m = m.openModal(modalSkills, 0)
 			return m, loadSkillsCmd(m.ctx, m.client)
 		case paConnect:
 			m = m.openConnectModal()
@@ -541,7 +597,7 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case paHelp:
-			m.modal, m.modalSel = modalHelp, 0
+			m = m.openModal(modalHelp, 0)
 			return m, nil
 		case paDocs:
 			return m, openDocsCmd()
@@ -571,6 +627,22 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 				m.status = "OSC 52 clipboard: on"
 			} else {
 				m.status = "OSC 52 clipboard: off"
+			}
+			m.persist()
+			return m, nil
+		case paToggleMouse:
+			// Plan 08f G.2: Bubble Tea has no opentui-style selection model;
+			// native terminal drag-select requires mouse capture off (or
+			// Shift+drag while capture is on). OPENCODE_DISABLE_MOUSE wins.
+			if os.Getenv("OPENCODE_DISABLE_MOUSE") != "" {
+				m.status = "mouse capture forced off (OPENCODE_DISABLE_MOUSE)"
+				return m, nil
+			}
+			m.mouseDisabled = !m.mouseDisabled
+			if m.mouseDisabled {
+				m.status = "text selection: on (drag to select; clicks/hover off)"
+			} else {
+				m.status = "text selection: off (Shift+drag still selects)"
 			}
 			m.persist()
 			return m, nil
@@ -710,7 +782,7 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			// DialogMessage (plan 08f H9) — open revert/copy/fork actions
 			// for the selected user turn (opencode dialog-timeline.tsx).
 			m.messageActionID = items[m.modalSel].messageID
-			m.modal, m.modalSel = modalMessage, 0
+			m = m.openModal(modalMessage, 0)
 			return m, nil
 		}
 		m.modal = modalNone
@@ -839,6 +911,7 @@ type modalPanelBuild struct {
 // out of sync.
 func (m Model) buildModalPanel() modalPanelBuild {
 	s := m.styles
+	ink := s.On(s.P.BgElev) // all nested text must pin BgElev (not stream Bg)
 
 	// innerWidth is the usable content width inside Padding(1,2): width - 2*2 = width-4.
 	// All rows are padded/truncated to innerWidth for uniform background fill.
@@ -851,18 +924,18 @@ func (m Model) buildModalPanel() modalPanelBuild {
 	// background so every trailing cell is painted. Each call returns a string
 	// whose visible width == innerWidth. (plan 08c M8)
 	surfaceRow := func(content string) string {
-		return s.Surface(s.P.BgElev).Width(innerWidth).Render(content)
+		return ink.Row(innerWidth, content)
 	}
 
 	// The rename overlay is a single text field, not a list — no selectable
 	// rows to hover/click.
 	if m.modal == modalRename {
 		body := lipgloss.JoinVertical(lipgloss.Left,
-			surfaceRow(s.Section.Render("Rename session")),
+			surfaceRow(ink.Section.Render("Rename session")),
 			surfaceRow(""),
 			m.renameInput.View(),
 			surfaceRow(""),
-			surfaceRow(s.Faint.Render("enter save · esc cancel")),
+			surfaceRow(ink.Faint.Render("enter save · esc cancel")),
 		)
 		panel := lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -881,20 +954,20 @@ func (m Model) buildModalPanel() modalPanelBuild {
 	// m.connectFieldFocus tracks which side owns the cursor.
 	if m.modal == modalConnect {
 		var lines []string
-		lines = append(lines, surfaceRow(s.Section.Render("Connect")))
+		lines = append(lines, surfaceRow(ink.Section.Render("Connect")))
 		lines = append(lines, surfaceRow(""))
-		lines = append(lines, surfaceRow(s.Faint.Render("Daemon URL")))
+		lines = append(lines, surfaceRow(ink.Faint.Render("Daemon URL")))
 		lines = append(lines, m.connectURLInput.View())
 		lines = append(lines, surfaceRow(""))
-		lines = append(lines, surfaceRow(s.Faint.Render("Nearby servers")))
+		lines = append(lines, surfaceRow(ink.Faint.Render("Nearby servers")))
 		var rowFirstLine, start, end int
 		if len(m.discoveredServers) == 0 {
-			lines = append(lines, surfaceRow(s.Faint.Render("(browsing…)")))
+			lines = append(lines, surfaceRow(ink.Faint.Render("(browsing…)")))
 		} else {
 			const maxRows = 10
-			start, end = windowAround(m.modalSel, len(m.discoveredServers), maxRows)
+			start, end = windowFrom(m.modalListOff, len(m.discoveredServers), maxRows)
 			if start > 0 {
-				lines = append(lines, surfaceRow(s.Faint.Render("↑ more")))
+				lines = append(lines, surfaceRow(ink.Faint.Render("↑ more")))
 			}
 			rowFirstLine = len(lines)
 			for i := start; i < end; i++ {
@@ -902,15 +975,15 @@ func (m Model) buildModalPanel() modalPanelBuild {
 				if i == m.modalSel && !m.connectFieldFocus {
 					lines = append(lines, s.Selection.Width(innerWidth).Render(" "+row))
 				} else {
-					lines = append(lines, surfaceRow(s.Base.Render(" "+row)))
+					lines = append(lines, surfaceRow(ink.Base.Render(" "+row)))
 				}
 			}
 			if end < len(m.discoveredServers) {
-				lines = append(lines, surfaceRow(s.Faint.Render("↓ more")))
+				lines = append(lines, surfaceRow(ink.Faint.Render("↓ more")))
 			}
 		}
 		lines = append(lines, surfaceRow(""))
-		lines = append(lines, surfaceRow(s.Faint.Render("enter connect · tab URL/list · esc close")))
+		lines = append(lines, surfaceRow(ink.Faint.Render("enter connect · tab URL/list · esc close")))
 		panel := lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(s.P.BorderActive).
@@ -934,42 +1007,65 @@ func (m Model) buildModalPanel() modalPanelBuild {
 	if m.modal == modalHelp {
 		windowMax = len(rows)
 	}
-	start, end := windowAround(m.modalSel, len(rows), windowMax)
+	// Sticky window: keyboard scrolls modalListOff; hover only moves the
+	// highlight inside the current window (no windowAround recenter).
+	start, end := windowFrom(m.modalListOff, len(rows), windowMax)
+	windowed := len(rows) > windowMax
 
 	var lines []string
 
 	// Title row + a blank gap line — matches opencode dialog-select.tsx layout
 	// which renders a bold title above the filter input and list body.
-	lines = append(lines, surfaceRow(s.Section.Render(title)))
+	lines = append(lines, surfaceRow(ink.Section.Render(title)))
 	lines = append(lines, surfaceRow(""))
 
 	// Filter affordance: a "/" hint that signals the list is filterable by
 	// typing — mirrors opencode's dialog-select.tsx filter input affordance
 	// (lines 363–389).
 	if isFilterableModal(m.modal) {
-		lines = append(lines, surfaceRow(s.Faint.Render("Search  /")))
+		lines = append(lines, surfaceRow(ink.Faint.Render("Search  /")))
 		lines = append(lines, surfaceRow(""))
 	}
 
-	if start > 0 {
-		lines = append(lines, surfaceRow(s.Faint.Render("↑ more")))
+	// Always reserve the ↑/↓ cue slots while the list is windowed so scrolling
+	// does not change panel height (those lines used to appear/disappear).
+	if windowed {
+		if start > 0 {
+			lines = append(lines, surfaceRow(ink.Faint.Render("↑ more")))
+		} else {
+			lines = append(lines, surfaceRow(""))
+		}
 	}
 	rowFirstLine := len(lines)
 	for i := start; i < end; i++ {
+		// Truncate to one line so a long label can't wrap and inflate height
+		// when that row scrolls into (or is selected in) the window.
+		label := truncate(rows[i], innerWidth-1)
 		if i == m.modalSel {
 			// Selection bar: amber bg, dark bold text — full inner width so the
 			// highlight extends to the right edge of the panel.
-			lines = append(lines, s.Selection.Width(innerWidth).Render(" "+rows[i]))
+			lines = append(lines, s.Selection.Width(innerWidth).Render(" "+label))
 		} else {
 			// Non-selected rows: surface-filled so no transparent trailing cells.
-			lines = append(lines, surfaceRow(s.Base.Render(" "+rows[i])))
+			lines = append(lines, surfaceRow(ink.Base.Render(" "+label)))
 		}
 	}
-	if end < len(rows) {
-		lines = append(lines, surfaceRow(s.Faint.Render("↓ more")))
+	// Pad short windows so the list band is always maxRows tall when windowed
+	// (e.g. after filtering left fewer than maxRows — keep chrome stable for
+	// the common scroll-through-full-list case; short filtered lists still
+	// shrink via windowed=false above).
+	if windowed {
+		for pad := end - start; pad < windowMax; pad++ {
+			lines = append(lines, surfaceRow(""))
+		}
+		if end < len(rows) {
+			lines = append(lines, surfaceRow(ink.Faint.Render("↓ more")))
+		} else {
+			lines = append(lines, surfaceRow(""))
+		}
 	}
 	lines = append(lines, surfaceRow(""))
-	lines = append(lines, surfaceRow(s.Faint.Render(footer)))
+	lines = append(lines, surfaceRow(ink.Faint.Render(footer)))
 
 	panel := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).

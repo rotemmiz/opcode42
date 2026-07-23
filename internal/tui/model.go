@@ -141,8 +141,12 @@ type Model struct {
 	deleting bool
 
 	// Command overlay.
-	modal        modalKind
-	modalSel     int
+	modal    modalKind
+	modalSel int
+	// modalListOff is the sticky first-visible row for windowed list modals
+	// (palette, sessions, …). Keyboard nav scrolls this; mouse hover only
+	// moves modalSel inside the current window (no recenter).
+	modalListOff int
 	renameInput  textinput.Model // text-input overlay (rename current session)
 	mcpServers   []mcpItem       // read-only MCP list (GET /mcp)
 	lspServers   []lspItem       // read-only LSP status list (GET /lsp; refreshed on lsp.updated)
@@ -432,11 +436,11 @@ func New(cfg Config) Model {
 	ctx, cancel := context.WithCancel(context.Background())
 	ta := textarea.New()
 	ta.Placeholder = `Ask anything... "Fix a TODO in the codebase"`
-	ta.Prompt = ""                   // we draw our own blue accent bar (composerView)
-	ta.ShowLineNumbers = false       //
-	ta.CharLimit = 0                 // no limit — prompts can be long
-	ta.SetHeight(1)                  // grows with content up to maxComposerRows
-	ta.DynamicHeight = true          // grow on newline inside Update (clamps YOffset)
+	ta.Prompt = ""             // we draw our own blue accent bar (composerView)
+	ta.ShowLineNumbers = false //
+	ta.CharLimit = 0           // no limit — prompts can be long
+	ta.SetHeight(1)            // grows with content up to maxComposerRows
+	ta.DynamicHeight = true    // grow on newline inside Update (clamps YOffset)
 	ta.MinHeight = 1
 	ta.KeyMap.InsertNewline.SetKeys( // Enter submits; these add a newline
 		"shift+enter", "ctrl+j", "ctrl+enter", "alt+enter",
@@ -668,6 +672,12 @@ func (m Model) Restore() Model {
 	m.pasteSummaryEnabled = kvPasteSummaryEnabled(kv)
 	m.fileContextEnabled = kvFileContextEnabled(kv)
 	m.sessionDirFilterEnabled = kvSessionDirFilterEnabled(kv)
+	// Mouse capture (plan 08f G.2/G.14): OPENCODE_DISABLE_MOUSE always wins
+	// (New() already set mouseDisabled). Otherwise honour the persisted
+	// preference so "Enable terminal text selection" survives restarts.
+	if os.Getenv("OPENCODE_DISABLE_MOUSE") == "" {
+		m.mouseDisabled = !kvMouseCaptureEnabled(kv)
+	}
 	if os.Getenv("OPENCODE_DISABLE_TERMINAL_TITLE") != "" {
 		m.terminalTitleEnabled = false
 	}
@@ -812,10 +822,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.maybeSmartPaste(msg.Content)
 
 	case tea.MouseWheelMsg:
-		// Plan 18 §A2: mouse wheel scrolls the stream. Ignore when an overlay
-		// owns the view (focused PTY, diff reviewer, modal, pending
-		// permission/question) — same guard pattern as the key handlers.
-		if (m.pty.open && m.pty.focused) || m.diff.open || m.modal != modalNone ||
+		// Plan 18 §A2: mouse wheel scrolls the stream. Diff reviewer owns the
+		// wheel for the patch pane. Other overlays ignore it.
+		if m.diff.open {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.diff.scroll -= m.scrollLines()
+				if m.diff.scroll < 0 {
+					m.diff.scroll = 0
+				}
+			case tea.MouseWheelDown:
+				m.diff.scroll += m.scrollLines()
+			}
+			return m, nil
+		}
+		if (m.pty.open && m.pty.focused) || m.modal != modalNone ||
 			m.pendingPermission() != nil || m.pendingQuestion() != nil {
 			return m, nil
 		}
@@ -828,12 +849,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMotionMsg:
-		// Plan 08f H4 (G.3): hovering a modal row previews the selection;
-		// hovering an autocomplete row does the same. Deliberately scoped to
-		// just these two surfaces — tool-row / user-message hover is deferred.
-		// Permission/question overlays outrank a stale modal (same priority
-		// as KeyPressMsg / MouseWheelMsg).
+		// Plan 08f H4 (G.3): hovering a modal/autocomplete row previews the
+		// selection. Diff tree is click-only (motion must not change the file).
+		// Modal lists use a sticky window (modalListOff) so hover only moves
+		// the highlight — it does not recenter/scroll the visible rows.
 		if m.pendingPermission() != nil || m.pendingQuestion() != nil {
+			return m, nil
+		}
+		if m.diff.open {
 			return m, nil
 		}
 		if m.modal != modalNone {
@@ -852,12 +875,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseClickMsg:
 		// Plan 08f H4 (G.3): a left-click on a modal/autocomplete row selects
-		// it and submits/accepts — mirroring "hover to select, enter to
-		// accept" but in one motion.
+		// it and submits/accepts. Diff tree click selects a file.
 		if msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		if m.pendingPermission() != nil || m.pendingQuestion() != nil {
+			return m, nil
+		}
+		if m.diff.open {
+			if fi, ok := m.diffTreeFileAt(msg.X, msg.Y); ok {
+				m = m.diffSelectFile(fi)
+			}
 			return m, nil
 		}
 		if m.modal != modalNone {
@@ -867,8 +895,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.modalSel = row
 			if m.modal == modalConnect {
-				// Clicking a server row hands focus to the list (mirrors the
-				// "tab" toggle) so the selection bar renders immediately.
 				m.connectFieldFocus = false
 				m.connectURLInput.Blur()
 			}
@@ -986,8 +1012,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		switch msg.String() {
+		case "tab":
+			// agent.cycle (opencode keybind.ts: tab → next primary agent).
+			// Hint row shows "tab agents"; Build↔Plan is the common cycle.
+			if len(m.cycleableAgents()) == 0 {
+				return m, loadAgentsCmd(m.ctx, m.client)
+			}
+			m = m.cycleAgent(+1)
+			m = m.rerenderChrome()
+			return m, nil
+		case "shift+tab":
+			// agent.cycle.reverse (opencode keybind.ts: shift+tab).
+			if len(m.cycleableAgents()) == 0 {
+				return m, loadAgentsCmd(m.ctx, m.client)
+			}
+			m = m.cycleAgent(-1)
+			m = m.rerenderChrome()
+			return m, nil
 		case "ctrl+p":
-			m.modal, m.modalSel = modalPalette, 0
+			m = m.openModal(modalPalette, 0)
 			return m, nil
 		case "ctrl+r":
 			// session_rename (opencode ctrl+r) — plan 08f H1a.
@@ -1202,6 +1245,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.choices = msg.choices
 		if m.modal == modalModels { // re-highlight the active model now the list is in
 			m.modalSel = m.modelSelIndex()
+			m = m.ensureModalListVisible()
 		}
 		// Plan 20: provider catalog changed → re-render sidebar (context limit
 		// reads m.choices) + footer (status bar model label).
@@ -1240,6 +1284,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.modal == modalAgents { // re-highlight the active agent now the list is in
 			m.modalSel = m.agentSelIndex()
+			m = m.ensureModalListVisible()
 		}
 		// Plan 20: if the active agent was dropped, the status bar mode chip
 		// changed — re-render the footer.
@@ -1658,6 +1703,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// daemon no longer returns (08f H1b review).
 			m.store = m.store.replaceHistory(msg.sessionID, msg.items)
 			m.store.version++
+			// Restore agent/model/variant from the last user turn so the
+			// composer mode line shows · <variant> after the provider
+			// (opencode prompt/index.tsx:306-327).
+			if msg.sessionID == m.cfg.SessionID {
+				m = m.syncPromptFromLastUser()
+			}
 		}
 		m.todos = nil // todos are per-session; refetch for the opened one if the dock is up
 		cmds := []tea.Cmd{}
@@ -1766,6 +1817,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.diff.sel >= len(msg.files) {
 			m.diff.sel = 0
 		}
+		m = m.diffScrollToFirstChange()
 		return m, nil
 
 	case ptyConnectedMsg:
@@ -1986,11 +2038,13 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "up", "k", "ctrl+p":
 			if m.modalSel > 0 {
 				m.modalSel--
+				m = m.ensureModalListVisible()
 			}
 			return m, nil
 		case "down", "j", "ctrl+n":
 			if m.modalSel < len(m.discoveredServers)-1 {
 				m.modalSel++
+				m = m.ensureModalListVisible()
 			}
 			return m, nil
 		}
@@ -2003,6 +2057,7 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "up", "k", "ctrl+p":
 		if m.modalSel > 0 {
 			m.modalSel--
+			m = m.ensureModalListVisible()
 		}
 		return m, nil
 	case "down", "j", "ctrl+n":
@@ -2012,6 +2067,7 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.modalSel < m.modalCount()-1 {
 			m.modalSel++
+			m = m.ensureModalListVisible()
 		}
 		return m, nil
 	case "enter":
@@ -2161,27 +2217,27 @@ func visualRows(text string, cols int) int {
 func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "l":
-		m.modal, m.modalSel = modalSessions, 0
+		m = m.openModal(modalSessions, 0)
 		return m, loadSessionsCmd(m.ctx, m.client)
 	case "n":
 		return m, newSessionCmd(m.ctx, m.client)
 	case "m":
-		m.modal, m.modalSel = modalModels, m.modelSelIndex()
+		m = m.openModal(modalModels, m.modelSelIndex())
 		return m, loadProvidersCmd(m.ctx, m.client)
 	case "a":
-		m.modal, m.modalSel = modalAgents, m.agentSelIndex()
+		m = m.openModal(modalAgents, m.agentSelIndex())
 		return m, loadAgentsCmd(m.ctx, m.client)
 	case "g":
-		m.modal, m.modalSel = modalTimeline, 0
+		m = m.openModal(modalTimeline, 0)
 		return m, nil
 	case "s":
-		m.modal, m.modalSel = modalStatus, 0
+		m = m.openModal(modalStatus, 0)
 		return m, nil
 	case "h":
 		// ctrl+x h opens the help overlay (plan 08e §F3) — same target as F1
 		// and /help. The leader is cleared by the caller (handleLeaderKey is
 		// reached only after m.leader is reset to false).
-		m.modal, m.modalSel = modalHelp, 0
+		m = m.openModal(modalHelp, 0)
 		return m, nil
 	case "c":
 		// session_compact / summarize (opencode <leader>c) — plan 08f H1a.
@@ -2196,7 +2252,7 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "p":
-		m.modal, m.modalSel = modalPalette, 0
+		m = m.openModal(modalPalette, 0)
 		return m, nil
 	case "b":
 		m.sidebarHidden = !m.sidebarHidden
@@ -2591,8 +2647,11 @@ func (m Model) View() tea.View {
 	v.AltScreen = true
 	// AllMotion is required for passive hover (plan 08f H4). CellMotion only
 	// reports motion while a button is held (drag), which made modal/
-	// autocomplete row preview unreachable. OPENCODE_DISABLE_MOUSE (plan
-	// 08f H12 / G.14) drops capture entirely instead.
+	// autocomplete row preview unreachable. Mouse capture blocks native
+	// terminal drag-select (plan 08f G.2 known divergence — no opentui
+	// selection model): Shift+drag still selects in most terminals, or use
+	// ctrl+p → "Enable terminal text selection" / OPENCODE_DISABLE_MOUSE
+	// (plan 08f H12 / G.14) to drop capture entirely.
 	v.MouseMode = tea.MouseModeAllMotion
 	if m.mouseDisabled {
 		v.MouseMode = tea.MouseModeNone
