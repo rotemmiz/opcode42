@@ -1851,6 +1851,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		return m, nil
 
+	case imagePreviewedMsg:
+		if msg.err != nil {
+			cmd := m.pushToast(toastError, "Preview failed: "+msg.err.Error())
+			m = m.rerenderChrome()
+			return m, cmd
+		}
+		cmd := m.pushToast(toastSuccess, "Preview opened — press ⌘Tab (not in the TUI)")
+		m.status = "image in Preview app"
+		m = m.rerenderChrome()
+		return m, cmd
+
 	case ptyConnectedMsg:
 		if msg.gen != m.pty.gen { // a dial from a prior (closed) pane — discard
 			msg.conn.Close()
@@ -2460,25 +2471,12 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		return m, nil
 	case "i":
-		// Toggle inline image rendering for image file parts (plan 08e §E2).
-		// Default off: most terminals can't decode Sixel/iTerm2 escapes and
-		// emitting them to an unsupported terminal produces garbage. When
-		// on, renderImagePart probes the terminal and emits the matching
-		// escape (Sixel or iTerm2 inline) or falls back to a placeholder
-		// glyph when no support is advertised.
+		// Historical toggle for inline terminal graphics. The canvas/renderer
+		// cannot display OSC images (base64 garbage). Keep the toggle as a
+		// status hint; paste still opens Preview.
 		m.view.images = !m.view.images
-		hint := toggleHint("images", m.view.images)
+		hint := toggleHint("images", m.view.images) + " (Preview on paste; no in-TUI pixels yet)"
 		m.status = hint
-		if m.view.images {
-			hint += " · pixels via /dev/tty (canvas strips OSC)"
-			// Redraw last pending / last file part so the toggle has an effect.
-			if len(m.pendingFiles) > 0 {
-				f := m.pendingFiles[len(m.pendingFiles)-1]
-				_ = m.emitImagePartTTY(Part{Mime: f.Mime, URL: f.URL, Filename: f.Filename})
-			} else if p := m.lastFilePart(); p != nil {
-				_ = m.emitImagePartTTY(*p)
-			}
-		}
 		cmd := m.pushToast(toastInfo, hint)
 		m = m.rerenderFull()
 		return m, cmd
@@ -2691,19 +2689,10 @@ func (m Model) applyClipboardRead(msg clipboardReadMsg) (Model, tea.Cmd) {
 		})
 		marker := "[Image " + humanInt(n) + "] "
 		nm, cmd := m.insertComposerText(marker)
-		// Canvas strips OSC — show pixels via /dev/tty so paste is visible.
-		part := Part{Mime: msg.Mime, URL: dataURL(msg.Mime, msg.Data), Filename: name}
-		shown := nm.emitImagePartTTY(part)
-		msgText := "Image " + humanInt(n) + " attached"
-		if shown {
-			msgText = "Image attached — look BELOW the TUI (amber “image below ↓”)"
-		} else if !nm.view.images {
-			msgText += " — press ctrl+x i"
-		} else {
-			msgText += " — need iTerm/WezTerm or --sixel"
-		}
-		toast := nm.pushToast(toastSuccess, msgText)
-		return nm, tea.Batch(cmd, toast)
+		// Open Preview (etc.) — in-TUI OSC becomes visible base64 garbage.
+		preview := openImageExternallyCmd(msg.Mime, msg.Data)
+		toast := nm.pushToast(toastSuccess, "Attached [Image "+humanInt(n)+"] — opening macOS Preview (⌘Tab)")
+		return nm, tea.Batch(cmd, preview, toast)
 	}
 	// text/plain (and any non-image fallback)
 	return m.maybeSmartPaste(string(msg.Data))

@@ -64,15 +64,7 @@ func (m Model) renderImagePart(p Part) string {
 // The placeholder is always safe — it carries no escape sequences.
 func (m Model) imagePlaceholder(p Part) string {
 	w, h := imageDimensions(p)
-	msg := fmt.Sprintf("🖼 %s (%s×%s, %s)", placeholderName(p), w, h, p.Mime)
-	if !m.view.images {
-		msg += " · ctrl+x i to draw"
-	} else if !isITerm2() && !m.sixelCapability() {
-		msg += " · no iTerm/Sixel — try --sixel"
-	} else {
-		// Capable + on, but stream goes through canvas which strips OSC.
-		msg += " · pixels on /dev/tty (not in-stream)"
-	}
+	msg := fmt.Sprintf("🖼 %s (%s×%s, %s) · open externally on paste", placeholderName(p), w, h, p.Mime)
 	return lipgloss.NewStyle().Foreground(m.styles.P.FgDim).Render(msg)
 }
 

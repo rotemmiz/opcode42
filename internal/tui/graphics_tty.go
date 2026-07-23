@@ -1,48 +1,80 @@
 package tui
 
-// graphics_tty.go — plan 08i: show images despite canvas stripping OSC/DCS.
+// graphics_tty.go — how images work in this TUI (honest version).
 //
-// Fact: lipgloss Canvas.Render() drops `\x1b]1337…` / sixel DCS from layers
-// (cells only keep SGR). A one-shot /dev/tty write also fails — Bubble Tea's
-// alt-screen full redraw wipes it on the next frame.
+// Inline terminal images do NOT work here:
+//   • Canvas layers drop OSC/DCS
+//   • Bubble Tea's renderer parses View as cells → ESC stripped → you see base64
 //
-// Working approach: append raw graphics escapes to the string returned by
-// View() AFTER canvas.Render(). Bubble Tea writes those bytes to the tty, so
-// OSC/DCS survive. The image appears just below the UI and is re-emitted
-// every redraw (slight flicker; dogfood-quality).
+// What works: on paste, write a temp file and open macOS Preview (or xdg-open).
+// The TUI only shows [Image N] in the composer for sending to the daemon.
+// Look for a Preview window (⌘Tab) — nothing is drawn inside the chat.
 
 import (
-	"strconv"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
 )
 
-// graphicsAfterFrame returns raw iTerm/Sixel escapes to append after the
-// canvas frame. Empty when images are off or nothing to show.
-func (m Model) graphicsAfterFrame() string {
-	if !m.view.images {
-		return ""
-	}
-	if !isITerm2() && !m.sixelCapability() {
-		return ""
-	}
-	p, ok := m.imageToShow()
-	if !ok {
-		return ""
-	}
-	var esc string
-	switch {
-	case isITerm2():
-		esc = m.renderITerm2ImageSized(p, 40, 12)
-	case m.sixelCapability():
-		esc = m.renderSixelImage(p)
-	}
-	if !containsESC(esc) {
-		return ""
-	}
-	return "\n\n" + esc + "\n"
+type imagePreviewedMsg struct {
+	path string
+	err  error
 }
 
-// imageToShow picks one image: peek > pending paste > last file part.
+// openImageExternallyCmd writes image bytes to a temp file and opens the OS viewer.
+func openImageExternallyCmd(mime string, data []byte) tea.Cmd {
+	return func() tea.Msg {
+		if len(data) == 0 {
+			return imagePreviewedMsg{err: errString("empty image")}
+		}
+		ext := ".png"
+		switch {
+		case strings.Contains(mime, "jpeg"), strings.Contains(mime, "jpg"):
+			ext = ".jpg"
+		case strings.Contains(mime, "gif"):
+			ext = ".gif"
+		case strings.Contains(mime, "webp"):
+			ext = ".webp"
+		}
+		f, err := os.CreateTemp("", "opcode42-img-*"+ext)
+		if err != nil {
+			return imagePreviewedMsg{err: err}
+		}
+		path := f.Name()
+		if _, err := f.Write(data); err != nil {
+			_ = f.Close()
+			_ = os.Remove(path)
+			return imagePreviewedMsg{err: err}
+		}
+		_ = f.Close()
+
+		var errOpen error
+		switch runtime.GOOS {
+		case "darwin":
+			// Explicit Preview app + activate so it isn't buried under alt-screen iTerm.
+			errOpen = exec.Command("open", "-a", "Preview", path).Run()
+			if errOpen == nil {
+				_ = exec.Command("osascript", "-e", `tell application "Preview" to activate`).Run()
+			}
+		case "windows":
+			errOpen = exec.Command("cmd", "/c", "start", "", path).Start()
+		default:
+			errOpen = exec.Command("xdg-open", path).Start()
+		}
+		if errOpen != nil {
+			return imagePreviewedMsg{path: path, err: errOpen}
+		}
+		return imagePreviewedMsg{path: path}
+	}
+}
+
+func (m Model) autoEnableImagesIfCapable() Model { return m }
+
+func (m Model) emitImagePartTTY(p Part) bool { return false }
+
 func (m Model) imageToShow() (Part, bool) {
 	if m.peek.open && m.peek.kind == peekImage && m.peek.imageURL != "" {
 		return Part{Mime: "image/png", URL: m.peek.imageURL, Filename: m.peek.title}, true
@@ -57,53 +89,4 @@ func (m Model) imageToShow() (Part, bool) {
 		return *p, true
 	}
 	return Part{}, false
-}
-
-// renderITerm2ImageSized like renderITerm2Image but sets cell width/height.
-func (m Model) renderITerm2ImageSized(p Part, widthCells, heightCells int) string {
-	esc := m.renderITerm2Image(p)
-	if !containsESC(esc) {
-		return esc
-	}
-	const marker = "File=inline=1"
-	i := strings.Index(esc, marker)
-	if i < 0 {
-		return esc
-	}
-	insert := marker
-	if widthCells > 0 {
-		insert += ";width=" + strconv.Itoa(widthCells)
-	}
-	if heightCells > 0 {
-		insert += ";height=" + strconv.Itoa(heightCells)
-	}
-	return esc[:i] + insert + esc[i+len(marker):]
-}
-
-func containsESC(s string) bool {
-	return strings.ContainsRune(s, 0x1b)
-}
-
-// autoEnableImagesIfCapable turns view.images on at startup when the terminal
-// advertises iTerm2/WezTerm or Sixel.
-func (m Model) autoEnableImagesIfCapable() Model {
-	if isITerm2() || m.sixelCapability() {
-		m.view.images = true
-	}
-	return m
-}
-
-// emitImagePartTTY reports whether p would produce a graphics escape (used
-// by attach toasts). Actual drawing is graphicsAfterFrame in composeView.
-func (m Model) emitImagePartTTY(p Part) bool {
-	if !m.view.images || (!isITerm2() && !m.sixelCapability()) {
-		return false
-	}
-	var esc string
-	if isITerm2() {
-		esc = m.renderITerm2ImageSized(p, 40, 12)
-	} else {
-		esc = m.renderSixelImage(p)
-	}
-	return containsESC(esc)
 }

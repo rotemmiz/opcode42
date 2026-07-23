@@ -311,9 +311,20 @@ func (m Model) openPeekDataURL(title, mime, dataURL string) Model {
 	m.peek.path = ""
 	m.peek.text = ""
 	m.peek.source = "data"
-	// Canvas strips OSC — draw on tty when capable.
-	_ = m.emitImagePartTTY(Part{Mime: mime, URL: dataURL, Filename: title})
 	return m
+}
+
+// openPeekDataURLCmd opens peek and Preview for a data-URL image.
+func (m Model) openPeekDataURLCmd(title, mime, dataURLStr string) (Model, tea.Cmd) {
+	m = m.openPeekDataURL(title, mime, dataURLStr)
+	data, err := dataURLBytes(dataURLStr)
+	if err != nil {
+		return m, m.pushToast(toastError, "bad image data")
+	}
+	return m, tea.Batch(
+		openImageExternallyCmd(mime, data),
+		m.pushToast(toastInfo, "opening Preview"),
+	)
 }
 
 func (m Model) openPeekText(title, subtitle, body string) Model {

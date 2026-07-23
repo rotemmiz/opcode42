@@ -643,11 +643,8 @@ func (m Model) composerHintLine(width int) string {
 			right = s.Base.Render("tab") + s.SpaceOn(s.P.Bg) + s.Faint.Render("agents")
 		}
 		right += s.Faint.Render("  ") + s.Base.Render("ctrl+p") + s.SpaceOn(s.P.Bg) + s.Faint.Render("commands")
-		if m.view.images {
-			right = s.Ink(s.P.Green).Render("IMG") + s.Faint.Render("  ") + right
-		}
-		if _, ok := m.imageToShow(); ok && m.view.images {
-			left = s.Ink(s.P.Amber).Render("image below ↓") + s.Faint.Render("  ") + left
+		if _, ok := m.imageToShow(); ok {
+			left = s.Ink(s.P.Amber).Render("⌘Tab→Preview") + s.Faint.Render("  ") + left
 		}
 	}
 
