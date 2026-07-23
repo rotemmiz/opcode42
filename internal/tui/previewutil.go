@@ -10,9 +10,9 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
+	_ "image/gif"  // register GIF decoder for peek/lightbox thumbs
+	_ "image/jpeg" // register JPEG decoder for peek/lightbox thumbs
+	_ "image/png"  // register PNG decoder for peek/lightbox thumbs
 	"strings"
 	"unicode/utf8"
 )

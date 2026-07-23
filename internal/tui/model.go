@@ -827,6 +827,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// macOS / Windows Terminal) cannot carry pixels through the paste
 		// stream; fall through to readClipboardCmd so images still attach
 		// (plan 08f H2 empty-paste edge case).
+		if !m.composerVisible() {
+			return m, nil
+		}
 		m.histIdx = -1
 		m.exiting = false
 		m.deleting = false
@@ -1069,6 +1072,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "tab":
 			// agent.cycle (opencode keybind.ts: tab → next primary agent).
 			// Hint row shows "tab agents"; Build↔Plan is the common cycle.
+			if m.inChildSession() {
+				return m, nil
+			}
 			if len(m.cycleableAgents()) == 0 {
 				return m, loadAgentsCmd(m.ctx, m.client)
 			}
@@ -1077,6 +1083,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "shift+tab":
 			// agent.cycle.reverse (opencode keybind.ts: shift+tab).
+			if m.inChildSession() {
+				return m, nil
+			}
 			if len(m.cycleableAgents()) == 0 {
 				return m, loadAgentsCmd(m.ctx, m.client)
 			}
@@ -1092,7 +1101,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+v":
 			// prompt.paste (opencode ctrl+v) — read system clipboard and
 			// insert / attach (plan 08f H2). Overlay owners keep the key.
-			if m.modal != modalNone || m.diff.open ||
+			if m.inChildSession() || m.modal != modalNone || m.diff.open ||
 				(m.pty.open && m.pty.focused) ||
 				m.pendingPermission() != nil || m.pendingQuestion() != nil {
 				break
@@ -2668,6 +2677,9 @@ func (m Model) effectiveAgent() string {
 // Text inserts via the bracketed-paste path; images stage a pendingFile and
 // insert an [Image N] marker into the composer (opencode pasteAttachment).
 func (m Model) applyClipboardRead(msg clipboardReadMsg) (Model, tea.Cmd) {
+	if !m.composerVisible() {
+		return m, nil
+	}
 	if msg.Err != nil {
 		m.status = "clipboard: " + msg.Err.Error()
 		cmd := m.pushToast(toastError, "clipboard: "+msg.Err.Error()+" — copy an image, then ctrl+v")

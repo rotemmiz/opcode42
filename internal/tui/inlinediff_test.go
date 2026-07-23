@@ -378,7 +378,7 @@ func TestInlineDiff_FullScreenReviewerStillWorks(t *testing.T) {
 	pane := stripANSI(m.diffPatchPane(m.width, 20))
 	// Unified keeps "@@" hunk headers; side-by-side (default when the pane is
 	// wide enough) drops them but still shows the +/- bodies.
-	if !strings.Contains(pane, "@@") && !(strings.Contains(pane, "old") && strings.Contains(pane, "new")) {
+	if !strings.Contains(pane, "@@") && (!strings.Contains(pane, "old") || !strings.Contains(pane, "new")) {
 		t.Fatalf("diffPatchPane should render the patch body:\n%s", pane)
 	}
 }

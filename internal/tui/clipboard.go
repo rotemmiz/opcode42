@@ -185,7 +185,7 @@ close access fileRef
 	if err := exec.Command("sips", "-s", "format", "png", path, "--out", pngPath).Run(); err != nil {
 		return "", nil, false
 	}
-	defer os.Remove(pngPath)
+	defer func() { _ = os.Remove(pngPath) }()
 	b, err = os.ReadFile(pngPath)
 	if err != nil || !bytes.HasPrefix(b, pngMagic) {
 		return "", nil, false

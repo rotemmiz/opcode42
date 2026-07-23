@@ -106,21 +106,9 @@ func (m Model) peekView() string {
 	case peekError:
 		lines = append(lines, ink.Row(innerW, ink.Ink(s.P.Red).Render(truncate(m.peek.subtitle, innerW))))
 	case peekImage:
-		if m.view.images && (isITerm2() || m.sixelCapability()) {
-			part := Part{Mime: "image/*", URL: m.peek.imageURL, Filename: m.peek.title}
-			imgLine := m.renderImagePart(part)
-			lines = append(lines, imgLine)
-			// Reserve blank rows for graphic height when we can estimate.
-			if img, err := decodeDataURL(m.peek.imageURL); err == nil {
-				for i := 1; i < imageRowBudget(downscaleImage(img, previewMaxImgPx)); i++ {
-					lines = append(lines, ink.Row(innerW, ""))
-				}
-			}
-		} else {
-			lines = append(lines, ink.Row(innerW, ink.Faint.Render("🖼 image (attachment — no in-TUI pixels)")))
-			if m.peek.subtitle != "" {
-				lines = append(lines, ink.Row(innerW, ink.Dim.Render(truncate(m.peek.subtitle, innerW))))
-			}
+		lines = append(lines, ink.Row(innerW, ink.Faint.Render("🖼 image (attachment — no in-TUI pixels)")))
+		if m.peek.subtitle != "" {
+			lines = append(lines, ink.Row(innerW, ink.Dim.Render(truncate(m.peek.subtitle, innerW))))
 		}
 	case peekMeta:
 		lines = append(lines, ink.Row(innerW, ink.Base.Render(truncate(m.peek.text, innerW))))

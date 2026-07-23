@@ -9,19 +9,19 @@ import (
 	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
-// sseFlushMS is the SSE client batch window (plan 08 / opencode sdk.tsx /
+// sseFlush is the SSE client batch window (plan 08 / opencode sdk.tsx /
 // Android SseManager FLUSH_FRAME_MS). Events that arrive within this window
 // are applied in one Update + one rerenderFull — without it, listenCmd was
 // 1:1 and a burst of message.part.delta paid a full body rebuild per token
 // (multi-second lag vs opencode on the same session).
-const sseFlushMS = 16 * time.Millisecond
+const sseFlush = 16 * time.Millisecond
 
 // sseBatchMsg is a coalesced flush of one or more SSE events.
 type sseBatchMsg struct {
 	evs []opcode42client.SSEEvent
 }
 
-// listenCmd waits for the next event, then drains for up to sseFlushMS so a
+// listenCmd waits for the next event, then drains for up to sseFlush so a
 // token burst becomes one Bubble Tea message. Re-issued after each flush.
 func listenCmd(s *opcode42client.EventStream) tea.Cmd {
 	return func() tea.Msg {
@@ -33,7 +33,7 @@ func listenCmd(s *opcode42client.EventStream) tea.Cmd {
 			return sseClosedMsg{}
 		}
 		batch := []opcode42client.SSEEvent{ev}
-		timer := time.NewTimer(sseFlushMS)
+		timer := time.NewTimer(sseFlush)
 		defer timer.Stop()
 		for {
 			select {
