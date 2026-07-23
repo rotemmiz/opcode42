@@ -2198,11 +2198,14 @@ func (m Model) composerRowCap() int {
 // Height is the number of WRAPPED visual rows, so a long line with no newline
 // grows the box just like explicit newlines do.
 func (m Model) resizeComposer() Model {
-	innerCol := m.leftColumnWidth() - 2*streamGutter
+	innerCol := m.leftColumnWidth()
+	if m.screen == ScreenSession {
+		innerCol -= 2 * streamGutter
+	}
 	if innerCol < 1 {
 		innerCol = 1
 	}
-	m.streamWidth = innerCol // match renderFooter / sessionLayers
+	m.streamWidth = innerCol // match sessionLayers/renderFooter on session; full width on splash
 	cols := m.composerInnerWidth()
 	m.input.SetWidth(cols)
 	h := visualRows(m.input.Value(), cols)

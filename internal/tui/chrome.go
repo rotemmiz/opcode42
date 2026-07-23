@@ -343,10 +343,10 @@ func (m Model) sidebarView() string {
 	// (OpenCode + InstallationVersion on the bottom row).
 	var foot strings.Builder
 	if dir != "" {
-		cwd := truncate(collapseHome(dir), sidebarWidth-2)
+		cwd := truncate(collapseHome(dir), sidebarWidth-4)
 		if br := gitBranch(dir); br != "" {
 			cwd += s.Faint.Render(":") + s.Dim.Render(br)
-			cwd = truncate(cwd, sidebarWidth-2) // re-truncate in case branch adds length
+			cwd = truncate(cwd, sidebarWidth-4) // re-truncate in case branch adds length
 		}
 		foot.WriteString(s.Faint.Render(cwd) + "\n")
 	}

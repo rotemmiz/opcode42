@@ -59,6 +59,24 @@ func TestComposerInnerWidth_AccountsForBorderAndPadding(t *testing.T) {
 	}
 }
 
+func TestResizeComposer_SplashHasNoStreamGutter(t *testing.T) {
+	m := New(Config{URL: "http://x"})
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	if m.screen != ScreenSplash {
+		t.Fatalf("screen = %v, want splash", m.screen)
+	}
+	if m.streamWidth != 80 {
+		t.Fatalf("splash streamWidth = %d, want full width 80 (no stream gutter)", m.streamWidth)
+	}
+	m.screen = ScreenSession
+	m.cfg.SessionID = "ses_1"
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 100, Height: 40})
+	want := m.leftColumnWidth() - 2*streamGutter
+	if m.streamWidth != want {
+		t.Fatalf("session streamWidth = %d, want guttered %d", m.streamWidth, want)
+	}
+}
+
 func TestAcPopupY_DoesNotDoubleCountHint(t *testing.T) {
 	m := New(Config{URL: "http://x", SessionID: "ses_1"})
 	m.screen = ScreenSession
