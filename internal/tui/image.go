@@ -41,9 +41,9 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/png"
 	_ "image/gif"  // decode support
 	_ "image/jpeg" // decode support
+	"image/png"
 	"os"
 	"strings"
 
