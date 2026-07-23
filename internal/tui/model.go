@@ -437,6 +437,8 @@ func New(cfg Config) Model {
 	ta.ShowLineNumbers = false       //
 	ta.CharLimit = 0                 // no limit — prompts can be long
 	ta.SetHeight(1)                  // grows with content up to maxComposerRows
+	ta.DynamicHeight = true          // grow on newline inside Update (clamps YOffset)
+	ta.MinHeight = 1
 	ta.KeyMap.InsertNewline.SetKeys( // Enter submits; these add a newline
 		"shift+enter", "ctrl+j", "ctrl+enter", "alt+enter",
 	)
@@ -2203,6 +2205,10 @@ func (m Model) composerRowCap() int {
 // grows its height to fit the current text (clamped to [1, composerRowCap]).
 // Height is the number of WRAPPED visual rows, so a long line with no newline
 // grows the box just like explicit newlines do.
+//
+// MaxHeight is kept in sync for bubbles DynamicHeight: without it, InsertNewline
+// while height==1 scrolls the viewport to the cursor row, then our SetHeight(2)
+// leaves YOffset sticky and the first line disappears from the frame.
 func (m Model) resizeComposer() Model {
 	innerCol := m.leftColumnWidth()
 	if m.screen == ScreenSession {
@@ -2222,6 +2228,9 @@ func (m Model) resizeComposer() Model {
 	if h < 1 {
 		h = 1
 	}
+	m.input.DynamicHeight = true
+	m.input.MinHeight = 1
+	m.input.MaxHeight = maxRows
 	m.input.SetHeight(h)
 	return m
 }
