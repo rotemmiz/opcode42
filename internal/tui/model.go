@@ -5,6 +5,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"regexp"
 	"runtime"
@@ -1857,8 +1858,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m = m.rerenderChrome()
 			return m, cmd
 		}
-		cmd := m.pushToast(toastSuccess, "Preview opened — press ⌘Tab (not in the TUI)")
-		m.status = "image in Preview app"
+		detail := fmt.Sprintf("%d×%d · %d KB", msg.w, msg.h, msg.bytes/1024)
+		if msg.bytes < 1024 {
+			detail = fmt.Sprintf("%d×%d · %d B — re-copy your screenshot (clipboard may be a stub)", msg.w, msg.h, msg.bytes)
+		}
+		cmd := m.pushToast(toastSuccess, "Preview: "+detail+" · ⌘Tab (outside TUI)")
+		m.status = "Preview: " + detail
 		m = m.rerenderChrome()
 		return m, cmd
 

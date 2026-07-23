@@ -1,8 +1,13 @@
 package tui
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
 	"os"
 	"os/exec"
 	"runtime"
@@ -123,31 +128,12 @@ func readClipboardText() (string, error) {
 }
 
 // readClipboardImage returns PNG bytes when the clipboard holds an image.
-// Best-effort; failures fall through to text. Darwin uses osascript PNGf
-// (opencode clipboard.ts:30-50); Linux tries wl-paste / xclip image/png.
+// Best-effort; failures fall through to text. Darwin uses osascript «class PNGf»
+// (and TIFF→PNG fallback); Linux tries wl-paste / xclip image/png.
 func readClipboardImage() (mime string, data []byte, ok bool) {
 	switch runtime.GOOS {
 	case "darwin":
-		tmp, err := os.CreateTemp("", "opcode42-clipboard-*.png")
-		if err != nil {
-			return "", nil, false
-		}
-		path := tmp.Name()
-		_ = tmp.Close()
-		defer func() { _ = os.Remove(path) }()
-		script := `set imageData to the clipboard as "PNGf"
-set fileRef to open for access POSIX file "` + path + `" with write permission
-set eof fileRef to 0
-write imageData to fileRef
-close access fileRef`
-		if err := exec.Command("osascript", "-e", script).Run(); err != nil {
-			return "", nil, false
-		}
-		b, err := os.ReadFile(path)
-		if err != nil || len(b) == 0 {
-			return "", nil, false
-		}
-		return "image/png", b, true
+		return readClipboardImageDarwin()
 	case "linux":
 		if out, err := exec.Command("wl-paste", "-t", "image/png").Output(); err == nil && len(out) > 0 {
 			return "image/png", out, true
@@ -157,6 +143,55 @@ close access fileRef`
 		}
 	}
 	return "", nil, false
+}
+
+func readClipboardImageDarwin() (mime string, data []byte, ok bool) {
+	tmp, err := os.CreateTemp("", "opcode42-clipboard-*.png")
+	if err != nil {
+		return "", nil, false
+	}
+	path := tmp.Name()
+	_ = tmp.Close()
+	defer func() { _ = os.Remove(path) }()
+
+	// Prefer PNGf; fall back to TIFF (screenshots sometimes only expose TIFF).
+	// Use «class …» — the string form "PNGf" is less reliable across macOS versions.
+	script := `
+set outPath to "` + path + `"
+set imageData to missing value
+try
+  set imageData to the clipboard as «class PNGf»
+on error
+  try
+    set imageData to the clipboard as «class TIFF»
+  end try
+end try
+if imageData is missing value then error "no image on clipboard"
+set fileRef to open for access POSIX file outPath with write permission
+set eof fileRef to 0
+write imageData to fileRef
+close access fileRef
+`
+	if err := exec.Command("osascript", "-e", script).Run(); err != nil {
+		return "", nil, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) == 0 {
+		return "", nil, false
+	}
+	// Re-encode TIFF→PNG if needed so Preview/open always get a .png.
+	if !bytes.HasPrefix(b, []byte{0x89, 0x50, 0x4e, 0x47}) {
+		img, _, err := image.Decode(bytes.NewReader(b))
+		if err != nil {
+			return "image/png", b, true // best effort; open whatever we got
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			return "image/png", b, true
+		}
+		b = buf.Bytes()
+	}
+	return "image/png", b, true
 }
 
 // dataURL builds a data:<mime>;base64,<payload> URL for a pending file part.

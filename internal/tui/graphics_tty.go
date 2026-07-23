@@ -11,6 +11,8 @@ package tui
 // Look for a Preview window (⌘Tab) — nothing is drawn inside the chat.
 
 import (
+	"bytes"
+	"image"
 	"os"
 	"os/exec"
 	"runtime"
@@ -21,6 +23,8 @@ import (
 
 type imagePreviewedMsg struct {
 	path string
+	w, h int
+	bytes int
 	err  error
 }
 
@@ -29,6 +33,10 @@ func openImageExternallyCmd(mime string, data []byte) tea.Cmd {
 	return func() tea.Msg {
 		if len(data) == 0 {
 			return imagePreviewedMsg{err: errString("empty image")}
+		}
+		w, h := 0, 0
+		if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+			w, h = cfg.Width, cfg.Height
 		}
 		ext := ".png"
 		switch {
@@ -54,7 +62,6 @@ func openImageExternallyCmd(mime string, data []byte) tea.Cmd {
 		var errOpen error
 		switch runtime.GOOS {
 		case "darwin":
-			// Explicit Preview app + activate so it isn't buried under alt-screen iTerm.
 			errOpen = exec.Command("open", "-a", "Preview", path).Run()
 			if errOpen == nil {
 				_ = exec.Command("osascript", "-e", `tell application "Preview" to activate`).Run()
@@ -65,9 +72,9 @@ func openImageExternallyCmd(mime string, data []byte) tea.Cmd {
 			errOpen = exec.Command("xdg-open", path).Start()
 		}
 		if errOpen != nil {
-			return imagePreviewedMsg{path: path, err: errOpen}
+			return imagePreviewedMsg{path: path, w: w, h: h, bytes: len(data), err: errOpen}
 		}
-		return imagePreviewedMsg{path: path}
+		return imagePreviewedMsg{path: path, w: w, h: h, bytes: len(data)}
 	}
 }
 
