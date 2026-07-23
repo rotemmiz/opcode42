@@ -597,24 +597,6 @@ func (m Model) lastToolPartID() string {
 	return ""
 }
 
-// lastTaskPart returns the last `task` tool part in the active session, or nil
-// when there is none. Used by handleLeaderKey's ctrl+x > chord (descend into
-// the most recent sub-agent child) so the chord targets the task the user
-// most likely means.
-func (m Model) lastTaskPart() *Part {
-	sid := m.cfg.SessionID
-	for _, msg := range m.store.messages[sid] {
-		parts := m.store.parts[msg.ID]
-		for i := len(parts) - 1; i >= 0; i-- {
-			if parts[i].Type == "tool" && parts[i].Tool == "task" {
-				p := parts[i]
-				return &p
-			}
-		}
-	}
-	return nil
-}
-
 // maybeLoadTaskChildMessages returns a loadChildMessagesCmd when the given tool
 // part is a `task` whose child session id is known AND whose child messages
 // aren't already mirrored in the store. This is fired on expand (ctrl+x v) so

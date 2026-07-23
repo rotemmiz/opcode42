@@ -15,7 +15,7 @@ import (
 
 func (m Model) autoEnableImagesIfCapable() Model { return m }
 
-func (m Model) emitImagePartTTY(p Part) bool { return false }
+func (m Model) emitImagePartTTY(_ Part) bool { return false }
 
 func (m Model) imageToShow() (Part, bool) {
 	if m.peek.open && m.peek.kind == peekImage && m.peek.imageURL != "" {

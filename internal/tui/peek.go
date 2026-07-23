@@ -62,8 +62,6 @@ type peekState struct {
 	source    string // part id / pending / path tag
 }
 
-func (p peekState) active() bool { return p.open }
-
 // peekView renders the peek (or lightbox) panel string.
 func (m Model) peekView() string {
 	if !m.peek.open {
@@ -293,7 +291,7 @@ func (m Model) openPeekPath(path string, lineHint int) (Model, tea.Cmd) {
 	m.peek.scroll = 0
 	m.peek.source = "path:" + path
 	if lineHint > 0 {
-		m.peek.scroll = max(0, lineHint-3)
+		m = m.fireGhostCursor(path, lineHint)
 	}
 	return m, fetchPeekPathCmd(m.ctx, m.client, path)
 }
@@ -312,12 +310,6 @@ func (m Model) openPeekDataURL(title, mime, dataURL string) Model {
 	m.peek.text = ""
 	m.peek.source = "data"
 	return m
-}
-
-// openPeekDataURLCmd opens an image peek (placeholder only — no OS Preview).
-func (m Model) openPeekDataURLCmd(title, mime, dataURLStr string) (Model, tea.Cmd) {
-	m = m.openPeekDataURL(title, mime, dataURLStr)
-	return m, nil
 }
 
 func (m Model) openPeekText(title, subtitle, body string) Model {

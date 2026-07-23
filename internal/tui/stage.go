@@ -5,7 +5,6 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -17,7 +16,6 @@ type immersiveFlags struct {
 	cinema      bool // hide sidebar + widen stream
 	stagePinned bool // keep tool stage visible when idle
 	sound       bool // BEL on permission/done (default off)
-	presence    bool // ambient pulse while streaming
 }
 
 // toolStageView renders a one-panel strip for the latest in-flight tool.
@@ -135,12 +133,4 @@ func (m Model) fireGhostCursor(path string, line int) Model {
 	m.peek.lineHint = line
 	m.peek.scroll = max(0, line-3)
 	return m
-}
-
-// maybeBeep emits BEL when sound is enabled (plan 08i §G1).
-func (m Model) maybeBeep() {
-	if !m.immersive.sound {
-		return
-	}
-	_, _ = os.Stdout.Write([]byte{0x07})
 }

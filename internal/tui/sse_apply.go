@@ -87,7 +87,10 @@ func (m Model) applySSEBatch(evs []opcode42client.SSEEvent) (Model, tea.Cmd) {
 	m = m.rerenderFull()
 
 	cmds = append([]tea.Cmd{listenCmd(m.stream)}, cmds...)
-	if bell {
+	if bell && m.immersive.sound {
+		cmds = append(cmds, bellCmd())
+	}
+	if sessionIdle && m.immersive.sound {
 		cmds = append(cmds, bellCmd())
 	}
 	if todoWrite {
