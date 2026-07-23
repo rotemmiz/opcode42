@@ -617,16 +617,19 @@ func (m Model) applyTheme(name string, p theme.Palette) Model {
 	m.styles = theme.New(p)
 	txt := lipgloss.NewStyle().Foreground(p.Fg).Background(p.BgElev)
 	ph := lipgloss.NewStyle().Foreground(p.FgGhost).Background(p.BgElev)
-	// The textarea pads its current/empty line with CursorLine + Base styles; pin
-	// their Bg to BgElev so the composer row matches the elevated box surface.
-	// bubbles v2 routes all of these through the Styles()/SetStyles copy.
+	// CursorLine is what bubbles uses for the active row (computedCursorLine =
+	// CursorLine.Inherit(Base)). It must carry Fg — Base alone is Bg-only, so
+	// the active line previously rendered with nil Fg (washed-out light text
+	// on light terminals) while wrapped/prior lines used Text and looked fine.
 	bg := lipgloss.NewStyle().Background(p.BgElev)
 	st := m.input.Styles()
 	st.Focused.Text, st.Focused.Placeholder = txt, ph
 	st.Blurred.Text, st.Blurred.Placeholder = txt, ph
-	st.Focused.CursorLine, st.Focused.Base = bg, bg
-	st.Blurred.CursorLine, st.Blurred.Base = bg, bg
+	st.Focused.CursorLine, st.Blurred.CursorLine = txt, txt
+	st.Focused.Base, st.Blurred.Base = bg, bg
 	st.Focused.EndOfBuffer, st.Blurred.EndOfBuffer = bg, bg
+	// Default cursor color is ANSI "7" (light); on BgElev that washes out.
+	st.Cursor.Color = lipgloss.Color(string(p.Fg))
 	m.input.SetStyles(st)
 	// bubbles' textarea caches an internal *Style pointer (set only by Focus/Blur)
 	// to the active style; after this value-copy of Model that pointer still aims at

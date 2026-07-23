@@ -337,7 +337,7 @@ func (m Model) toolRow(p Part) string {
 	} else {
 		hdrStr = s.Dim.Render(truncHdr)
 	}
-	headerLine := glyphStr + " " + hdrStr + s.Faint.Render(foldIcon)
+	headerLine := glyphStr + m.styles.SpaceOn(m.styles.P.Bg) + hdrStr + s.Faint.Render(foldIcon)
 
 	var lines []string
 	lines = append(lines, headerLine)
@@ -529,7 +529,7 @@ func (m Model) renderTodos(todos []todoItem, contentW int) string {
 		}
 		// wrap each todo row in BgPanel so the full width is painted; glyph
 		// must also pin BgPanel (Fg-only → black slab on light terminals).
-		inked := s.InkOn(fg, s.P.BgPanel).Render(glyph) + " " + td.Content
+		inked := s.InkOn(fg, s.P.BgPanel).Render(glyph + " " + td.Content)
 		sb.WriteString("  " + lipgloss.NewStyle().Background(s.P.BgPanel).
 			Width(panelW).Render(inked) + "\n")
 	}

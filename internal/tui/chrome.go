@@ -288,7 +288,7 @@ func (m Model) sidebarView() string {
 			if lbl := mcpStatusLabel(srv.Status); lbl != "" {
 				label += "  " + lbl
 			}
-			b.WriteString(dot + " " + base.Render(truncate(label, sidebarWidth-4)) + "\n")
+			b.WriteString(dot + s.SpaceOn(panelBg) + base.Render(truncate(label, sidebarWidth-4)) + "\n")
 		}
 		b.WriteString("\n")
 	}
@@ -311,7 +311,7 @@ func (m Model) sidebarView() string {
 			if it.Root != "" {
 				label += " " + it.Root
 			}
-			b.WriteString(dot + " " + faint.Render(truncate(label, sidebarWidth-4)) + "\n")
+			b.WriteString(dot + s.SpaceOn(panelBg) + faint.Render(truncate(label, sidebarWidth-4)) + "\n")
 		}
 	}
 
@@ -341,7 +341,7 @@ func (m Model) sidebarView() string {
 			}
 			dot := s.InkOn(col, panelBg).Render(glyph)
 			label := truncate(subagentLabel(kid), sidebarContentWidth-2)
-			b.WriteString(dot + " " + base.Render(label) + "\n")
+			b.WriteString(dot + s.SpaceOn(panelBg) + base.Render(label) + "\n")
 		}
 	}
 
@@ -360,7 +360,11 @@ func (m Model) sidebarView() string {
 		foot.WriteString(faint.Render(cwd) + "\n")
 	}
 	dot := s.InkOn(s.P.Green, panelBg).Render("•")
-	foot.WriteString(dot + " " + base.Bold(true).Render("Opcode42") + faint.Render(" dev") + "\n")
+	// Space + label must own panelBg; an unstyled " " becomes stream-Bg white
+	// on the light sidebar (same for Bold — rebuild from InkOn so Bg sticks).
+	foot.WriteString(dot + s.SpaceOn(panelBg) +
+		s.InkOn(s.P.Fg, panelBg).Bold(true).Render("Opcode42") +
+		faint.Render(" dev") + "\n")
 
 	pad := m.height - lipgloss.Height(body) - lipgloss.Height(foot.String())
 	if pad < 0 {

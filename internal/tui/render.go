@@ -312,7 +312,7 @@ func (m Model) renderReasoning(p Part) string {
 			label = "Thinking: " + title
 		}
 		frame := spinnerFrames[m.animFrame%len(spinnerFrames)]
-		spin := lipgloss.NewStyle().Foreground(s.P.Amber).Render(frame)
+		spin := s.Ink(s.P.Amber).Render(frame)
 		// scannerFrame sweeps the label with the Accent ramp. The label is
 		// truncated to the content width minus the spinner glyph + space.
 		budget := cw - lipgloss.Width(spin) - 1
@@ -320,7 +320,7 @@ func (m Model) renderReasoning(p Part) string {
 			budget = 1
 		}
 		scanLabel := scannerFrame(truncate(label, budget), m.animFrame, s.P)
-		header = spin + " " + scanLabel
+		header = spin + s.SpaceOn(s.P.Bg) + scanLabel
 	} else {
 		// Done: static "+ Thought: <title> · <duration>" (index.tsx:1655-1674).
 		// Duration uses Locale.duration (util/locale.ts:39-59).
@@ -335,7 +335,7 @@ func (m Model) renderReasoning(p Part) string {
 		if budget < 1 {
 			budget = 1
 		}
-		header = lipgloss.NewStyle().Foreground(s.P.Amber).Render(truncate(hdr, budget))
+		header = s.Ink(s.P.Amber).Render(truncate(hdr, budget))
 	}
 
 	// Body: only when open AND there's a body to render. In show mode the
@@ -449,7 +449,7 @@ func (m Model) composerView() string {
 		for _, p := range m.pasteParts {
 			chips = append(chips, s.Dim.Render(pasteSummaryLabel(p)))
 		}
-		above = append(above, strings.Join(chips, " "))
+		above = append(above, strings.Join(chips, s.SpaceOn(s.P.Bg)))
 	}
 	if len(m.pendingFiles) > 0 {
 		chips := make([]string, 0, len(m.pendingFiles))
@@ -460,7 +460,7 @@ func (m Model) composerView() string {
 			}
 			chips = append(chips, s.Dim.Render("["+label+"]"))
 		}
-		above = append(above, strings.Join(chips, " "))
+		above = append(above, strings.Join(chips, s.SpaceOn(s.P.Bg)))
 	}
 	if m.shellMode {
 		above = append(above, s.Ink(s.P.Red).Render("! shell — enter run · esc cancel"))
@@ -524,7 +524,8 @@ func (m Model) composerModeLine(width int) string {
 		if m.model.ok() {
 			left += faint.Render(" · ") + base.Render(m.model.Model)
 			if m.model.Provider != "" {
-				left += " " + faint.Render(m.model.Provider)
+				// Space must own elev; bare " " → stream-Bg white gap on the mode line.
+				left += s.SpaceOn(elev) + faint.Render(m.model.Provider)
 			}
 			if v := m.model.effectiveVariant(); v != "" {
 				left += faint.Render(" · ") +
@@ -555,20 +556,20 @@ func (m Model) composerHintLine(width int) string {
 	case m.exiting:
 		left = s.Faint.Render("press ctrl+c again to exit")
 	case m.shellMode:
-		right = s.Base.Render("esc") + " " + s.Faint.Render("exit shell mode")
+		right = s.Base.Render("esc") + s.SpaceOn(s.P.Bg) + s.Faint.Render("exit shell mode")
 	default:
 		if m.screen == ScreenSession && m.animating() {
 			frame := spinnerFrames[m.animFrame%len(spinnerFrames)]
 			spinGlyph := s.Ink(s.P.Accent()).Render(frame)
-			left = spinGlyph + " " + scannerFrame("thinking…", m.animFrame, s.P)
-			left += s.Faint.Render("  ") + s.Base.Render("esc") + " " + s.Faint.Render("interrupt")
+			left = spinGlyph + s.SpaceOn(s.P.Bg) + scannerFrame("thinking…", m.animFrame, s.P)
+			left += s.Faint.Render("  ") + s.Base.Render("esc") + s.SpaceOn(s.P.Bg) + s.Faint.Render("interrupt")
 		}
 		if chip := m.usageChip(); chip != "" {
 			right = s.Dim.Render(chip)
 		} else {
-			right = s.Base.Render("tab") + " " + s.Faint.Render("agents")
+			right = s.Base.Render("tab") + s.SpaceOn(s.P.Bg) + s.Faint.Render("agents")
 		}
-		right += s.Faint.Render("  ") + s.Base.Render("ctrl+p") + " " + s.Faint.Render("commands")
+		right += s.Faint.Render("  ") + s.Base.Render("ctrl+p") + s.SpaceOn(s.P.Bg) + s.Faint.Render("commands")
 	}
 
 	if width < 1 {
@@ -577,11 +578,11 @@ func (m Model) composerHintLine(width int) string {
 	gap := width - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 1 {
 		if right != "" {
-			return lipgloss.NewStyle().Width(width).Render(right)
+			return lipgloss.NewStyle().Background(s.P.Bg).Width(width).Render(right)
 		}
-		return lipgloss.NewStyle().Width(width).Render(left)
+		return lipgloss.NewStyle().Background(s.P.Bg).Width(width).Render(left)
 	}
-	return left + strings.Repeat(" ", gap) + right
+	return left + strings.Repeat(s.SpaceOn(s.P.Bg), gap) + right
 }
 
 // composerBackground is the surface background the composer paints — opencode's

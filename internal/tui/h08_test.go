@@ -21,6 +21,12 @@ func TestComposer_TextareaUsesBgElev(t *testing.T) {
 	if got := st.Focused.Text.GetBackground(); got != want {
 		t.Fatalf("Focused.Text bg = %v, want BgElev %v", got, want)
 	}
+	if got := st.Focused.CursorLine.GetBackground(); got != want {
+		t.Fatalf("Focused.CursorLine bg = %v, want BgElev %v", got, want)
+	}
+	if got := st.Focused.CursorLine.GetForeground(); got != m.styles.P.Fg {
+		t.Fatalf("Focused.CursorLine fg = %v, want Fg %v (active line must not wash out)", got, m.styles.P.Fg)
+	}
 }
 
 func TestCanvas_ComposerCells_MatchBgElev_Light(t *testing.T) {
@@ -127,8 +133,6 @@ func TestCanvas_EveryCellHasBg_Light(t *testing.T) {
 	m.termDark = false
 	m.screen = ScreenSession
 	m.width, m.height = 140, 40
-	m = m.applyThemeByName("opcode42-light")
-	m.noAnim = true
 	m.store.sessions = []Session{
 		{ID: "ses_1", Title: "Light slab guard", Directory: "/tmp/proj",
 			Tokens: SessionTokens{Input: 1200, Output: 340}, Cost: 0.0123},
@@ -149,6 +153,8 @@ func TestCanvas_EveryCellHasBg_Light(t *testing.T) {
 		{ID: "p3", Type: "tool", Tool: "bash", CallID: "c1",
 			State: []byte(`{"status":"error","error":"exit 1"}`)},
 	}
+	m = m.applyThemeByName("opcode42-light")
+	m.noAnim = true
 	canvas := m.composeCanvas()
 	if canvas == nil {
 		t.Fatal("nil canvas")
@@ -210,4 +216,94 @@ func TestSidebar_FooterDotUsesPanelBg(t *testing.T) {
 	if !found {
 		t.Fatal("footer green • not found in sidebar band")
 	}
+}
+
+// TestSidebar_AgentGapUsesPanelBg: the space between ✓ and the label must be
+// BgPanel, not stream Bg (unstyled " " → white slab on light sidebars).
+func TestSidebar_AgentGapUsesPanelBg(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1", Directory: "/tmp/proj"})
+	m.termDark = false
+	m.screen = ScreenSession
+	m.width, m.height = 140, 40
+	m.store.sessions = []Session{
+		{ID: "ses_1", Title: "Parent"},
+		{ID: "ses_child", ParentID: "ses_1", Title: "@general subagent: explore"},
+	}
+	m.childStatusMap = map[string]string{"ses_child": "completed"}
+	// Theme last: applyTheme rerenders sidebar into m.sidebarRendered.
+	m = m.applyThemeByName("opcode42-light")
+	m.noAnim = true
+	canvas := m.composeCanvas()
+	panel := m.styles.P.BgPanel
+	stream := m.styles.P.Bg
+	leftW := m.leftColumnWidth()
+	found := false
+	for y := 0; y < m.height; y++ {
+		for x := leftW; x < m.width-1; x++ {
+			c := m.cellAt(canvas, x, y)
+			if c == nil || c.Content != "✓" {
+				continue
+			}
+			gap := m.cellAt(canvas, x+1, y)
+			if gap == nil {
+				t.Fatal("nil cell after agent ✓")
+			}
+			if colorEqual(gap.Style.Bg, stream) && !colorEqual(stream, panel) {
+				t.Fatalf("agent gap after ✓ used stream Bg %v (white slab); want panel %v", stream, panel)
+			}
+			if !colorEqual(gap.Style.Bg, panel) {
+				t.Fatalf("agent gap Bg = %v, want BgPanel %v", gap.Style.Bg, panel)
+			}
+			found = true
+			break
+		}
+		if found {
+			break
+		}
+	}
+	if !found {
+		t.Fatal("agent ✓ not found in sidebar")
+	}
+}
+
+// TestComposerModeLine_ProviderGapUsesElev: space between model and provider
+// must be BgElev (bare " " was stream-white on the mode line).
+func TestComposerModeLine_ProviderGapUsesElev(t *testing.T) {
+	m := New(Config{URL: "http://x", Provider: "ollama-cloud", Model: "deepseek-v4-flash", SessionID: "ses_1"})
+	m.termDark = false
+	m.screen = ScreenSession
+	m.width, m.height = 140, 40
+	m.store.sessions = []Session{{ID: "ses_1", Title: "Mode gap"}}
+	m = m.applyThemeByName("opcode42-light")
+	m.noAnim = true
+	line := m.composerModeLine(80)
+	canvas := m.composeCanvas()
+	elev := m.styles.P.BgElev
+	stream := m.styles.P.Bg
+	for y := m.height - 10; y < m.height; y++ {
+		for x := 4; x < m.leftColumnWidth()-1; x++ {
+			word := ""
+			for i := x - 4; i <= x; i++ {
+				if cc := m.cellAt(canvas, i, y); cc != nil {
+					word += cc.Content
+				}
+			}
+			if word != "flash" {
+				continue
+			}
+			gap := m.cellAt(canvas, x+1, y)
+			if gap == nil {
+				t.Fatal("nil after model name")
+			}
+			if colorEqual(gap.Style.Bg, stream) && !colorEqual(stream, elev) {
+				t.Fatalf("model/provider gap used stream Bg %v; want elev %v\nmode line: %s",
+					stream, elev, stripANSI(line))
+			}
+			if !colorEqual(gap.Style.Bg, elev) {
+				t.Fatalf("model/provider gap Bg = %v, want BgElev %v", gap.Style.Bg, elev)
+			}
+			return
+		}
+	}
+	t.Fatalf("model name not found on canvas; mode line=%q", stripANSI(line))
 }

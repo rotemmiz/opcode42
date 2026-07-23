@@ -537,5 +537,12 @@ func (s Styles) InkOn(fg, bg Color) lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(fg).Background(bg)
 }
 
+// SpaceOn renders a single space that owns bg. Unstyled " " between styled
+// spans leaves nil-Bg cells that composeCanvas fills with stream Bg — which
+// reads as a bright white gap on BgPanel / BgElev surfaces (light theme).
+func (s Styles) SpaceOn(bg Color) string {
+	return lipgloss.NewStyle().Background(bg).Render(" ")
+}
+
 // DefaultStyles returns the Styles for the default palette.
 func DefaultStyles() Styles { return New(Default()) }
