@@ -8,10 +8,11 @@ package tui
 //
 // What works: on paste, write a temp file and open macOS Preview (or xdg-open).
 // The TUI only shows [Image N] in the composer for sending to the daemon.
-// Look for a Preview window (⌘Tab) — nothing is drawn inside the chat.
+// Preview is brought frontmost via AppleScript — nothing is drawn inside the chat.
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"os"
 	"os/exec"
@@ -62,9 +63,21 @@ func openImageExternallyCmd(mime string, data []byte) tea.Cmd {
 		var errOpen error
 		switch runtime.GOOS {
 		case "darwin":
-			errOpen = exec.Command("open", "-a", "Preview", path).Run()
-			if errOpen == nil {
-				_ = exec.Command("osascript", "-e", `tell application "Preview" to activate`).Run()
+			// Open + force frontmost in one script so the user need not ⌘Tab
+			// (often remapped / reserved for window switchers).
+			script := fmt.Sprintf(`tell application "Preview"
+  activate
+  open POSIX file %q
+end tell
+tell application "System Events" to set frontmost of process "Preview" to true
+`, path)
+			errOpen = exec.Command("osascript", "-e", script).Run()
+			if errOpen != nil {
+				// Fallback if System Events / Accessibility blocks frontmost.
+				errOpen = exec.Command("open", "-a", "Preview", path).Run()
+				if errOpen == nil {
+					_ = exec.Command("osascript", "-e", `tell application "Preview" to activate`).Run()
+				}
 			}
 		case "windows":
 			errOpen = exec.Command("cmd", "/c", "start", "", path).Start()

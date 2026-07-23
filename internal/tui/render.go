@@ -644,7 +644,7 @@ func (m Model) composerHintLine(width int) string {
 		}
 		right += s.Faint.Render("  ") + s.Base.Render("ctrl+p") + s.SpaceOn(s.P.Bg) + s.Faint.Render("commands")
 		if _, ok := m.imageToShow(); ok {
-			left = s.Ink(s.P.Amber).Render("⌘Tab→Preview") + s.Faint.Render("  ") + left
+			left = s.Ink(s.P.Amber).Render("in Preview") + s.Faint.Render("  ") + left
 		}
 	}
 

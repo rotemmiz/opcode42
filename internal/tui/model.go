@@ -1862,8 +1862,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.bytes < 1024 {
 			detail = fmt.Sprintf("%d×%d · %d B — re-copy your screenshot (clipboard may be a stub)", msg.w, msg.h, msg.bytes)
 		}
-		cmd := m.pushToast(toastSuccess, "Preview: "+detail+" · ⌘Tab (outside TUI)")
-		m.status = "Preview: " + detail
+		cmd := m.pushToast(toastSuccess, "Opened in Preview: "+detail)
+		m.status = "Opened in Preview: " + detail
 		m = m.rerenderChrome()
 		return m, cmd
 
@@ -2696,7 +2696,7 @@ func (m Model) applyClipboardRead(msg clipboardReadMsg) (Model, tea.Cmd) {
 		nm, cmd := m.insertComposerText(marker)
 		// Open Preview (etc.) — in-TUI OSC becomes visible base64 garbage.
 		preview := openImageExternallyCmd(msg.Mime, msg.Data)
-		toast := nm.pushToast(toastSuccess, "Attached [Image "+humanInt(n)+"] — opening macOS Preview (⌘Tab)")
+		toast := nm.pushToast(toastSuccess, "Attached [Image "+humanInt(n)+"] — opening Preview")
 		return nm, tea.Batch(cmd, preview, toast)
 	}
 	// text/plain (and any non-image fallback)
