@@ -353,29 +353,15 @@ func TestFooterMicroLogo_DerivedFromGlyph(t *testing.T) {
 	}
 }
 
-// TestSidebar_FooterHasMicroLogo asserts the sidebar footer version chip
-// renders the block-pixel micro-mark (plan 08e §B4) and the "Opcode42" name.
-// The micro-mark replaces the old "•" bullet; "Opcode42" text is unchanged so
-// existing substring assertions stay green.
-func TestSidebar_FooterHasMicroLogo(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+// TestSidebar_FooterHasGreenDot asserts the sidebar footer version chip
+// renders a green • and the "Opcode42" name (plan 08h H3; opencode footer.tsx).
+func TestSidebar_FooterHasGreenDot(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1", Directory: "/Users/rotemmiz/git/opcode42_1"})
 	m.width, m.height = 120, 24
 	m.store.sessions = []Session{{ID: "ses_1", Title: "S"}}
-	out := m.sidebarView()
-	plain := stripANSI(out)
-	// The micro-mark is "███" (3 full blocks); at least one block glyph must
-	// be present in the footer line (the version chip).
-	if !strings.Contains(plain, "█") {
-		t.Errorf("sidebar footer missing the block-pixel micro-mark (no █ glyph)\n%s", plain)
-	}
-	// The "Opcode42" name must still be present (unchanged).
-	if !strings.Contains(plain, "Opcode42") {
-		t.Errorf("sidebar footer missing 'Opcode42' name\n%s", plain)
-	}
-	// The old "• Opcode42" bullet form should NOT be present (replaced by the mark).
-	// Note: "•" may appear elsewhere (LSP dot), so we check the specific chip form.
-	if strings.Contains(plain, "• Opcode42") {
-		t.Errorf("sidebar footer still has the old '• Opcode42' bullet form — micro-mark not applied\n%s", plain)
+	plain := stripANSI(m.sidebarView())
+	if !strings.Contains(plain, "• Opcode42") {
+		t.Errorf("sidebar footer missing green-dot version chip\n%s", plain)
 	}
 }
 

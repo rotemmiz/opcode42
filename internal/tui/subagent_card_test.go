@@ -11,8 +11,8 @@ package tui
 //     wrapper is the fallback when metadata is absent.
 //  3. TestLoadChildMessages_FiresCmd — loadChildMessagesCmd calls
 //     GET /session/{id}/message (exercised via a stub server).
-//  4. TestSidebar_TasksSection_WhenChildrenExist — children present → TASKS
-//     section renders; no children → no TASKS section.
+//  4. TestSidebar_AgentsSection_WhenChildrenExist — children present → AGENTS
+//     section renders; no children → no AGENTS section.
 //  5. TestSessionsModal_SubtreeToggle — pressing `t` in the sessions modal
 //     flips subtree mode; children render indented under their parent.
 
@@ -196,40 +196,40 @@ func TestLoadChildMessages_IngestsIntoStore(t *testing.T) {
 	}
 }
 
-// ── 4. Sidebar TASKS section ─────────────────────────────────────────────────
+// ── 4. Sidebar AGENTS section ─────────────────────────────────────────────────
 
-func TestSidebar_TasksSection_WhenChildrenExist(t *testing.T) {
+func TestSidebar_AgentsSection_WhenChildrenExist(t *testing.T) {
 	m := withSubagents()
 	m.width, m.height = 120, 30
 	m.screen = ScreenSession
 	out := m.sidebarView()
 	plain := stripANSI(out)
-	if !strings.Contains(plain, "TASKS") {
-		t.Errorf("sidebar with children should render TASKS section:\n%s", plain)
+	if !strings.Contains(plain, "AGENTS") {
+		t.Errorf("sidebar with children should render AGENTS section:\n%s", plain)
 	}
 	if !strings.Contains(plain, "Review") {
-		t.Errorf("sidebar TASKS missing child label 'Review':\n%s", plain)
+		t.Errorf("sidebar AGENTS missing child label 'Review':\n%s", plain)
 	}
 	if !strings.Contains(plain, "Plan") {
-		t.Errorf("sidebar TASKS missing child label 'Plan':\n%s", plain)
+		t.Errorf("sidebar AGENTS missing child label 'Plan':\n%s", plain)
 	}
 
-	// No children → no TASKS section.
+	// No children → no AGENTS section.
 	m2 := New(Config{URL: "http://x", SessionID: "ses_solo"})
 	m2.width, m2.height = 120, 30
 	m2.screen = ScreenSession
 	m2.store.sessions = []Session{{ID: "ses_solo", Title: "solo"}}
 	out2 := m2.sidebarView()
 	plain2 := stripANSI(out2)
-	if strings.Contains(plain2, "TASKS") {
-		t.Errorf("sidebar with no children should NOT render TASKS section:\n%s", plain2)
+	if strings.Contains(plain2, "AGENTS") {
+		t.Errorf("sidebar with no children should NOT render AGENTS section:\n%s", plain2)
 	}
 }
 
-// TestSidebar_TasksSection_StatusGlyphs — a running child shows the spinner
+// TestSidebar_AgentsSection_StatusGlyphs — a running child shows the spinner
 // glyph, a completed child shows ✓. The status is derived from the child
 // session's tool parts (childStatus).
-func TestSidebar_TasksSection_StatusGlyphs(t *testing.T) {
+func TestSidebar_AgentsSection_StatusGlyphs(t *testing.T) {
 	m := withSubagents()
 	m.width, m.height = 120, 30
 	m.screen = ScreenSession
@@ -242,10 +242,10 @@ func TestSidebar_TasksSection_StatusGlyphs(t *testing.T) {
 
 	plain := stripANSI(m.sidebarView())
 	if !strings.Contains(plain, "✓") {
-		t.Errorf("completed child should show ✓ in TASKS:\n%s", plain)
+		t.Errorf("completed child should show ✓ in AGENTS:\n%s", plain)
 	}
 	if !strings.ContainsAny(plain, "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏") {
-		t.Errorf("running child should show a braille spinner in TASKS:\n%s", plain)
+		t.Errorf("running child should show a braille spinner in AGENTS:\n%s", plain)
 	}
 }
 

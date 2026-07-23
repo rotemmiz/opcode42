@@ -24,6 +24,10 @@ import (
 // the prior 28-col constant to the source-grounded 42.
 const sidebarWidth = 42
 
+// sidebarContentWidth is the text wrap width inside the sidebar panel after
+// the left border column and Padding(1, 2) (plan 08h H2).
+const sidebarContentWidth = sidebarWidth - 1 - 4 // border + padL + padR
+
 // currentSession returns the open session (or nil).
 func (m Model) currentSession() *Session {
 	for i := range m.store.sessions {
@@ -232,8 +236,9 @@ func (m Model) sidebarView() string {
 		}
 	}
 
-	// Session title row (bold) + one blank line before CONTEXT (plan 08g G2).
-	b.WriteString(s.Section.Render(truncate(title, sidebarWidth-4)) + "\n\n")
+	// Session title: wrap to content width (opencode wraps; plan 08h H2 — no
+	// needless ellipsis when the panel has room for more lines).
+	b.WriteString(s.Section.Width(sidebarContentWidth).Render(title) + "\n\n")
 
 	// CONTEXT section — token counts + cost (opencode sidebar scene 06).
 	b.WriteString(s.Dim.Render("CONTEXT") + "\n")
@@ -302,17 +307,13 @@ func (m Model) sidebarView() string {
 		}
 	}
 
-	// TASKS section (plan 08e §C3) — live sub-agent status, only while the
-	// open session has children. Mirrors Android's D1 tasks flake and the
-	// design's right-sidebar Tasks block: a status dot (spinner while
-	// running, ✓ when completed) + the child's subagentLabel. When no
-	// children exist the section is omitted entirely (the design: "only
-	// while a sub-agent runs"). The child status is read from the tool
-	// parts of the child session's mirrored stream (a running tool part ⇒
-	// the child is still working; all completed ⇒ ✓).
+	// AGENTS section (plan 08e §C3 / 08h H5) — live sub-agent status, only while
+	// the open session has children. Renamed from TASKS so it is not confused
+	// with session todos (tasks dock). Status dot (spinner while running, ✓
+	// when completed) + the child's subagentLabel. Omitted when no children.
 	if kids := m.childrenOf(m.cfg.SessionID); len(kids) > 0 {
 		b.WriteString("\n")
-		b.WriteString(s.Dim.Render("TASKS") + "\n")
+		b.WriteString(s.Dim.Render("AGENTS") + "\n")
 		for _, kid := range kids {
 			status := m.childStatus(kid.ID)
 			var glyph string
@@ -331,28 +332,29 @@ func (m Model) sidebarView() string {
 				glyph, col = "•", s.P.FgFaint
 			}
 			dot := lipgloss.NewStyle().Foreground(col).Render(glyph)
-			label := truncate(subagentLabel(kid), sidebarWidth-4)
+			label := truncate(subagentLabel(kid), sidebarContentWidth-2)
+			// Plan 08h H5: plain Base on the panel — no dark chip that blacks
+			// out light-theme text.
 			b.WriteString(dot + " " + s.Base.Render(label) + "\n")
 		}
 	}
 
 	body := b.String()
 
-	// Footer pinned to the bottom: cwd:branch + Opcode42 version tag.
-	// Matches opencode footer.tsx (directory left, version right) and sidebar.tsx
-	// (OpenCode + InstallationVersion on the bottom row).
+	// Footer pinned to the bottom: cwd:branch, then green • Opcode42 version
+	// (opencode sidebar footer.tsx:67-77; plan 08h H3). Trailing blank lifts
+	// the block off the terminal floor inside the padded panel.
 	var foot strings.Builder
 	if dir != "" {
-		cwd := truncate(collapseHome(dir), sidebarWidth-4)
+		cwd := truncate(collapseHome(dir), sidebarContentWidth)
 		if br := gitBranch(dir); br != "" {
 			cwd += s.Faint.Render(":") + s.Dim.Render(br)
-			cwd = truncate(cwd, sidebarWidth-4) // re-truncate in case branch adds length
+			cwd = truncate(cwd, sidebarContentWidth)
 		}
 		foot.WriteString(s.Faint.Render(cwd) + "\n")
 	}
-	foot.WriteString(
-		footerMicroLogo(s.P) + " " + s.Base.Render("Opcode42") + s.Faint.Render(" dev"),
-	)
+	dot := lipgloss.NewStyle().Foreground(s.P.Green).Render("•")
+	foot.WriteString(dot + " " + s.Base.Bold(true).Render("Opcode42") + s.Faint.Render(" dev") + "\n")
 
 	pad := m.height - lipgloss.Height(body) - lipgloss.Height(foot.String())
 	if pad < 0 {
