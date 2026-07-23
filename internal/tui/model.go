@@ -5,7 +5,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"regexp"
 	"runtime"
@@ -1704,116 +1703,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(listenCmd(m.stream), reconcilePendingCmd(m.ctx, m.client))
 
 	case sseEventMsg:
-		// Plan 17 §D2 — deferred token write is event-driven, NOT a 100ms
-		// tick: SSE deltas accumulate in store.Part.Text between View() calls,
-		// and Bubble Tea re-renders on each sseEventMsg (event-driven). The
-		// deferral is the event-loop batching between renders, NOT the 100ms
-		// animTick — the animTick (spinner.go) drives only animation (spinner,
-		// logo, toasts), not token flush. No explicit coalescing queue is
-		// needed because Bubble Tea's event-driven re-render already batches
-		// whatever arrived. opencode's coalescing drain is `queueMicrotask`
-		// (run/footer.ts:560) — sub-millisecond; the effective streaming
-		// cadence is "as fast as the event loop + surface settle allow."
-		m.eventCount++
-		prevQ := questionID(m.pendingQuestion())
-		// Plan 08e §E4: when a local question reply is in flight
-		// (qBody.replying), defer applying the SSE
-		// question.replied/rejected event for OUR own pending question. The
-		// SSE event for our own reply may arrive before the HTTP response;
-		// applying it now would clear the question from the store and make
-		// pendingQuestion() returns nil before
-		// questionRepliedMsg can record the locally-selected labels in the
-		// answered-questions store. The questionRepliedMsg handler applies the
-		// deferred event after recording the labels, so the store clears
-		// cleanly. Other SSE events (and question.replied/rejected for a
-		// different request id) are applied normally.
-		if m.qBody.replying && (msg.ev.Type == "question.replied" || msg.ev.Type == "question.rejected") {
-			// Match the in-flight request via qBody.requestID — not
-			// pendingQuestion(), which is scope-filtered (08f H18) and can
-			// return nil after navigating to a child/splash while the reply
-			// HTTP round-trip is still open.
-			var p struct {
-				RequestID string `json:"requestID"`
-			}
-			if m.qBody.requestID != "" && decode(msg.ev.Properties, &p) && p.RequestID == m.qBody.requestID {
-				m.qDeferredSSE = msg.ev
-				msg.ev = opcode42client.SSEEvent{} // neutralize; not applied below
-			}
-		}
-		if msg.ev.Type != "" {
-			if nm, cmd, ok := m.handleTUIControlEvent(msg.ev); ok {
-				cmds := []tea.Cmd{listenCmd(m.stream)}
-				if cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				if kick := nm.maybeKickAnim(); kick != nil {
-					cmds = append(cmds, kick)
-				}
-				return nm, tea.Batch(cmds...)
-			}
-			// Plan 18 §A3-simple: capture tail state BEFORE the body grows,
-			// then re-pin to the tail if we were there. When scrolled up
-			// (Offset>0) the offset is left untouched — the simple tail-sticky
-			// model does NOT content-anchor (deferred per the plan).
-			wasAtTail := m.scroll.AtTail()
-			m.store = m.store.Reduce(msg.ev)
-			if wasAtTail {
-				m.scroll.ToTail()
-			}
-		}
-		if questionID(m.pendingQuestion()) != prevQ { // active question cleared/replaced
-			if !m.qBody.replying {
-				m = m.resetQuestion()
-			}
-		}
-		m.status = fmt.Sprintf("connected · %d events · %d sessions", m.eventCount, len(m.store.sessions))
-		// Plan 20: store changed → re-render body + footer + sidebar
-		// (recompute childStatuses covers the new/updated task parts).
-		m = m.rerenderFull()
-		cmds := []tea.Cmd{listenCmd(m.stream)}
-		// Ring the bell when the agent blocks on input — the terminal may be unfocused.
-		if msg.ev.Type == "permission.asked" || msg.ev.Type == "question.asked" {
-			cmds = append(cmds, bellCmd())
-		}
-		// A todowrite tool part changed the todos — refetch (no todo SSE event).
-		if m.tasksOpen && m.cfg.SessionID != "" && isTodoWriteEvent(msg.ev) {
-			cmds = append(cmds, loadTodosCmd(m.ctx, m.client, m.cfg.SessionID))
-		}
-		// G.5/G.6: a client spawned/handshook — refetch LSP status so the
-		// sidebar/footer counts stay current (lsp/lsp.ts:294 fires lsp.updated
-		// after each first-successful-client spawn; the event carries no
-		// payload, so re-fetch rather than reduce it into the store).
-		if msg.ev.Type == "lsp.updated" {
-			cmds = append(cmds, loadLSPCmd(m.ctx, m.client))
-		}
-		// E3: when the open session goes idle, reconcile pending permissions/
-		// questions. A cancelled-without-event request (agent finalizer) would
-		// otherwise linger in the store; the idle transition is the natural
-		// moment to re-sync (matches Android's session.status → idle watcher).
-		if msg.ev.Type == "session.status" && m.cfg.SessionID != "" && isSessionIdleFor(msg.ev, m.cfg.SessionID) {
-			cmds = append(cmds, reconcilePendingCmd(m.ctx, m.client))
-		}
-		// Kick the animation tick when a tool part arrives — the tick will self-sustain
-		// while animating() is true and stop automatically when the turn completes.
-		// maybeKickAnim is a no-op when no animation is needed, so this is safe to call
-		// on every SSE event.  (plan 08c M9 — spinner.go)
-		if kick := m.maybeKickAnim(); kick != nil {
-			cmds = append(cmds, kick)
-		}
-		// --auto: reply "once" to the permission just asked (plan 08f H14 /
-		// G.16). Reply against the event's own id (not pendingPermission) so
-		// concurrent permission.asked events each get a reply — opencode's
-		// sync.tsx fires permission.reply per event with no shared in-flight
-		// guard.
-		if m.cfg.AutoPermissions && msg.ev.Type == "permission.asked" {
-			var p struct {
-				ID string `json:"id"`
-			}
-			if decode(msg.ev.Properties, &p) && p.ID != "" {
-				cmds = append(cmds, replyPermissionCmd(m.ctx, m.client, p.ID, "once", ""))
-			}
-		}
-		return m, tea.Batch(cmds...)
+		// Single-event path (unit tests). Production uses sseBatchMsg from listenCmd.
+		return m.applySSEBatch([]opcode42client.SSEEvent{msg.ev})
+
+	case sseBatchMsg:
+		// Plan 08 / opencode sdk.tsx: 16ms batch + delta coalesce. One
+		// Update/rerenderFull per flush — not per token — so a same-session
+		// stream no longer lags opencode by seconds.
+		return m.applySSEBatch(msg.evs)
 
 	case todosLoadedMsg:
 		if msg.err == nil && msg.sessionID == m.cfg.SessionID {
