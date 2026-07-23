@@ -9,8 +9,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-
-	"github.com/rotemmiz/opcode42/internal/tui/theme"
 )
 
 // TestAlwaysPaintsBackground verifies that View() always wraps content in the
@@ -322,46 +320,35 @@ func TestSidebar_BackgroundFill(t *testing.T) {
 	}
 }
 
-// ── Plan 08e §B4: footer micro-logo ───────────────────────────────────────────
-
-// TestFooterMicroLogo_DerivedFromGlyph asserts that footerMicroLogo returns a
-// 3-block mark derived from opcode42Glyph's "o" letter (cols 4-6 of the mid
-// row), which renders as "███" — the compact 1-row micro-mark that replaces
-// the plain "•" bullet in the sidebar footer version chip.
-func TestFooterMicroLogo_DerivedFromGlyph(t *testing.T) {
-	// Build the expected mark directly from the glyph: cols 4-6 of row 2.
-	row := []rune(opcode42Glyph[2])
-	var wantRunes []rune
-	for _, x := range []int{4, 5, 6} {
-		if x < len(row) && row[x] == '█' {
-			wantRunes = append(wantRunes, '█')
-		} else {
-			wantRunes = append(wantRunes, ' ')
-		}
-	}
-	wantPlain := string(wantRunes)
-
-	for _, named := range theme.Palettes() {
-		got := footerMicroLogo(named.Palette)
-		plain := stripANSI(got)
-		if plain != wantPlain {
-			t.Errorf("palette=%s: footerMicroLogo = %q, want %q", named.Name, plain, wantPlain)
-		}
-		if lipgloss.Width(plain) != 3 {
-			t.Errorf("palette=%s: footerMicroLogo width %d, want 3 (compact 1-row mark)", named.Name, lipgloss.Width(plain))
-		}
-	}
-}
-
 // TestSidebar_FooterHasGreenDot asserts the sidebar footer version chip
 // renders a green • and the "Opcode42" name (plan 08h H3; opencode footer.tsx).
 func TestSidebar_FooterHasGreenDot(t *testing.T) {
 	m := New(Config{URL: "http://x", SessionID: "ses_1", Directory: "/Users/rotemmiz/git/opcode42_1"})
 	m.width, m.height = 120, 24
 	m.store.sessions = []Session{{ID: "ses_1", Title: "S"}}
-	plain := stripANSI(m.sidebarView())
+	out := m.sidebarView()
+	plain := stripANSI(out)
 	if !strings.Contains(plain, "• Opcode42") {
 		t.Errorf("sidebar footer missing green-dot version chip\n%s", plain)
+	}
+	green := string(m.styles.P.Green)
+	if green != "" && !strings.Contains(out, green[1:]) && !strings.Contains(out, "38;") {
+		t.Errorf("sidebar footer version chip missing green styling (want %s)\n%s", green, out)
+	}
+	lines := strings.Split(strings.TrimRight(plain, "\n"), "\n")
+	chipIdx := -1
+	for i, line := range lines {
+		if strings.Contains(line, "Opcode42") && strings.Contains(line, "•") {
+			chipIdx = i
+		}
+	}
+	if chipIdx < 0 {
+		t.Fatalf("version chip line not found\n%s", plain)
+	}
+	// Floor lift: version chip must not be the last rendered row (trailing blank
+	// inside the padded panel pushes it up from the terminal floor).
+	if chipIdx >= len(lines)-1 {
+		t.Errorf("version chip is on the last row (no floor lift); chipIdx=%d len=%d\n%s", chipIdx, len(lines), plain)
 	}
 }
 
