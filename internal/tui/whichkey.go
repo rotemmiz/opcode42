@@ -58,6 +58,7 @@ var whichKeyChords = []whichKeyChord{
 	{"d", "diff"},
 	{"`", "terminal"},
 	{"w", "stash"},
+	{"i", "images"},
 	{"j", "peek"},
 	{"z", "cinema"},
 	{"S", "stage"},

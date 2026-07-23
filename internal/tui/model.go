@@ -2459,10 +2459,13 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// escape (Sixel or iTerm2 inline) or falls back to a placeholder
 		// glyph when no support is advertised.
 		m.view.images = !m.view.images
-		m.status = toggleHint("images", m.view.images)
-		// Plan 20: view toggle affects body (image rendering) + footer.
+		hint := toggleHint("images", m.view.images)
+		m.status = hint
+		// Status is overwritten on the next SSE tick ("connected · N events"),
+		// so also toast — otherwise "images: on" is invisible in practice.
+		cmd := m.pushToast(toastInfo, hint)
 		m = m.rerenderFull()
-		return m, nil
+		return m, cmd
 	case "down":
 		nm, cmd := m.enterFirstChild() // descend into the first sub-agent child
 		m = nm.(Model)
