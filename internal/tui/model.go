@@ -352,6 +352,12 @@ type Model struct {
 	// submit (plan 08f H2 / opencode pasteAttachment). Cleared on send.
 	pendingFiles []pendingFile
 
+	// Plan 08i immersive surfaces (throwaway dogfood): peek/lightbox, cinema,
+	// tool stage, sound. acPeekPath debounces @-mention preview fetches.
+	peek       peekState
+	immersive  immersiveFlags
+	acPeekPath string
+
 	// terminalTitleEnabled gates OSC 0 window titles (plan 08f H6 / G.7).
 	// Default true; persisted as terminal_title_enabled KV; suppressed when
 	// OPENCODE_DISABLE_TERMINAL_TITLE is set.
@@ -974,6 +980,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// A pending question likewise blocks until answered/rejected.
 		if m.pendingQuestion() != nil {
 			return m.handleQuestionKey(msg)
+		}
+		// Plan 08i: focused peek / lightbox captures nav + esc.
+		if m.peek.open && (m.peek.focused || m.peek.lightbox) {
+			nm, cmd := m.handlePeekKey(msg)
+			if msg.String() == "esc" || msg.String() == "up" || msg.String() == "down" ||
+				msg.String() == "k" || msg.String() == "j" || msg.String() == "enter" ||
+				msg.String() == "+" || msg.String() == "=" || msg.String() == "-" || msg.String() == "_" {
+				return nm, cmd
+			}
 		}
 		// The full-screen diff reviewer captures all navigation keys.
 		if m.diff.open {
@@ -1653,10 +1668,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case filesFoundMsg:
 		// Apply only if it still matches the active mention query (drop stale
 		// results); open only when there's something to show.
+		var peekCmd tea.Cmd
 		if q, ok := mentionQuery(m.input.Value()); ok && q == msg.query {
 			m.ac = autocomplete{open: len(msg.files) > 0, mode: acMention, files: msg.files, sel: clampSel(m.ac.sel, len(msg.files))}
+			m.acPeekPath = "" // force peek refresh for new result set
+			m, peekCmd = m.scheduleMentionPeek()
 		}
-		return m, nil
+		return m, peekCmd
 
 	case sessionsLoadedMsg:
 		if msg.err != nil {
@@ -1818,6 +1836,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.diff.sel = 0
 		}
 		m = m.diffScrollToFirstChange()
+		return m, nil
+
+	case peekLoadedMsg:
+		m = m.applyPeekLoaded(msg)
+		m = m.rerenderChrome()
 		return m, nil
 
 	case ptyConnectedMsg:
@@ -2394,6 +2417,38 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "w":
 		m = m.stashDraft() // park the current composer draft
 		// Plan 20: composer cleared → re-render footer.
+		m = m.rerenderChrome()
+		return m, nil
+	case "j":
+		// Plan 08i: toggle peek pane (palette keeps ctrl+x p).
+		if !m.peek.open {
+			var cmd tea.Cmd
+			m, cmd = m.openPeekFromContextModel()
+			m.status = "peek: on"
+			m = m.rerenderChrome()
+			return m, cmd
+		}
+		m = m.togglePeek()
+		m.status = toggleHint("peek", m.peek.open)
+		m = m.rerenderChrome()
+		return m, nil
+	case "z":
+		// Plan 08i: cinema mode — hide sidebar, widen stream.
+		m.immersive.cinema = !m.immersive.cinema
+		m.status = toggleHint("cinema", m.immersive.cinema)
+		m = m.resizeComposer()
+		m = m.rerenderFull()
+		return m, nil
+	case "S":
+		// Plan 08i: pin/unpin tool stage strip.
+		m.immersive.stagePinned = !m.immersive.stagePinned
+		m.status = toggleHint("stage pin", m.immersive.stagePinned)
+		m = m.rerenderChrome()
+		return m, nil
+	case "I":
+		// Plan 08i: optional BEL sound hooks.
+		m.immersive.sound = !m.immersive.sound
+		m.status = toggleHint("sound", m.immersive.sound)
 		m = m.rerenderChrome()
 		return m, nil
 	case "i":

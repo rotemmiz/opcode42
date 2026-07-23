@@ -226,6 +226,34 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 		layers = append(layers, positionedPopup(ac, m.acPopupX(), m.acPopupY(), zPopup))
 	}
 
+	// Plan 08i: peek / lightbox (above panes, below modals).
+	if m.peek.open {
+		if pv := m.peekView(); pv != "" {
+			x, y := m.peekPos()
+			z := zOverlay
+			if m.peek.lightbox {
+				z = zModal - 1 // under true modals but over everything else
+			}
+			layers = append(layers, lipgloss.NewLayer(pv).X(x).Y(y).Z(z))
+		}
+	}
+
+	// Plan 08i: tool stage strip above composer (session only).
+	if m.screen == ScreenSession {
+		sw := m.leftColumnWidth() - 2*streamGutter
+		if sw < 20 {
+			sw = m.width
+		}
+		if st := m.toolStageView(sw); st != "" {
+			sh := lipgloss.Height(st)
+			y := m.height - sh - 4
+			if y < 0 {
+				y = 0
+			}
+			layers = append(layers, lipgloss.NewLayer(st).X(streamGutter).Y(y).Z(zOverlay))
+		}
+	}
+
 	// Which-key overlay (plan 08e §F2): when the ctrl+x leader is armed,
 	// show the chord-options strip at the bottom of the screen (above the
 	// status bar). Z=15: above toasts, below modals. The overlay is gated

@@ -176,7 +176,9 @@ func chordUnchanged(a, b Model) bool {
 		a.sidebarHidden == b.sidebarHidden &&
 		a.tasksOpen == b.tasksOpen &&
 		reflect.DeepEqual(a.view, b.view) &&
-		a.status == b.status
+		a.status == b.status &&
+		a.peek.open == b.peek.open &&
+		a.immersive == b.immersive
 }
 
 // hasWhichKeyLayer reports whether the layer slice contains a Z=zWhichKey

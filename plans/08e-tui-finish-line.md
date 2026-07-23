@@ -277,6 +277,9 @@ supported: xterm -ti vt340, mlterm, wezterm, kitty) or **iTerm2 inline image** e
 - This is **stretch / opt-in** — gate behind `viewState.images` (default off; enable via
   `ctrl+x i`). Most terminals won't support it, but wezterm/kitty/iTerm users get a real visual.
   Non-image files keep the existing chip render.
+- **Follow-on:** peek pane, lightbox, file previews, and image harden (row budget / downscale /
+  Kitty protocol) live in [`plans/08i-tui-immersive-previews.md`](08i-tui-immersive-previews.md)
+  — do not expand E2 ad hoc; schedule 08i workstreams instead.
 
 ### E3. Reconcile-on-reconnect for pending permissions/questions
 Android WS I / plan 16 Bug 3: when the daemon cancels a question/permission without an SSE event

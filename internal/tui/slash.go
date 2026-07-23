@@ -209,12 +209,16 @@ func (m Model) handleAutocompleteKey(msg tea.KeyMsg) (bool, tea.Model, tea.Cmd) 
 		if m.ac.sel > 0 {
 			m.ac.sel--
 		}
-		return true, m, nil
+		var cmd tea.Cmd
+		m, cmd = m.scheduleMentionPeek()
+		return true, m, cmd
 	case "down", "ctrl+n":
 		if m.ac.sel < m.ac.count()-1 {
 			m.ac.sel++
 		}
-		return true, m, nil
+		var cmd tea.Cmd
+		m, cmd = m.scheduleMentionPeek()
+		return true, m, cmd
 	case "esc":
 		m.ac = autocomplete{}
 		return true, m, nil

@@ -20,6 +20,9 @@
   remaining gap closures. **Read this before any parity work** — it is the single
   source-grounded reference for "what opencode does" that the sibling plans (08a–e) name
   but do not enumerate.
+- [**08i — Immersive previews**](08i-tui-immersive-previews.md): picture/file peek, lightbox,
+  tool stage, cinema/presence stretch after 08e–08h. Draft — not in active build order;
+  hardens §E2 images and adds a canvas peek pane on existing `/file/content` + `FilePart`.
 
 ---
 

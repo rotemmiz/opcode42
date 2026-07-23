@@ -96,6 +96,9 @@ func titleCase(s string) string {
 // a "narrow" one, so it appears only when there's room for a 42-col sidebar
 // plus a usable stream column.
 func (m Model) sidebarVisible() bool {
+	if m.immersive.cinema {
+		return false
+	}
 	return m.screen == ScreenSession && !m.sidebarHidden && m.width >= 121 && m.height >= 10
 }
 
