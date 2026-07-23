@@ -119,7 +119,7 @@ func (m Model) peekView() string {
 				}
 			}
 		} else {
-			lines = append(lines, ink.Row(innerW, ink.Faint.Render("🖼 image (enable ctrl+x i for pixels)")))
+			lines = append(lines, ink.Row(innerW, ink.Faint.Render("🖼 image (attachment — no in-TUI pixels)")))
 			if m.peek.subtitle != "" {
 				lines = append(lines, ink.Row(innerW, ink.Dim.Render(truncate(m.peek.subtitle, innerW))))
 			}
@@ -249,7 +249,7 @@ func (m Model) openPeekEmpty() Model {
 		kind:     peekText,
 		title:    "Peek",
 		subtitle: "ctrl+x j · enter on chips · @ picker",
-		text:     "Open a file chip, tool path, or @-mention to preview here.\nImages need ctrl+x i for terminal pixels.\nLightbox: enter on an image peek.",
+		text:     "Open a file chip, tool path, or @-mention to preview here.\nImages show as placeholders (attachments still send).\nLightbox: enter on an image peek.",
 	}
 	return m
 }
@@ -314,17 +314,10 @@ func (m Model) openPeekDataURL(title, mime, dataURL string) Model {
 	return m
 }
 
-// openPeekDataURLCmd opens peek and Preview for a data-URL image.
+// openPeekDataURLCmd opens an image peek (placeholder only — no OS Preview).
 func (m Model) openPeekDataURLCmd(title, mime, dataURLStr string) (Model, tea.Cmd) {
 	m = m.openPeekDataURL(title, mime, dataURLStr)
-	data, err := dataURLBytes(dataURLStr)
-	if err != nil {
-		return m, m.pushToast(toastError, "bad image data")
-	}
-	return m, tea.Batch(
-		openImageExternallyCmd(mime, data),
-		m.pushToast(toastInfo, "opening Preview"),
-	)
+	return m, nil
 }
 
 func (m Model) openPeekText(title, subtitle, body string) Model {

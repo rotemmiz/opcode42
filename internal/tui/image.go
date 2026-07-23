@@ -64,7 +64,7 @@ func (m Model) renderImagePart(p Part) string {
 // The placeholder is always safe — it carries no escape sequences.
 func (m Model) imagePlaceholder(p Part) string {
 	w, h := imageDimensions(p)
-	msg := fmt.Sprintf("🖼 %s (%s×%s, %s) · open externally on paste", placeholderName(p), w, h, p.Mime)
+	msg := fmt.Sprintf("🖼 %s (%s×%s, %s)", placeholderName(p), w, h, p.Mime)
 	return lipgloss.NewStyle().Foreground(m.styles.P.FgDim).Render(msg)
 }
 

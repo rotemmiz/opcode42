@@ -83,8 +83,7 @@ func (m Model) composeView() string {
 	}
 	// Do NOT append iTerm/Sixel OSC here. cursedRenderer parses View content
 	// via uv.NewStyledString → cells, which strips ESC and leaves the base64
-	// payload as visible garbage. Images are opened externally (Preview) and
-	// sent as FileParts; see openImageExternallyCmd.
+	// payload as visible garbage. Images are attachment FileParts only.
 	return c.Render()
 }
 
@@ -577,7 +576,10 @@ func (m Model) acPopupX() int { return streamGutter }
 func (m Model) acPopupY() int {
 	// Plan 08g: composerView already includes the under-box hint row. Do not
 	// add statusBarView again or the popup sits one row too high.
-	h := lipgloss.Height(m.composerView())
+	h := 0
+	if m.composerVisible() {
+		h = lipgloss.Height(m.composerView())
+	}
 	for _, extra := range []string{
 		m.tasksDockView(m.leftColumnWidth()),
 		m.subagentFooterView(m.leftColumnWidth()),

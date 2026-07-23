@@ -179,7 +179,7 @@ close access fileRef
 	if err != nil || len(b) == 0 {
 		return "", nil, false
 	}
-	// Re-encode TIFF→PNG if needed so Preview/open always get a .png.
+	// Re-encode TIFF→PNG if needed so attachments always get a .png.
 	if !bytes.HasPrefix(b, []byte{0x89, 0x50, 0x4e, 0x47}) {
 		img, _, err := image.Decode(bytes.NewReader(b))
 		if err != nil {

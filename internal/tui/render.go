@@ -77,7 +77,11 @@ func (m Model) renderSession() string {
 // flush against the terminal floor (plan 08f L.1 stream paddingBottom).
 func (m Model) buildFooter(leftW int) string {
 	_ = leftW // width is applied inside composerView via contentWidth/barWidth
-	footerParts := []string{m.composerView()}
+	var footerParts []string
+	// opencode hides Prompt when session.parentID is set (visible=false).
+	if m.composerVisible() {
+		footerParts = append(footerParts, m.composerView())
+	}
 	if dock := m.tasksDockView(leftW); dock != "" {
 		footerParts = append([]string{dock}, footerParts...)
 	}
@@ -86,6 +90,9 @@ func (m Model) buildFooter(leftW int) string {
 	}
 	if pty := m.ptyPaneView(leftW); pty != "" {
 		footerParts = append([]string{pty}, footerParts...)
+	}
+	if len(footerParts) == 0 {
+		return ""
 	}
 	out := strings.Join(footerParts, "\n")
 	if sessionBottomMargin > 0 {
@@ -644,7 +651,7 @@ func (m Model) composerHintLine(width int) string {
 		}
 		right += s.Faint.Render("  ") + s.Base.Render("ctrl+p") + s.SpaceOn(s.P.Bg) + s.Faint.Render("commands")
 		if _, ok := m.imageToShow(); ok {
-			left = s.Ink(s.P.Amber).Render("in Preview") + s.Faint.Render("  ") + left
+			left = s.Ink(s.P.Amber).Render("image attached") + s.Faint.Render("  ") + left
 		}
 	}
 

@@ -147,8 +147,6 @@ func TestWhichKeyOverlay_MatchesLeaderKey(t *testing.T) {
 		switch c.key {
 		case "↓":
 			msg = tea.KeyPressMsg{Code: tea.KeyDown}
-		case "↑":
-			msg = tea.KeyPressMsg{Code: tea.KeyUp}
 		default:
 			msg = tea.KeyPressMsg{Code: rune(c.key[0]), Text: c.key}
 		}

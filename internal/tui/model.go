@@ -5,7 +5,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"regexp"
 	"runtime"
@@ -1020,6 +1019,37 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.leader = true
 			return m, nil
 		}
+		// opencode session.background (ctrl+b): detach sync subagents.
+		if msg.String() == "ctrl+b" {
+			if m.cfg.SessionID == "" {
+				return m, nil
+			}
+			return m, backgroundSubagentsCmd(m.ctx, m.client, m.cfg.SessionID)
+		}
+		// Child session: hide prompt (opencode visible=false) and use bare
+		// arrows for parent/sibling nav (keybind.ts session_parent / child_*).
+		if m.inChildSession() {
+			switch msg.String() {
+			case "up":
+				nm, cmd := m.gotoParent()
+				m = nm.(Model)
+				m = m.rerenderFull()
+				return m, cmd
+			case "left":
+				nm, cmd := m.cycleSibling(-1)
+				m = nm.(Model)
+				m = m.rerenderFull()
+				return m, cmd
+			case "right":
+				nm, cmd := m.cycleSibling(+1)
+				m = nm.(Model)
+				m = m.rerenderFull()
+				return m, cmd
+			case "enter":
+				// No composer while in a child — ignore submit.
+				return m, nil
+			}
+		}
 		// F1 opens the help overlay (plan 08e §F3) — matches opencode's
 		// keybindings dialog trigger. Static content generated from the
 		// keybind table (helpRows); the same overlay is reachable via
@@ -1127,10 +1157,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scroll.Apply(scrollregion.Bottom, 0, 0)
 			return m, nil
 		case "up":
+			if m.inChildSession() {
+				break // handled above; keep textarea from eating history
+			}
 			if nm, ok := m.historyRecall(-1); ok {
 				return nm, nil
 			}
 		case "down":
+			if m.inChildSession() {
+				break
+			}
 			if nm, ok := m.historyRecall(+1); ok {
 				return nm, nil
 			}
@@ -1164,7 +1200,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		case "enter":
+			if m.inChildSession() {
+				return m, nil
+			}
 			return m.submit()
+		}
+		// Child sessions have no composer (opencode hides Prompt).
+		if m.inChildSession() {
+			return m, nil
 		}
 		// Everything else goes to the composer (shift+enter / ctrl+j add a newline).
 		m.histIdx = -1 // editing exits history browse
@@ -1810,6 +1853,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case backgroundSubagentsMsg:
+		if msg.err != nil {
+			m.status = "background: " + msg.err.Error()
+			cmd := m.pushToast(toastError, "background failed: "+msg.err.Error())
+			m = m.rerenderChrome()
+			return m, cmd
+		}
+		m.status = "subagents backgrounded"
+		cmd := m.pushToast(toastSuccess, "subagents backgrounded")
+		m = m.rerenderChrome()
+		return m, cmd
+
 	case childMessagesLoadedMsg:
 		// Plan 08e §C1: ingest the child session's messages into the store so
 		// taskTranscript can render them inline under the expanded task card.
@@ -1851,21 +1906,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m = m.applyPeekLoaded(msg)
 		m = m.rerenderChrome()
 		return m, nil
-
-	case imagePreviewedMsg:
-		if msg.err != nil {
-			cmd := m.pushToast(toastError, "Preview failed: "+msg.err.Error())
-			m = m.rerenderChrome()
-			return m, cmd
-		}
-		detail := fmt.Sprintf("%d×%d · %d KB", msg.w, msg.h, msg.bytes/1024)
-		if msg.bytes < 1024 {
-			detail = fmt.Sprintf("%d×%d · %d B — re-copy your screenshot (clipboard may be a stub)", msg.w, msg.h, msg.bytes)
-		}
-		cmd := m.pushToast(toastSuccess, "Opened in Preview: "+detail)
-		m.status = "Opened in Preview: " + detail
-		m = m.rerenderChrome()
-		return m, cmd
 
 	case ptyConnectedMsg:
 		if msg.gen != m.pty.gen { // a dial from a prior (closed) pane — discard
@@ -2400,29 +2440,6 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Plan 20: status changed → re-render footer.
 		m = m.rerenderChrome()
 		return m, nil
-	case ">":
-		// Descend into the last task tool's child session (plan 08e §C1).
-		// ctrl+x > opens the most recent sub-agent's child as a full chat
-		// view (openSession), matching Android's "Open in new view" button.
-		// Mnemonic: ">" = "go deeper into". When the child id can't be
-		// recovered (no metadata, no <task id> wrapper) fall back to
-		// enterFirstChild (the existing "first child" nav) so the chord is
-		// still useful when the task part predates the metadata.
-		if task := m.lastTaskPart(); task != nil {
-			st, _ := parseToolState(task.State)
-			if cid := childSessionID(st); cid != "" {
-				var cmd tea.Cmd
-				m, cmd = m.openSession(cid)
-				// Plan 20: session switch → re-render all.
-				m = m.rerenderFull()
-				return m, cmd
-			}
-		}
-		nm, cmd := m.enterFirstChild()
-		m = nm.(Model)
-		// Plan 20: session switch → re-render all.
-		m = m.rerenderFull()
-		return m, cmd
 	case "e":
 		return m, openEditorCmd(m.input.Value())
 	case "d":
@@ -2476,35 +2493,16 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		return m, nil
 	case "i":
-		// Historical toggle for inline terminal graphics. The canvas/renderer
-		// cannot display OSC images (base64 garbage). Keep the toggle as a
-		// status hint; paste still opens Preview.
+		// Inline terminal pixels are not viable on the canvas renderer.
+		// Paste still stages image FileParts for the daemon.
 		m.view.images = !m.view.images
-		hint := toggleHint("images", m.view.images) + " (Preview on paste; no in-TUI pixels yet)"
+		hint := toggleHint("images", m.view.images) + " (attachments only; no in-TUI preview)"
 		m.status = hint
 		cmd := m.pushToast(toastInfo, hint)
 		m = m.rerenderFull()
 		return m, cmd
 	case "down":
 		nm, cmd := m.enterFirstChild() // descend into the first sub-agent child
-		m = nm.(Model)
-		// Plan 20: session switch → re-render all.
-		m = m.rerenderFull()
-		return m, cmd
-	case "up":
-		nm, cmd := m.gotoParent() // return to the parent session
-		m = nm.(Model)
-		// Plan 20: session switch → re-render all.
-		m = m.rerenderFull()
-		return m, cmd
-	case "]":
-		nm, cmd := m.cycleSibling(+1) // next sibling sub-agent
-		m = nm.(Model)
-		// Plan 20: session switch → re-render all.
-		m = m.rerenderFull()
-		return m, cmd
-	case "[":
-		nm, cmd := m.cycleSibling(-1) // previous sibling sub-agent
 		m = nm.(Model)
 		// Plan 20: session switch → re-render all.
 		m = m.rerenderFull()
@@ -2694,10 +2692,10 @@ func (m Model) applyClipboardRead(msg clipboardReadMsg) (Model, tea.Cmd) {
 		})
 		marker := "[Image " + humanInt(n) + "] "
 		nm, cmd := m.insertComposerText(marker)
-		// Open Preview (etc.) — in-TUI OSC becomes visible base64 garbage.
-		preview := openImageExternallyCmd(msg.Mime, msg.Data)
-		toast := nm.pushToast(toastSuccess, "Attached [Image "+humanInt(n)+"] — opening Preview")
-		return nm, tea.Batch(cmd, preview, toast)
+		// Attach for the daemon only — no OS Preview / no in-TUI pixels
+		// (canvas strips OSC/DCS; see graphics_tty.go).
+		toast := nm.pushToast(toastSuccess, "Attached [Image "+humanInt(n)+"]")
+		return nm, tea.Batch(cmd, toast)
 	}
 	// text/plain (and any non-image fallback)
 	return m.maybeSmartPaste(string(msg.Data))

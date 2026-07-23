@@ -64,9 +64,6 @@ var whichKeyChords = []whichKeyChord{
 	{"S", "stage"},
 	{"I", "sound"},
 	{"↓", "child"},
-	{"↑", "parent"},
-	{"]", "next sibling"},
-	{"[", "prev sibling"},
 }
 
 // whichKeyView renders the which-key strip: a one-line, full-width row of
