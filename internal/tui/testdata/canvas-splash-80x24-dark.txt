@@ -2,7 +2,6 @@
                                                                                 
                                                                                 
                                                                                 
-                                                                                
                               ██  ███ ██  ███ ███                               
                               █   █ █ █   █ █ █                                 
                               ██  █ █ █   █ █ ██                                
@@ -11,6 +10,7 @@
                                                                                 
 ┃                                                                               
 ┃  Ask anything... "Fix a TODO in the                                           
+┃                                                                               
 ┃  Build                                                                        
                                                      tab agents  ctrl+p commands
                                                                                 

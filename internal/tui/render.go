@@ -410,9 +410,11 @@ func (m Model) contentWidth() int {
 	return w
 }
 
-// barWidth is the content width an accent-bar block (left ThickBorder) should
-// use so the bar+content fit exactly in contentWidth — lipgloss renders the
-// border outside the style's Width, so reserve its one column here.
+// barWidth is the Width() passed to an accent-bar lipgloss style (left
+// ThickBorder) so the rendered block fits in contentWidth. Under lipgloss v2,
+// Width includes the border column (see sidebar Width(sidebarWidth) comment),
+// so this is contentWidth-1 only when we still reserve one column the way the
+// pre-v2 helpers did — kept for userTurn/composer parity with existing tests.
 func (m Model) barWidth() int {
 	if w := m.contentWidth() - 1; w > 0 {
 		return w
@@ -426,6 +428,7 @@ func (m Model) barWidth() int {
 //	┌ elevated surface (BgElev) + left accent ─────────
 //	│  paddingTop=1, paddingLeft/Right=2
 //	│  textarea
+//	│  (blank)
 //	│  mode line: agent · model provider · variant
 //	└────────────────────────────────────────────────
 //	  hint row: busy/exit left · usage|tab agents + ctrl+p
@@ -466,7 +469,8 @@ func (m Model) composerView() string {
 	mode := m.composerModeLine(innerW)
 	body := m.input.View()
 	if mode != "" {
-		body = body + "\n" + mode
+		// opencode mode row has paddingTop=1 (prompt/index.tsx:1437).
+		body = body + "\n\n" + mode
 	}
 
 	// paddingTop=1, paddingLeft/Right=2 — opencode prompt/index.tsx:1356-1362.
@@ -478,7 +482,7 @@ func (m Model) composerView() string {
 		Padding(1, 2, 0, 2)
 	// Only pin Width once the terminal size is known. Pre-resize (barWidth==1)
 	// would otherwise wrap the mode line one rune per row.
-	if bw := m.barWidth(); bw > 4 {
+	if bw := m.barWidth(); bw > 5 {
 		boxStyle = boxStyle.Width(bw)
 	}
 	box := boxStyle.Render(body)
@@ -493,9 +497,11 @@ func (m Model) composerView() string {
 }
 
 // composerInnerWidth is the textarea/mode-line wrap width inside the elevated
-// box: barWidth minus left+right padding (2+2).
+// box. lipgloss v2 Width includes the left border column, so:
+//
+//	inner = barWidth - 1 (border) - 2 (padL) - 2 (padR) = barWidth - 5
 func (m Model) composerInnerWidth() int {
-	w := m.barWidth() - 4
+	w := m.barWidth() - 5
 	if w < 1 {
 		return 1
 	}
@@ -546,6 +552,7 @@ func (m Model) composerHintLine(width int) string {
 			frame := spinnerFrames[m.animFrame%len(spinnerFrames)]
 			spinGlyph := lipgloss.NewStyle().Foreground(s.P.Accent()).Render(frame)
 			left = spinGlyph + " " + scannerFrame("thinking…", m.animFrame, s.P)
+			left += s.Faint.Render("  ") + s.Base.Render("esc") + " " + s.Faint.Render("interrupt")
 		}
 		if chip := m.usageChip(); chip != "" {
 			right = s.Dim.Render(chip)

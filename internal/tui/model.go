@@ -2193,12 +2193,16 @@ func (m Model) composerRowCap() int {
 	return h
 }
 
-// resizeComposer sets the composer's width to the content column and grows its
-// height to fit the current text (clamped to [1, composerRowCap]). Height is
-// the number of WRAPPED visual rows, so a long line with no newline grows the
-// box just like explicit newlines do.
+// resizeComposer sets the composer's width to the guttered content column and
+// grows its height to fit the current text (clamped to [1, composerRowCap]).
+// Height is the number of WRAPPED visual rows, so a long line with no newline
+// grows the box just like explicit newlines do.
 func (m Model) resizeComposer() Model {
-	m.streamWidth = m.leftColumnWidth() // size to the left column (sidebar-aware)
+	innerCol := m.leftColumnWidth() - 2*streamGutter
+	if innerCol < 1 {
+		innerCol = 1
+	}
+	m.streamWidth = innerCol // match renderFooter / sessionLayers
 	cols := m.composerInnerWidth()
 	m.input.SetWidth(cols)
 	h := visualRows(m.input.Value(), cols)

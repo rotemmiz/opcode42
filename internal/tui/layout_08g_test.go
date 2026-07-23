@@ -9,19 +9,22 @@ import (
 )
 
 // Plan 08g: empty session composer is a tall chrome stack (pad + textarea +
-// mode line + hint), not a one-line strip + separate status bar.
+// blank + mode line + hint), not a one-line strip + separate status bar.
 func TestComposer_EmptySessionIsTall(t *testing.T) {
 	m := New(Config{URL: "http://x", Provider: "anthropic", Model: "claude-sonnet-4", SessionID: "ses_1"})
 	m.screen = ScreenSession
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 100, Height: 40})
 	view := stripANSI(m.composerView())
-	if h := lipgloss.Height(m.composerView()); h < 3 {
-		t.Fatalf("empty composer height = %d, want ≥ 3 (pad+input+mode+hint)\n%s", h, view)
+	if h := lipgloss.Height(m.composerView()); h < 4 {
+		t.Fatalf("empty composer height = %d, want ≥ 4 (pad+input+gap+mode+hint)\n%s", h, view)
 	}
 	for _, want := range []string{"Build", "claude-sonnet-4", "anthropic", "ctrl+p", "commands"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("composer missing %q\n%s", want, view)
 		}
+	}
+	if got, want := m.input.Width(), m.composerInnerWidth(); got != want {
+		t.Errorf("textarea width = %d, want composerInnerWidth %d", got, want)
 	}
 	// No separate status strip under the composer in buildFooter.
 	footer := stripANSI(m.buildFooter(m.leftColumnWidth()))
@@ -43,5 +46,31 @@ func TestComposerRowCap_MatchesOpencodeDefault(t *testing.T) {
 	m.composerMaxRows = 10
 	if got := m.composerRowCap(); got != 10 {
 		t.Fatalf("prompt.max_height override = %d, want 10", got)
+	}
+}
+
+func TestComposerInnerWidth_AccountsForBorderAndPadding(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m.screen = ScreenSession
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 100, Height: 40})
+	// barWidth - 1 (border) - 4 (pad) = barWidth - 5
+	if got, want := m.composerInnerWidth(), m.barWidth()-5; got != want {
+		t.Fatalf("composerInnerWidth = %d, want %d", got, want)
+	}
+}
+
+func TestAcPopupY_DoesNotDoubleCountHint(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m.screen = ScreenSession
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 100, Height: 40})
+	m.input.SetValue("/")
+	m, _ = m.refreshAutocomplete()
+	composerH := lipgloss.Height(m.composerView())
+	y := m.acPopupY()
+	acH := lipgloss.Height(m.autocompleteView())
+	// Popup bottom should sit exactly on top of the composer (no 1-row gap
+	// from double-counting the hint).
+	if want := m.height - composerH - acH; y != want && want >= 0 {
+		t.Fatalf("acPopupY = %d, want %d (height=%d composerH=%d acH=%d)", y, want, m.height, composerH, acH)
 	}
 }

@@ -232,9 +232,8 @@ func (m Model) sidebarView() string {
 		}
 	}
 
-	// Session title row (bold). Plan 08g: single blank line before CONTEXT
-	// (opencode sidebar denser packing vs the prior double-gap).
-	b.WriteString(s.Section.Render(truncate(title, sidebarWidth-2)) + "\n")
+	// Session title row (bold) + one blank line before CONTEXT (plan 08g G2).
+	b.WriteString(s.Section.Render(truncate(title, sidebarWidth-4)) + "\n\n")
 
 	// CONTEXT section — token counts + cost (opencode sidebar scene 06).
 	b.WriteString(s.Dim.Render("CONTEXT") + "\n")
