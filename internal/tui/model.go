@@ -822,9 +822,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		// Bracketed paste (DECSET 2004). Large pastes may collapse to a
 		// smart-paste chip (plan 08f H3); otherwise forward to the textarea.
+		// Empty paste (Cmd+V with an image on the clipboard — common on
+		// macOS / Windows Terminal) cannot carry pixels through the paste
+		// stream; fall through to readClipboardCmd so images still attach
+		// (plan 08f H2 empty-paste edge case).
 		m.histIdx = -1
 		m.exiting = false
 		m.deleting = false
+		if strings.TrimSpace(msg.Content) == "" {
+			return m, readClipboardCmd()
+		}
 		return m.maybeSmartPaste(msg.Content)
 
 	case tea.MouseWheelMsg:
@@ -2653,8 +2660,9 @@ func (m Model) effectiveAgent() string {
 func (m Model) applyClipboardRead(msg clipboardReadMsg) (Model, tea.Cmd) {
 	if msg.Err != nil {
 		m.status = "clipboard: " + msg.Err.Error()
+		cmd := m.pushToast(toastError, "clipboard: "+msg.Err.Error()+" — copy an image, then ctrl+v")
 		m = m.rerenderChrome()
-		return m, nil
+		return m, cmd
 	}
 	m.histIdx = -1
 	m.exiting = false
@@ -2673,7 +2681,9 @@ func (m Model) applyClipboardRead(msg clipboardReadMsg) (Model, tea.Cmd) {
 			URL:      dataURL(msg.Mime, msg.Data),
 		})
 		marker := "[Image " + humanInt(n) + "] "
-		return m.insertComposerText(marker)
+		nm, cmd := m.insertComposerText(marker)
+		toast := nm.pushToast(toastSuccess, "attached Image "+humanInt(n)+" — press enter to send")
+		return nm, tea.Batch(cmd, toast)
 	}
 	// text/plain (and any non-image fallback)
 	return m.maybeSmartPaste(string(msg.Data))

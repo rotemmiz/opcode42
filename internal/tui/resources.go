@@ -212,7 +212,7 @@ func helpRows() []string {
 		"",
 		"Copy & selection",
 		"  ctrl+x y     copy last response",
-		"  ctrl+v       paste from clipboard",
+		"  ctrl+v       paste clipboard (images too — not ⌘V)",
 		"  Shift+drag   select text (mouse capture on)",
 		"  ctrl+p       → Enable terminal text selection",
 		"",
