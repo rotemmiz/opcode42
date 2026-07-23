@@ -1,72 +1,109 @@
 package tui
 
-// graphics_tty.go — plan 08i: emit iTerm/Sixel escapes outside the canvas.
+// graphics_tty.go — plan 08i: show images despite canvas stripping OSC/DCS.
 //
-// The v2 canvas compositor parses layer strings into cells and DROPS OSC/DCS
-// sequences (verified: `\x1b]1337;…` disappears from Canvas.Render()). So
-// inline FilePart rendering through bodyLines → Layer can never show pixels.
+// Fact: lipgloss Canvas.Render() drops `\x1b]1337…` / sixel DCS from layers
+// (cells only keep SGR). A one-shot /dev/tty write also fails — Bubble Tea's
+// alt-screen full redraw wipes it on the next frame.
 //
-// Workaround for dogfood: write graphics escapes straight to /dev/tty (same
-// pattern as OSC 52 clipboard writes). Positioning is imperfect (terminal
-// places the image at the current cursor), but the user actually sees pixels.
-// Prefer peek/lightbox attach for deliberate viewing.
+// Working approach: append raw graphics escapes to the string returned by
+// View() AFTER canvas.Render(). Bubble Tea writes those bytes to the tty, so
+// OSC/DCS survive. The image appears just below the UI and is re-emitted
+// every redraw (slight flicker; dogfood-quality).
 
 import (
-	"os"
+	"strconv"
+	"strings"
 )
 
-// emitGraphicTTY writes a raw graphics escape to the controlling terminal.
-// Best-effort; failures are silent (no tty, permission, etc.).
-func emitGraphicTTY(escape string) {
-	if escape == "" {
-		return
-	}
-	f, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0)
-	if err != nil {
-		return
-	}
-	_, _ = f.WriteString("\r\n" + escape + "\r\n")
-	_ = f.Close()
-}
-
-// emitImagePartTTY renders p to the tty when images are on and a capability
-// exists. Returns true when an escape was emitted.
-func (m Model) emitImagePartTTY(p Part) bool {
+// graphicsAfterFrame returns raw iTerm/Sixel escapes to append after the
+// canvas frame. Empty when images are off or nothing to show.
+func (m Model) graphicsAfterFrame() string {
 	if !m.view.images {
-		return false
+		return ""
+	}
+	if !isITerm2() && !m.sixelCapability() {
+		return ""
+	}
+	p, ok := m.imageToShow()
+	if !ok {
+		return ""
 	}
 	var esc string
 	switch {
 	case isITerm2():
-		esc = m.renderITerm2Image(p)
+		esc = m.renderITerm2ImageSized(p, 40, 12)
 	case m.sixelCapability():
 		esc = m.renderSixelImage(p)
-	default:
-		return false
 	}
-	// Placeholders contain no ESC — don't spam tty with text.
 	if !containsESC(esc) {
-		return false
+		return ""
 	}
-	emitGraphicTTY(esc)
-	return true
+	return "\n\n" + esc + "\n"
+}
+
+// imageToShow picks one image: peek > pending paste > last file part.
+func (m Model) imageToShow() (Part, bool) {
+	if m.peek.open && m.peek.kind == peekImage && m.peek.imageURL != "" {
+		return Part{Mime: "image/png", URL: m.peek.imageURL, Filename: m.peek.title}, true
+	}
+	for i := len(m.pendingFiles) - 1; i >= 0; i-- {
+		f := m.pendingFiles[i]
+		if strings.HasPrefix(f.Mime, "image/") && f.URL != "" {
+			return Part{Mime: f.Mime, URL: f.URL, Filename: f.Filename}, true
+		}
+	}
+	if p := m.lastFilePart(); p != nil && strings.HasPrefix(p.Mime, "image/") {
+		return *p, true
+	}
+	return Part{}, false
+}
+
+// renderITerm2ImageSized like renderITerm2Image but sets cell width/height.
+func (m Model) renderITerm2ImageSized(p Part, widthCells, heightCells int) string {
+	esc := m.renderITerm2Image(p)
+	if !containsESC(esc) {
+		return esc
+	}
+	const marker = "File=inline=1"
+	i := strings.Index(esc, marker)
+	if i < 0 {
+		return esc
+	}
+	insert := marker
+	if widthCells > 0 {
+		insert += ";width=" + strconv.Itoa(widthCells)
+	}
+	if heightCells > 0 {
+		insert += ";height=" + strconv.Itoa(heightCells)
+	}
+	return esc[:i] + insert + esc[i+len(marker):]
 }
 
 func containsESC(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] == 0x1b {
-			return true
-		}
-	}
-	return false
+	return strings.ContainsRune(s, 0x1b)
 }
 
 // autoEnableImagesIfCapable turns view.images on at startup when the terminal
-// advertises iTerm2/WezTerm or Sixel — otherwise the canvas-stripped path made
-// "images: on" feel like a no-op after ctrl+x i.
+// advertises iTerm2/WezTerm or Sixel.
 func (m Model) autoEnableImagesIfCapable() Model {
 	if isITerm2() || m.sixelCapability() {
 		m.view.images = true
 	}
 	return m
+}
+
+// emitImagePartTTY reports whether p would produce a graphics escape (used
+// by attach toasts). Actual drawing is graphicsAfterFrame in composeView.
+func (m Model) emitImagePartTTY(p Part) bool {
+	if !m.view.images || (!isITerm2() && !m.sixelCapability()) {
+		return false
+	}
+	var esc string
+	if isITerm2() {
+		esc = m.renderITerm2ImageSized(p, 40, 12)
+	} else {
+		esc = m.renderSixelImage(p)
+	}
+	return containsESC(esc)
 }

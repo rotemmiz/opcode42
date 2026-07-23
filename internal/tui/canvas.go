@@ -81,7 +81,14 @@ func (m Model) composeView() string {
 		// raw body so something renders during the very first frame.
 		return m.bodyContent()
 	}
-	return c.Render()
+	out := c.Render()
+	// Append graphics AFTER the canvas — OSC/DCS cannot live inside layers
+	// (cells strip them). Bubble Tea writes this tail as raw bytes so iTerm
+	// / Sixel can paint below the UI frame (plan 08i).
+	if g := m.graphicsAfterFrame(); g != "" {
+		out += g
+	}
+	return out
 }
 
 // composeCanvas builds and returns the v2 canvas for the current frame, or

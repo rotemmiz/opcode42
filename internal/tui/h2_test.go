@@ -55,7 +55,7 @@ func TestH2_ClipboardRead_ImageStagesPendingFile(t *testing.T) {
 }
 
 // TestH2_EmptyPaste_DispatchesClipboardRead pins Cmd+V-with-image: bracketed
- // paste arrives empty, so we read the system clipboard (image-first).
+// paste arrives empty, so we read the system clipboard (image-first).
 func TestH2_EmptyPaste_DispatchesClipboardRead(t *testing.T) {
 	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m.screen = ScreenSession

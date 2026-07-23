@@ -2694,13 +2694,13 @@ func (m Model) applyClipboardRead(msg clipboardReadMsg) (Model, tea.Cmd) {
 		// Canvas strips OSC — show pixels via /dev/tty so paste is visible.
 		part := Part{Mime: msg.Mime, URL: dataURL(msg.Mime, msg.Data), Filename: name}
 		shown := nm.emitImagePartTTY(part)
-		msgText := "attached Image " + humanInt(n)
+		msgText := "Image " + humanInt(n) + " attached"
 		if shown {
-			msgText += " (drawn below UI — canvas can't host inline graphics)"
+			msgText = "Image attached — look BELOW the TUI (amber “image below ↓”)"
 		} else if !nm.view.images {
-			msgText += " — ctrl+x i to draw pixels"
+			msgText += " — press ctrl+x i"
 		} else {
-			msgText += " — terminal has no iTerm/Sixel probe; try --sixel"
+			msgText += " — need iTerm/WezTerm or --sixel"
 		}
 		toast := nm.pushToast(toastSuccess, msgText)
 		return nm, tea.Batch(cmd, toast)
