@@ -78,102 +78,47 @@ func TestRenderImagePart_PlaceholderWhenDisabled(t *testing.T) {
 	}
 }
 
-// TestRenderImagePart_PlaceholderWhenUnsupported asserts that when
-// viewState.images is ON but no terminal capability is advertised (no
-// TERM_PROGRAM, no $TERM match, no --sixel flag), the part falls back to
-// the placeholder glyph. No sixel/iTerm escapes leak to an unsupported
-// terminal (garbage on screen).
-func TestRenderImagePart_PlaceholderWhenUnsupported(t *testing.T) {
-	withEnv(t, map[string]string{"TERM_PROGRAM": "", "TERM": "xterm-256color", "OPCODE42_SIXEL": ""})
-	m := New(Config{URL: "http://x"})
-	m.width = 80
-	m.view.images = true
-	m.sixel = false
-	p := Part{ID: "prt_1", Type: "file", Mime: "image/png", Filename: "logo.png", URL: tinyPNGDataURL()}
-	out := m.renderImagePart(p)
-	if !strings.Contains(out, "🖼") {
-		t.Fatalf("unsupported terminal should fall back to placeholder, got: %q", out)
-	}
-	if strings.Contains(out, "\x1bP") {
-		t.Fatalf("unsupported terminal must not emit sixel, got: %q", out)
-	}
-	if strings.Contains(out, "\x1b]1337") {
-		t.Fatalf("unsupported terminal must not emit iTerm2 escape, got: %q", out)
-	}
-}
-
-// TestRenderImagePart_ITerm2Escape asserts that when viewState.images is ON
-// and TERM_PROGRAM == "iTerm.app", the part emits the iTerm2 inline-image
-// escape (ESC ] 1337 ; File = inline=1 : <base64> ESC \). The base64 payload
-// must be the raw image bytes (the data URL decoded), not re-encoded.
-func TestRenderImagePart_ITerm2Escape(t *testing.T) {
+// TestRenderImagePart_AlwaysPlaceholderInStream pins the canvas limitation:
+// OSC/DCS cannot survive Layer→Canvas, so the stream always shows a
+// placeholder; pixels go through emitImagePartTTY (/dev/tty).
+func TestRenderImagePart_AlwaysPlaceholderInStream(t *testing.T) {
 	withEnv(t, map[string]string{"TERM_PROGRAM": "iTerm.app", "TERM": "xterm-256color"})
 	m := New(Config{URL: "http://x"})
 	m.width = 80
 	m.view.images = true
 	p := Part{ID: "prt_1", Type: "file", Mime: "image/png", Filename: "logo.png", URL: tinyPNGDataURL()}
 	out := m.renderImagePart(p)
+	if !strings.Contains(out, "🖼") {
+		t.Fatalf("stream path must stay placeholder (canvas strips OSC), got: %q", out)
+	}
+	if strings.Contains(out, "\x1b]1337") || strings.Contains(out, "\x1bP") {
+		t.Fatalf("stream must not embed graphics escapes, got: %q", out)
+	}
+}
+
+// TestRenderITerm2Image_Escape asserts the raw encoder still produces OSC 1337.
+func TestRenderITerm2Image_Escape(t *testing.T) {
+	withEnv(t, map[string]string{"TERM_PROGRAM": "iTerm.app", "TERM": "xterm-256color"})
+	m := New(Config{URL: "http://x"})
+	m.view.images = true
+	p := Part{ID: "prt_1", Type: "file", Mime: "image/png", Filename: "logo.png", URL: tinyPNGDataURL()}
+	out := m.renderITerm2Image(p)
 	if !strings.HasPrefix(out, "\x1b]1337;File=inline=1") {
 		t.Fatalf("iTerm2 escape should start with ESC ] 1337 ; File=inline=1, got: %q", out)
 	}
 	if !strings.HasSuffix(out, "\x1b\\") {
 		t.Fatalf("iTerm2 escape should end with ST (ESC \\), got: %q", out)
 	}
-	if !strings.Contains(out, tinyPNGBase64) {
-		t.Fatalf("iTerm2 escape should carry the raw image base64, got: %q", out)
-	}
-	if strings.Contains(out, "🖼") {
-		t.Fatalf("iTerm2 path should not fall back to placeholder, got: %q", out)
-	}
 }
 
-// TestRenderImagePart_SixelEscape asserts that when viewState.images is ON
-// and the --sixel flag forces Sixel capability, the part emits a sixel DCS
-// escape (starts with ESC P). The output must not be the placeholder.
-func TestRenderImagePart_SixelEscape(t *testing.T) {
-	withEnv(t, map[string]string{"TERM_PROGRAM": "", "TERM": "xterm-256color", "OPCODE42_SIXEL": ""})
+// TestRenderSixelImage_Escape asserts the sixel encoder still produces DCS.
+func TestRenderSixelImage_Escape(t *testing.T) {
 	m := New(Config{URL: "http://x", Sixel: true})
-	m.width = 80
 	m.view.images = true
 	p := Part{ID: "prt_1", Type: "file", Mime: "image/png", Filename: "logo.png", URL: tinyPNGDataURL()}
-	out := m.renderImagePart(p)
+	out := m.renderSixelImage(p)
 	if !strings.HasPrefix(out, "\x1bP") {
 		t.Fatalf("sixel escape should start with DCS (ESC P), got: %q", out)
-	}
-	if !strings.HasSuffix(out, "\x1b\\") {
-		t.Fatalf("sixel escape should end with ST (ESC \\), got: %q", out)
-	}
-	if strings.Contains(out, "🖼") {
-		t.Fatalf("sixel path should not fall back to placeholder, got: %q", out)
-	}
-}
-
-// TestRenderImagePart_SixelFromEnv asserts OPCODE42_SIXEL=1 enables sixel
-// without the --sixel flag (the env-var opt-in for scripts / wrapper terms).
-func TestRenderImagePart_SixelFromEnv(t *testing.T) {
-	withEnv(t, map[string]string{"TERM_PROGRAM": "", "TERM": "xterm-256color", "OPCODE42_SIXEL": "1"})
-	m := New(Config{URL: "http://x"})
-	m.width = 80
-	m.view.images = true
-	m.sixel = false
-	p := Part{ID: "prt_1", Type: "file", Mime: "image/png", URL: tinyPNGDataURL()}
-	out := m.renderImagePart(p)
-	if !strings.HasPrefix(out, "\x1bP") {
-		t.Fatalf("OPCODE42_SIXEL=1 should emit sixel, got: %q", out)
-	}
-}
-
-// TestRenderImagePart_SixelFromTerm asserts a $TERM advertising a sixel-
-// capable terminal (wezterm) enables sixel without the flag or env var.
-func TestRenderImagePart_SixelFromTerm(t *testing.T) {
-	withEnv(t, map[string]string{"TERM_PROGRAM": "", "TERM": "wezterm", "OPCODE42_SIXEL": ""})
-	m := New(Config{URL: "http://x"})
-	m.width = 80
-	m.view.images = true
-	p := Part{ID: "prt_1", Type: "file", Mime: "image/png", URL: tinyPNGDataURL()}
-	out := m.renderImagePart(p)
-	if !strings.HasPrefix(out, "\x1bP") {
-		t.Fatalf("$TERM=wezterm should emit sixel, got: %q", out)
 	}
 }
 

@@ -311,6 +311,8 @@ func (m Model) openPeekDataURL(title, mime, dataURL string) Model {
 	m.peek.path = ""
 	m.peek.text = ""
 	m.peek.source = "data"
+	// Canvas strips OSC — draw on tty when capable.
+	_ = m.emitImagePartTTY(Part{Mime: mime, URL: dataURL, Filename: title})
 	return m
 }
 

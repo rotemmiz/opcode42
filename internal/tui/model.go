@@ -741,6 +741,7 @@ func (m Model) Restore() Model {
 	if urlFromFlag == "" && m.cfg.URL == "" {
 		m = m.openConnectModal()
 	}
+	m = m.autoEnableImagesIfCapable()
 	return m
 }
 
@@ -2468,8 +2469,16 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.view.images = !m.view.images
 		hint := toggleHint("images", m.view.images)
 		m.status = hint
-		// Status is overwritten on the next SSE tick ("connected · N events"),
-		// so also toast — otherwise "images: on" is invisible in practice.
+		if m.view.images {
+			hint += " · pixels via /dev/tty (canvas strips OSC)"
+			// Redraw last pending / last file part so the toggle has an effect.
+			if len(m.pendingFiles) > 0 {
+				f := m.pendingFiles[len(m.pendingFiles)-1]
+				_ = m.emitImagePartTTY(Part{Mime: f.Mime, URL: f.URL, Filename: f.Filename})
+			} else if p := m.lastFilePart(); p != nil {
+				_ = m.emitImagePartTTY(*p)
+			}
+		}
 		cmd := m.pushToast(toastInfo, hint)
 		m = m.rerenderFull()
 		return m, cmd
@@ -2682,7 +2691,18 @@ func (m Model) applyClipboardRead(msg clipboardReadMsg) (Model, tea.Cmd) {
 		})
 		marker := "[Image " + humanInt(n) + "] "
 		nm, cmd := m.insertComposerText(marker)
-		toast := nm.pushToast(toastSuccess, "attached Image "+humanInt(n)+" — press enter to send")
+		// Canvas strips OSC — show pixels via /dev/tty so paste is visible.
+		part := Part{Mime: msg.Mime, URL: dataURL(msg.Mime, msg.Data), Filename: name}
+		shown := nm.emitImagePartTTY(part)
+		msgText := "attached Image " + humanInt(n)
+		if shown {
+			msgText += " (drawn below UI — canvas can't host inline graphics)"
+		} else if !nm.view.images {
+			msgText += " — ctrl+x i to draw pixels"
+		} else {
+			msgText += " — terminal has no iTerm/Sixel probe; try --sixel"
+		}
+		toast := nm.pushToast(toastSuccess, msgText)
 		return nm, tea.Batch(cmd, toast)
 	}
 	// text/plain (and any non-image fallback)

@@ -50,20 +50,11 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// renderImagePart renders an image file part, branching on terminal support.
-// Returns the placeholder glyph when viewState.images is off OR no terminal
-// capability is advertised — never emits sixel/iTerm escapes unless both
-// gates pass (CLAUDE.md non-negotiable).
+// renderImagePart returns a stream placeholder. Real pixels cannot go through
+// the canvas Layer path (OSC/DCS are stripped) — callers that want pixels use
+// emitImagePartTTY (/dev/tty). When images are on and capable we still return
+// the placeholder in-stream so layout stays stable.
 func (m Model) renderImagePart(p Part) string {
-	if !m.view.images {
-		return m.imagePlaceholder(p)
-	}
-	if isITerm2() {
-		return m.renderITerm2Image(p)
-	}
-	if m.sixelCapability() {
-		return m.renderSixelImage(p)
-	}
 	return m.imagePlaceholder(p)
 }
 
@@ -73,8 +64,16 @@ func (m Model) renderImagePart(p Part) string {
 // The placeholder is always safe — it carries no escape sequences.
 func (m Model) imagePlaceholder(p Part) string {
 	w, h := imageDimensions(p)
-	return lipgloss.NewStyle().Foreground(m.styles.P.FgDim).
-		Render(fmt.Sprintf("🖼 %s (%s×%s, %s)", placeholderName(p), w, h, p.Mime))
+	msg := fmt.Sprintf("🖼 %s (%s×%s, %s)", placeholderName(p), w, h, p.Mime)
+	if !m.view.images {
+		msg += " · ctrl+x i to draw"
+	} else if !isITerm2() && !m.sixelCapability() {
+		msg += " · no iTerm/Sixel — try --sixel"
+	} else {
+		// Capable + on, but stream goes through canvas which strips OSC.
+		msg += " · pixels on /dev/tty (not in-stream)"
+	}
+	return lipgloss.NewStyle().Foreground(m.styles.P.FgDim).Render(msg)
 }
 
 // fileChip renders a non-image file part as a one-line chip: a paperclip
