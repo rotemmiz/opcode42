@@ -70,44 +70,10 @@ func TestH5_Sidebar_LSPPlaceholderWhenEmpty(t *testing.T) {
 	}
 }
 
-// TestH5_StatusBar_ShowsLSPAndMCPCounts pins the footer counts
-// (footer.tsx:69-85): "• N LSP" always shown, "⊙ N MCP" shown only when at
-// least one server is connected.
-func TestH5_StatusBar_ShowsLSPAndMCPCounts(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
-	m.lspServers = []lspItem{
-		{ID: "typescript", Status: "connected"},
-		{ID: "gopls", Status: "connected"},
-	}
-	m.mcpServers = []mcpItem{
-		{Name: "github", Status: "connected"},
-		{Name: "broken", Status: "failed"},
-	}
-
-	bar := stripANSI(m.statusBarView(160))
-	if !strings.Contains(bar, "2 LSP") {
-		t.Errorf("status bar should show 2 LSP, got:\n%s", bar)
-	}
-	if !strings.Contains(bar, "1 MCP") {
-		t.Errorf("status bar should show 1 MCP (connected count only), got:\n%s", bar)
-	}
-}
-
-// TestH5_StatusBar_HidesMCPWhenNoneConnected pins the `<Show when={mcp()}>`
-// gate: the MCP chip is omitted when zero servers are connected, even if
-// some are configured (e.g. all failed/disabled).
-func TestH5_StatusBar_HidesMCPWhenNoneConnected(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
-	m.mcpServers = []mcpItem{{Name: "broken", Status: "failed"}}
-
-	bar := stripANSI(m.statusBarView(160))
-	if strings.Contains(bar, "MCP") {
-		t.Errorf("status bar should hide the MCP chip when none are connected, got:\n%s", bar)
-	}
-	if !strings.Contains(bar, "0 LSP") {
-		t.Errorf("status bar should still show 0 LSP, got:\n%s", bar)
-	}
-}
+// TestH5_StatusBar_ShowsLSPAndMCPCounts / HidesMCPWhenNoneConnected were
+// retired in plan 08g: LSP/MCP counts no longer live on the prompt hint row
+// (opencode session route has no app-bottom footer; LSP/MCP are sidebar
+// sections). Coverage stays in TestH5_Sidebar_ShowsLSPAndMCPFromSeededState.
 
 // TestH5_LSPUpdated_TriggersReload pins the SSE lsp.updated → refetch wiring
 // (lsp/lsp.ts:294 fires the event after a client's first successful spawn;

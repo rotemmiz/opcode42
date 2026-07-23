@@ -65,14 +65,16 @@ func (m Model) renderSession() string {
 }
 
 // buildFooter stacks the pinned bottom chrome: the tasks dock, sub-agent strip,
-// embedded PTY pane, composer, and status bar — bottom-up, so the composer +
-// status bar are the lowest rows. Shared by the canvas path (sessionLayers,
-// plan 17 §A1) and the pre-resize fallback (renderSession) so the two paths
-// don't duplicate the stacking order. The autocomplete popup is NOT part of
-// this stack — on the canvas it composes as its own overlay layer at zPopup,
-// and in the fallback it is prepended by the caller.
+// embedded PTY pane, and composer — bottom-up. Plan 08g folds the old separate
+// statusBarView into the composer (mode line + hint row), matching opencode's
+// prompt stack (prompt/index.tsx) so the session route has no second chrome
+// strip under the prompt. Shared by the canvas path (sessionLayers, plan 17
+// §A1) and the pre-resize fallback (renderSession). The autocomplete popup is
+// NOT part of this stack — on the canvas it composes as its own overlay layer
+// at zPopup, and in the fallback it is prepended by the caller.
 func (m Model) buildFooter(leftW int) string {
-	footerParts := []string{m.composerView() + "\n" + m.statusBarView(leftW)}
+	_ = leftW // width is applied inside composerView via contentWidth/barWidth
+	footerParts := []string{m.composerView()}
 	if dock := m.tasksDockView(leftW); dock != "" {
 		footerParts = append([]string{dock}, footerParts...)
 	}
@@ -418,25 +420,30 @@ func (m Model) barWidth() int {
 	return 1
 }
 
-// composerView renders the prompt input with the design's blue left accent bar.
+// composerView renders the opencode-shaped prompt stack (plan 08g / 08f §II.3.d):
+//
+//	[optional paste/file/shell chips]
+//	┌ elevated surface (BgElev) + left accent ─────────
+//	│  paddingTop=1, paddingLeft/Right=2
+//	│  textarea
+//	│  mode line: agent · model provider · variant
+//	└────────────────────────────────────────────────
+//	  hint row: busy/exit left · usage|tab agents + ctrl+p
+//
+// Folding the former statusBarView into this stack is what makes the empty
+// composer read as a tall input bar (opencode prompt/index.tsx:1340-1675).
 func (m Model) composerView() string {
-	accent := m.styles.P.Blue
+	s := m.styles
+	accent := s.P.Blue
 	if m.shellMode {
-		accent = m.styles.P.Red // shell mode: distinct accent so it's unmistakable
+		accent = s.P.Red
 	}
-	bar := lipgloss.NewStyle().
-		Border(lipgloss.ThickBorder(), false, false, false, true).
-		BorderForeground(accent).
-		BorderBackground(m.styles.P.BgElev). // paint the border cell too (no terminal bleed)
-		Background(m.styles.P.BgElev).       // composer surface (opencode "surface"; BgElev is solid)
-		PaddingLeft(1).
-		Width(m.barWidth()) // -1: the left border renders outside Width
-	view := bar.Render(m.input.View())
+
 	var above []string
 	if len(m.pasteParts) > 0 {
 		chips := make([]string, 0, len(m.pasteParts))
 		for _, p := range m.pasteParts {
-			chips = append(chips, m.styles.Dim.Render(pasteSummaryLabel(p)))
+			chips = append(chips, s.Dim.Render(pasteSummaryLabel(p)))
 		}
 		above = append(above, strings.Join(chips, " "))
 	}
@@ -447,17 +454,118 @@ func (m Model) composerView() string {
 			if strings.HasPrefix(f.Mime, "image/") {
 				label = "Image " + humanInt(i+1)
 			}
-			chips = append(chips, m.styles.Dim.Render("["+label+"]"))
+			chips = append(chips, s.Dim.Render("["+label+"]"))
 		}
 		above = append(above, strings.Join(chips, " "))
 	}
 	if m.shellMode {
-		above = append(above, lipgloss.NewStyle().Foreground(m.styles.P.Red).Render("! shell — enter run · esc cancel"))
+		above = append(above, lipgloss.NewStyle().Foreground(s.P.Red).Render("! shell — enter run · esc cancel"))
 	}
-	if len(above) == 0 {
-		return view
+
+	innerW := m.composerInnerWidth()
+	mode := m.composerModeLine(innerW)
+	body := m.input.View()
+	if mode != "" {
+		body = body + "\n" + mode
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, append(above, view)...)
+
+	// paddingTop=1, paddingLeft/Right=2 — opencode prompt/index.tsx:1356-1362.
+	boxStyle := lipgloss.NewStyle().
+		Border(lipgloss.ThickBorder(), false, false, false, true).
+		BorderForeground(accent).
+		BorderBackground(s.P.BgElev).
+		Background(s.P.BgElev).
+		Padding(1, 2, 0, 2)
+	// Only pin Width once the terminal size is known. Pre-resize (barWidth==1)
+	// would otherwise wrap the mode line one rune per row.
+	if bw := m.barWidth(); bw > 4 {
+		boxStyle = boxStyle.Width(bw)
+	}
+	box := boxStyle.Render(body)
+
+	hintW := m.contentWidth()
+	if hintW < 1 {
+		hintW = 80
+	}
+	hint := m.composerHintLine(hintW)
+	parts := append(above, box, hint)
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+}
+
+// composerInnerWidth is the textarea/mode-line wrap width inside the elevated
+// box: barWidth minus left+right padding (2+2).
+func (m Model) composerInnerWidth() int {
+	w := m.barWidth() - 4
+	if w < 1 {
+		return 1
+	}
+	return w
+}
+
+// composerModeLine is the in-box agent/model row (opencode prompt/index.tsx:1437-1477).
+func (m Model) composerModeLine(width int) string {
+	s := m.styles
+	mode := lipgloss.NewStyle().Foreground(m.modeColor(s.P)).Bold(true).Render(m.modeName())
+	left := mode
+	if !m.shellMode && !m.exiting {
+		if m.model.ok() {
+			left += s.Faint.Render(" · ") + s.Base.Render(m.model.Model)
+			if m.model.Provider != "" {
+				left += " " + s.Faint.Render(m.model.Provider)
+			}
+			if v := m.model.effectiveVariant(); v != "" {
+				left += s.Faint.Render(" · ") +
+					lipgloss.NewStyle().Foreground(s.P.Amber).Bold(true).Render(v)
+			}
+		}
+	}
+	if width < 8 {
+		return left
+	}
+	return lipgloss.NewStyle().Background(s.P.BgElev).Width(width).Render(left)
+}
+
+// composerHintLine is the row under the elevated box (opencode prompt status
+// line, prompt/index.tsx:1506-1675): busy/exit on the left; usage XOR
+// "tab agents", always "ctrl+p commands" on the right (shell: esc exit).
+//
+// Splash logo shimmer also sets animating() true — that must NOT steal this
+// row (plan 08g). Only session-screen animation (in-flight turn) shows the
+// thinking spinner here.
+func (m Model) composerHintLine(width int) string {
+	s := m.styles
+	var left, right string
+
+	switch {
+	case m.exiting:
+		left = s.Faint.Render("press ctrl+c again to exit")
+	case m.shellMode:
+		right = s.Base.Render("esc") + " " + s.Faint.Render("exit shell mode")
+	default:
+		if m.screen == ScreenSession && m.animating() {
+			frame := spinnerFrames[m.animFrame%len(spinnerFrames)]
+			spinGlyph := lipgloss.NewStyle().Foreground(s.P.Accent()).Render(frame)
+			left = spinGlyph + " " + scannerFrame("thinking…", m.animFrame, s.P)
+		}
+		if chip := m.usageChip(); chip != "" {
+			right = s.Dim.Render(chip)
+		} else {
+			right = s.Base.Render("tab") + " " + s.Faint.Render("agents")
+		}
+		right += s.Faint.Render("  ") + s.Base.Render("ctrl+p") + " " + s.Faint.Render("commands")
+	}
+
+	if width < 1 {
+		width = 1
+	}
+	gap := width - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 {
+		if right != "" {
+			return lipgloss.NewStyle().Width(width).Render(right)
+		}
+		return lipgloss.NewStyle().Width(width).Render(left)
+	}
+	return left + strings.Repeat(" ", gap) + right
 }
 
 // composerBackground is the surface background the composer paints — opencode's

@@ -70,15 +70,18 @@ func TestTruncate(t *testing.T) {
 
 func TestStatusBar_WidthAndContent(t *testing.T) {
 	m := New(Config{URL: "http://x", Provider: "google", Model: "gemini-2.5-flash"})
+	m.screen = ScreenSession
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
 	for _, w := range []int{60, 80, 120} {
 		if got := lipgloss.Width(m.statusBarView(w)); got != w {
-			t.Fatalf("status bar width %d, want %d", got, w)
+			t.Fatalf("hint row width %d, want %d", got, w)
 		}
 	}
-	out := m.statusBarView(120)
+	// Plan 08g: mode/model live in the composer box; hints on the under-box row.
+	out := m.composerView()
 	for _, want := range []string{"Build", "gemini-2.5-flash", "commands"} {
 		if !strings.Contains(out, want) {
-			t.Fatalf("status bar missing %q", want)
+			t.Fatalf("composer missing %q", want)
 		}
 	}
 }
@@ -229,28 +232,29 @@ func TestStatusBar_ModeChipAndVariant(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := New(tc.cfg)
+			m.screen = ScreenSession
 			m.agent = tc.agent
 			m.model.Variant = tc.variant
-			out := m.statusBarView(120)
+			m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
+			// Plan 08g: mode/model/variant live in the composer mode line (full TUI
+			// includes provider — prompt/index.tsx:1455-1457). Hints on the hint row.
+			out := m.composerView()
 			for _, want := range []string{tc.wantMode, tc.wantMod, "ctrl+p", "commands"} {
 				if !strings.Contains(out, want) {
-					t.Errorf("status bar missing %q\nout: %s", want, out)
+					t.Errorf("composer missing %q\nout: %s", want, out)
 				}
 			}
 			if tc.wantVar != "" && !strings.Contains(out, tc.wantVar) {
-				t.Errorf("status bar missing variant %q\nout: %s", tc.wantVar, out)
+				t.Errorf("composer missing variant %q\nout: %s", tc.wantVar, out)
 			}
-			// Provider must be dropped (opencode footer.view.tsx:430-435).
-			if tc.wantNoProv != "" && strings.Contains(stripANSI(out), tc.wantNoProv) {
-				t.Errorf("status bar should NOT contain provider %q\nout: %s", tc.wantNoProv, out)
+			if tc.wantNoProv != "" && !strings.Contains(stripANSI(out), tc.wantNoProv) {
+				t.Errorf("composer mode line should contain provider %q\nout: %s", tc.wantNoProv, out)
 			}
-			// The old lowercase mode label must not leak through.
 			if strings.Contains(stripANSI(out), " build") {
-				t.Errorf("status bar should not contain the old lowercase 'build' label\nout: %s", out)
+				t.Errorf("composer should not contain the old lowercase 'build' label\nout: %s", out)
 			}
-			// Width invariant must hold.
-			if got := lipgloss.Width(out); got != 120 {
-				t.Errorf("status bar width %d, want 120", got)
+			if got := lipgloss.Width(m.statusBarView(120)); got != 120 {
+				t.Errorf("hint row width %d, want 120", got)
 			}
 		})
 	}

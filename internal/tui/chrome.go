@@ -155,132 +155,19 @@ func gitBranch(dir string) string {
 	return branch
 }
 
-// statusBarView renders the full-width bottom bar using the opencode grammar
-// (footer.view.tsx:822-910):
-//
-//   - Left:  [mode-chip] · model [variant]  — the chip has a neutral lift bg
-//     (statusAccent ≈ BgSel) with a mode-colored fg (blue/amber/red) and bold
-//     label (opencode footer.view.tsx:824-827, 384-401). The model name follows
-//     in base; the variant, when set, is a bold amber suffix
-//     (footer.view.tsx:872-878). The provider is dropped (footer.view.tsx:430-
-//     435: "Prefer without provider").
-//   - Right: status/spinner · tokens/cost · context hints · ctrl+p commands.
-//
-// The status bar paints its own surface (BgPanel, a tinted lift of the footer
-// bg — opencode theme.ts:514-519 `status`) so it reads as a distinct chrome
-// row from the composer (which uses BgElev). Each row is rendered through a
-// single Surface(BgPanel) style padded to `width` so every cell carries the
-// background — no transparent trailing cells (plan 08c M8 / Tier 0 fill rule).
+// statusBarView renders the prompt hint row (plan 08g). Historically this was
+// a separate BgPanel strip under the textarea carrying mode + model + hints.
+// Mode/model now live inside composerView's elevated box; this helper remains
+// for tests and any caller that only needs the under-box hint/status line.
 func (m Model) statusBarView(width int) string {
-	s := m.styles
-
-	// Mode chip: neutral BgSel background, mode-colored foreground, bold label.
-	// opencode's statusAccent is a near-white tint of the footer bg; BgSel is
-	// Opcode42's closest neutral lift (row-hover surface). The mode color is
-	// the FOREGROUND (opencode footer.view.tsx:826) — blue for build, amber
-	// for shell, red for the armed exit guard.
-	chip := lipgloss.NewStyle().
-		Background(s.P.BgSel).
-		Foreground(m.modeColor(s.P)).
-		Bold(true).
-		Padding(0, 1).
-		Render(m.modeName())
-	left := chip
-
-	// Model + variant (provider dropped). opencode footer.view.tsx:864-882:
-	// the model name in base text, the variant as a bold warning-colored
-	// suffix; the provider span is intentionally omitted.
-	if m.model.ok() {
-		left += s.Faint.Render(" · ") + s.Base.Render(m.model.Model)
-		if v := m.model.effectiveVariant(); v != "" {
-			left += lipgloss.NewStyle().Foreground(s.P.Amber).Bold(true).Render(" " + v)
-		}
-	}
-
-	// Status text: opencode footer.view.tsx:402-416. While the exit guard is
-	// armed, prompt the second press; in shell mode at idle, label it "Shell
-	// mode"; otherwise the connection glyph + the store status string. While
-	// a turn is running, a gradient-scanner "thinking…" label replaces the
-	// static status (mirrors opencode's <Spinner>Working...</Spinner>).
-	var right string
-	if m.exiting {
-		right = s.Faint.Render("press ctrl+c again to exit")
-	} else if m.animating() {
-		frame := spinnerFrames[m.animFrame%len(spinnerFrames)]
-		spinGlyph := lipgloss.NewStyle().Foreground(s.P.Accent()).Render(frame)
-		thinkingLabel := scannerFrame("thinking…", m.animFrame, s.P)
-		right = spinGlyph + " " + thinkingLabel
-	} else if m.shellMode {
-		right = s.Faint.Render("Shell mode")
-	} else {
-		right = m.connGlyph() + s.Faint.Render(" "+m.status)
-	}
-	// Token/cost counts are independent of the status text (opencode
-	// footer.view.tsx:856-862 activityMeta is its own box, shown even while
-	// the exit guard is armed), so they append regardless of mode.
-	// Plan 08f H2 / G.4: prefer the opencode usage chip from the last
-	// assistant message (tokens + context % + session cost).
-	if chip := m.usageChip(); chip != "" {
-		right += s.Faint.Render(" · ") + s.Dim.Render(chip)
-	}
-	// F6: context hints on the right. opencode footer.view.tsx:884-896 shows
-	// background/queued/subagents chips (key + label) gated by a responsive
-	// width policy. Opcode42 surfaces a subagent count when the open session
-	// has children (its only source of truth for this state).
-	if kids := m.childrenOf(m.cfg.SessionID); len(kids) > 0 {
-		right += s.Faint.Render(" · ") + s.Base.Render(strconv.Itoa(len(kids))) + s.Faint.Render(" subagents")
-	}
-	// G.6: LSP/MCP counts, mirroring opencode's session footer
-	// (routes/session/footer.tsx:69-85). LSP's dot is green when at least one
-	// client is running (muted otherwise); MCP is shown only when at least
-	// one server is connected, with a red dot when any server has failed
-	// (matches the lsp()/mcp()/mcpError() memos there).
-	lspDotColor := s.P.FgFaint
-	if len(m.lspServers) > 0 {
-		lspDotColor = s.P.Green
-	}
-	lspDot := lipgloss.NewStyle().Foreground(lspDotColor).Render("•")
-	right += s.Faint.Render(" · ") + lspDot + " " + s.Base.Render(strconv.Itoa(len(m.lspServers))) + s.Faint.Render(" LSP")
-	if mcpOn, mcpFailed := mcpCounts(m.mcpServers); mcpOn > 0 {
-		mcpCol := s.P.Green
-		if mcpFailed {
-			mcpCol = s.P.Red
-		}
-		mcpGlyph := lipgloss.NewStyle().Foreground(mcpCol).Render("⊙")
-		right += s.Faint.Render(" · ") + mcpGlyph + " " + s.Base.Render(strconv.Itoa(mcpOn)) + s.Faint.Render(" MCP")
-	}
-	right += s.Faint.Render(" · ") + s.Base.Render("ctrl+p") + s.Faint.Render(" commands")
-
-	gap := width - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 1 {
-		// Too narrow for both — keep the right (status) only, still surface-filled.
-		return s.Surface(s.P.BgPanel).Width(width).Render(right)
-	}
-	bar := left + strings.Repeat(" ", gap) + right
-	return s.Surface(s.P.BgPanel).Width(width).Render(bar)
+	return m.composerHintLine(width)
 }
 
-// statusBarBackground is the surface background the status bar paints —
-// opencode's "status" token (a tinted lift of the footer bg, theme.ts:514-519),
-// here BgPanel. Exposed so a test can assert the status bar owns a distinct
-// chrome row from the composer (BgElev) without relying on ANSI emission
-// (plan 17 §F3).
+// statusBarBackground is retained for plan 17 §F3 tests. After 08g the session
+// route no longer paints a separate BgPanel strip — the hint row sits on the
+// canvas base Bg — but the token remains the panel lift for callers that still
+// assert chrome surface contrast against the composer.
 func (m Model) statusBarBackground() theme.Color { return m.styles.P.BgPanel }
-
-// mcpCounts returns the number of connected MCP servers and whether any
-// server has failed, matching opencode's mcp()/mcpError() memos
-// (routes/session/footer.tsx:13-14).
-func mcpCounts(servers []mcpItem) (connected int, anyFailed bool) {
-	for _, srv := range servers {
-		if srv.Status == "connected" {
-			connected++
-		}
-		if srv.Status == "failed" {
-			anyFailed = true
-		}
-	}
-	return connected, anyFailed
-}
 
 // mcpDotColor maps an MCP server status to its sidebar dot color, mirroring
 // opencode's dot() helper (feature-plugins/sidebar/mcp.tsx:20-27).
@@ -316,18 +203,6 @@ func mcpStatusLabel(status string) string {
 	}
 }
 
-// connGlyph is a colored dot for the connection state.
-func (m Model) connGlyph() string {
-	c := m.styles.P.Green
-	switch m.conn {
-	case Connecting, Reconnecting:
-		c = m.styles.P.Amber
-	case ConnError:
-		c = m.styles.P.Red
-	}
-	return lipgloss.NewStyle().Foreground(c).Render("●")
-}
-
 // sidebarView renders the right sidebar at full height matching opencode's scene
 // 06-markdown-reasoning layout:
 //
@@ -357,8 +232,9 @@ func (m Model) sidebarView() string {
 		}
 	}
 
-	// Session title row (bold).
-	b.WriteString(s.Section.Render(truncate(title, sidebarWidth-2)) + "\n\n")
+	// Session title row (bold). Plan 08g: single blank line before CONTEXT
+	// (opencode sidebar denser packing vs the prior double-gap).
+	b.WriteString(s.Section.Render(truncate(title, sidebarWidth-2)) + "\n")
 
 	// CONTEXT section — token counts + cost (opencode sidebar scene 06).
 	b.WriteString(s.Dim.Render("CONTEXT") + "\n")
@@ -494,7 +370,7 @@ func (m Model) sidebarView() string {
 		BorderBackground(s.P.BgPanel).
 		Width(sidebarWidth). // lipgloss v2: Width includes the border column (was -1 in v1)
 		Height(m.height).
-		Padding(0, 1).
+		Padding(1, 2). // opencode sidebar.tsx:31-36 (plan 08g / 08f §L.1)
 		Render(panel)
 }
 

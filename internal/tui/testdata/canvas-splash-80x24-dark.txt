@@ -3,20 +3,20 @@
                                                                                 
                                                                                 
                                                                                 
-                                                                                
                               ██  ███ ██  ███ ███                               
                               █   █ █ █   █ █ █                                 
                               ██  █ █ █   █ █ ██                                
                               █   █ █ █   ███ █                                 
                               █   ███ █     █ ███                               
                                                                                 
-┃ Ask anything... "Fix a TODO in the                                            
+┃                                                                               
+┃  Ask anything... "Fix a TODO in the                                           
+┃  Build                                                                        
+                                                     tab agents  ctrl+p commands
                                                                                 
           enter send · ctrl+j newline · ctrl+p commands · ctrl+c quit           
                                                                                 
                        connecting to http://x · no model                        
-                                                                                
-                                                                                
                                                                                 
                                                                                 
                                                                                 

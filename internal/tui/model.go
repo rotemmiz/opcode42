@@ -2158,11 +2158,9 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// maxComposerRows caps the auto-growing composer; beyond it the textarea
-// scrolls. Matches opencode's TEXTAREA_MAX_ROWS=6 (footer.prompt.tsx:35-37);
-// the full TUI's max(6, floor(height/3)) floor (prompt/index.tsx:1340) is also
-// 6, so 6 is the common cap for any terminal tall enough to show the bar.
-const maxComposerRows = 6
+// maxComposerRowsFloor is the minimum textarea growth cap, matching opencode's
+// full-TUI default floor: max(6, floor(height/3)) (prompt/index.tsx:1340).
+const maxComposerRowsFloor = 6
 
 // composerPlaceholder returns the textarea placeholder for the current mode.
 // opencode (footer.prompt.tsx:284-294): shell mode → `Run a command... "git
@@ -2179,24 +2177,37 @@ func (m Model) composerPlaceholder() string {
 	return "Reply, or / for commands"
 }
 
+// composerRowCap is the textarea growth ceiling: prompt.max_height when set,
+// otherwise max(6, floor(height/3)) per opencode (plan 08g).
+func (m Model) composerRowCap() int {
+	if m.composerMaxRows > 0 {
+		return m.composerMaxRows
+	}
+	if m.height <= 0 {
+		return maxComposerRowsFloor
+	}
+	h := m.height / 3
+	if h < maxComposerRowsFloor {
+		return maxComposerRowsFloor
+	}
+	return h
+}
+
 // resizeComposer sets the composer's width to the content column and grows its
-// height to fit the current text (clamped to [1, maxComposerRows]). Height is
+// height to fit the current text (clamped to [1, composerRowCap]). Height is
 // the number of WRAPPED visual rows, so a long line with no newline grows the
 // box just like explicit newlines do.
 func (m Model) resizeComposer() Model {
 	m.streamWidth = m.leftColumnWidth() // size to the left column (sidebar-aware)
-	cols := m.barWidth() - 1            // inside the accent bar: barWidth less its left padding
-	if cols < 1 {
-		cols = 1
-	}
+	cols := m.composerInnerWidth()
 	m.input.SetWidth(cols)
 	h := visualRows(m.input.Value(), cols)
-	maxRows := maxComposerRows
-	if m.composerMaxRows > 0 {
-		maxRows = m.composerMaxRows
-	}
+	maxRows := m.composerRowCap()
 	if h > maxRows {
 		h = maxRows
+	}
+	if h < 1 {
+		h = 1
 	}
 	m.input.SetHeight(h)
 	return m

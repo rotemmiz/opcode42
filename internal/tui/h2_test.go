@@ -63,6 +63,7 @@ func TestH2_UsageChip_LastAssistantTokens(t *testing.T) {
 		{ID: "u1", Role: "user"},
 		{ID: "a1", Role: "assistant", Tokens: MessageTokens{Input: 1000, Output: 500}},
 	}
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
 	chip := m.usageChip()
 	if chip == "" {
 		t.Fatal("usageChip empty")
@@ -76,9 +77,9 @@ func TestH2_UsageChip_LastAssistantTokens(t *testing.T) {
 	if !strings.Contains(chip, "$0.0123") {
 		t.Fatalf("usageChip should include cost, got %q", chip)
 	}
-	bar := m.statusBarView(120)
+	bar := m.composerView()
 	if !strings.Contains(bar, "1.5K") {
-		t.Fatalf("statusBarView should show usage chip, got %q", bar)
+		t.Fatalf("composer hint row should show usage chip, got %q", bar)
 	}
 }
 
