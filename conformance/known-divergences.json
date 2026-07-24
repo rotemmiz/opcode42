@@ -150,9 +150,9 @@
   },
   {
     "scenario": "tui-mouse-cell-motion",
-    "phase": "D (plan 18)",
-    "reason": "TUI (plan 18 §A1): Opcode42 enables `MouseModeCellMotion` on the Bubble Tea v2 View (model.go:View), which grabs the mouse from the terminal (click, release, wheel events). opencode's opentui does the same — it re-implements selection in-app. The trade-off: native terminal click-drag selection requires holding Shift while the TUI is running (standard terminal convention for mouse-reporting apps). This is an intentional divergence from a terminal-default (no mouse reporting), matching opencode's full-TUI choice. No wire/daemon impact; TUI-only.",
-    "track": "intentional: MouseModeCellMotion (Opcode42 + opencode) vs terminal-default (native selection)"
+    "phase": "D (plan 18 / 08f G.2)",
+    "reason": "TUI (plan 08f G.2 + 18 §A1): Opcode42 enables `MouseModeAllMotion` on the Bubble Tea v2 View (model.go:View) so modal/autocomplete hover works (plan 08f H4). That grabs the mouse from the terminal — native click-drag selection needs Shift+drag (standard terminal convention) OR turning capture off via ctrl+p → \"Enable terminal text selection\" / `OPENCODE_DISABLE_MOUSE` / tui.json `mouse: false`. opencode's opentui re-implements selection in-app; Bubble Tea has no equivalent, so in-app selection-copy on mouseUp is a deferred known divergence (`ctrl+x y` copies the last assistant turn instead). No wire/daemon impact; TUI-only.",
+    "track": "intentional: MouseModeAllMotion + Shift/toggle for native select (Opcode42) vs in-app selection (opencode); selection-copy deferred"
   },
   {
     "scenario": "tui-scroll-tail-sticky-only",

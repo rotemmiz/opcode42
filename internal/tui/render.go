@@ -48,7 +48,7 @@ func (m Model) renderSession() string {
 	}
 
 	sid := m.cfg.SessionID
-	header := s.Section.Render(truncate(m.sessionTitle(sid), innerW))
+	header := s.Section.Width(innerW).Render(m.sessionTitle(sid))
 	blocks := m.sessionStreamBlocks(sid)
 	body := header + "\n\n" + strings.Join(blocks, "\n\n")
 
@@ -72,9 +72,16 @@ func (m Model) renderSession() string {
 // §A1) and the pre-resize fallback (renderSession). The autocomplete popup is
 // NOT part of this stack — on the canvas it composes as its own overlay layer
 // at zPopup, and in the fallback it is prepended by the caller.
+//
+// sessionBottomMargin blank rows sit under the hint line so the prompt isn't
+// flush against the terminal floor (plan 08f L.1 stream paddingBottom).
 func (m Model) buildFooter(leftW int) string {
 	_ = leftW // width is applied inside composerView via contentWidth/barWidth
-	footerParts := []string{m.composerView()}
+	var footerParts []string
+	// opencode hides Prompt when session.parentID is set (visible=false).
+	if m.composerVisible() {
+		footerParts = append(footerParts, m.composerView())
+	}
 	if dock := m.tasksDockView(leftW); dock != "" {
 		footerParts = append([]string{dock}, footerParts...)
 	}
@@ -84,8 +91,27 @@ func (m Model) buildFooter(leftW int) string {
 	if pty := m.ptyPaneView(leftW); pty != "" {
 		footerParts = append([]string{pty}, footerParts...)
 	}
-	return strings.Join(footerParts, "\n")
+	if len(footerParts) == 0 {
+		return ""
+	}
+	out := strings.Join(footerParts, "\n")
+	if sessionBottomMargin > 0 {
+		w := m.contentWidth()
+		if w < 1 {
+			w = 1
+		}
+		blank := lipgloss.NewStyle().Background(m.styles.P.Bg).Width(w).Render("")
+		for i := 0; i < sessionBottomMargin; i++ {
+			out += "\n" + blank
+		}
+	}
+	return out
 }
+
+// sessionBottomMargin is blank rows reserved under the composer hint line so
+// the prompt has breathing room from the terminal floor (opencode stream
+// paddingBottom=1; we use 2 for a slightly roomier floor).
+const sessionBottomMargin = 2
 
 // cachedSidebar was the plan-19 sidebar string cache. Removed in plan 20:
 // the sidebar is now pre-rendered in Update (m.sidebarRendered) and
@@ -202,7 +228,7 @@ func (m Model) renderMessage(msg Message, parts []Part) string {
 
 // errorLine renders an assistant error in red.
 func (m Model) errorLine(e *MsgError) string {
-	return lipgloss.NewStyle().Foreground(m.styles.P.Red).Width(m.contentWidth()).
+	return m.styles.Ink(m.styles.P.Red).Width(m.contentWidth()).
 		Render("⚠ " + e.Name + ": " + e.text())
 }
 
@@ -228,13 +254,46 @@ func (m Model) compactionDivider() string {
 	const title = " Compaction "
 	titleW := lipgloss.Width(title)
 	rule := lipgloss.NormalBorder().Top
+	ink := m.styles.Ink(m.styles.P.BorderActive)
 	if titleW >= w {
-		return lipgloss.NewStyle().Foreground(m.styles.P.BorderActive).Render(truncate(title, w))
+		return ink.Render(truncate(title, w))
 	}
 	left := (w - titleW) / 2
 	right := w - titleW - left
 	line := strings.Repeat(rule, left) + title + strings.Repeat(rule, right)
-	return lipgloss.NewStyle().Foreground(m.styles.P.BorderActive).Render(line)
+	return ink.Render(line)
+}
+
+// assistantPadLeft is the left inset for LLM prose in the transcript
+// (opencode TextPart paddingLeft={3} in routes/session/index.tsx).
+const assistantPadLeft = 3
+
+// assistantInnerWidth is the markdown wrap width inside the left inset.
+func (m Model) assistantInnerWidth() int {
+	w := m.contentWidth() - assistantPadLeft
+	if w < 1 {
+		return 1
+	}
+	return w
+}
+
+// insetAssistant applies a left margin inside the stream wrap budget:
+// markdown is rendered at contentWidth−pad, then lipgloss PaddingLeft(pad)
+// + Width(contentWidth) owns the leading cells. Never prefix spaces onto
+// already width-filled lines — that overflows and fights list/code indents.
+func (m Model) insetAssistant(block string) string {
+	if assistantPadLeft <= 0 || block == "" {
+		return block
+	}
+	cw := m.contentWidth()
+	if cw < 1 {
+		cw = 1
+	}
+	return lipgloss.NewStyle().
+		Background(m.styles.P.Bg).
+		PaddingLeft(assistantPadLeft).
+		Width(cw).
+		Render(block)
 }
 
 // prose renders assistant text as styled markdown via glamour (plan 08c M4).
@@ -244,14 +303,14 @@ func (m Model) compactionDivider() string {
 // prosePart to get the incremental per-block cache (plan 17 §D3). Background
 // fill is handled inside the markdown renderer (markdown.go).
 func (m Model) prose(text string) string {
-	return m.renderMarkdown(text)
+	return m.insetAssistant(m.renderMarkdownAt(text, m.assistantInnerWidth()))
 }
 
 // prosePart renders an assistant text part using the incremental streaming
 // cache when the part has an ID (plan 17 §D3). The trailing streaming block
 // re-renders each frame; stable blocks serve from the per-block cache.
 func (m Model) prosePart(p Part) string {
-	return m.renderMarkdownStreaming(p.ID, p.Text)
+	return m.insetAssistant(m.renderMarkdownStreamingAt(p.ID, p.Text, m.assistantInnerWidth()))
 }
 
 // renderReasoning renders one reasoning part following opencode's full-TUI
@@ -301,6 +360,7 @@ func (m Model) renderReasoning(p Part) string {
 	open := !m.view.hideThinking || m.view.expandedThinking
 
 	// Header label: spinner while streaming, static text when done.
+	// Long titles wrap — no ellipsis in the chat stream.
 	var header string
 	if !p.Time.Done() {
 		// Streaming: gradient-scanner "Thinking" or "Thinking: <title>"
@@ -311,15 +371,29 @@ func (m Model) renderReasoning(p Part) string {
 			label = "Thinking: " + title
 		}
 		frame := spinnerFrames[m.animFrame%len(spinnerFrames)]
-		spin := lipgloss.NewStyle().Foreground(s.P.Amber).Render(frame)
-		// scannerFrame sweeps the label with the Accent ramp. The label is
-		// truncated to the content width minus the spinner glyph + space.
-		budget := cw - lipgloss.Width(spin) - 1
+		spin := s.Ink(s.P.Amber).Render(frame)
+		prefix := spin + s.SpaceOn(s.P.Bg)
+		budget := cw - lipgloss.Width(prefix)
 		if budget < 1 {
 			budget = 1
 		}
-		scanLabel := scannerFrame(truncate(label, budget), m.animFrame, s.P)
-		header = spin + " " + scanLabel
+		labelLines := strings.Split(wrapPlain(label, budget), "\n")
+		pad := strings.Repeat(" ", lipgloss.Width(prefix))
+		var parts []string
+		for i, line := range labelLines {
+			var styled string
+			if len(labelLines) == 1 {
+				styled = scannerFrame(line, m.animFrame, s.P)
+			} else {
+				styled = s.Ink(s.P.Amber).Render(line)
+			}
+			if i == 0 {
+				parts = append(parts, prefix+styled)
+			} else {
+				parts = append(parts, pad+styled)
+			}
+		}
+		header = strings.Join(parts, "\n")
 	} else {
 		// Done: static "+ Thought: <title> · <duration>" (index.tsx:1655-1674).
 		// Duration uses Locale.duration (util/locale.ts:39-59).
@@ -334,7 +408,7 @@ func (m Model) renderReasoning(p Part) string {
 		if budget < 1 {
 			budget = 1
 		}
-		header = lipgloss.NewStyle().Foreground(s.P.Amber).Render(truncate(hdr, budget))
+		header = s.Ink(s.P.Amber).Width(budget).Render(hdr)
 	}
 
 	// Body: only when open AND there's a body to render. In show mode the
@@ -355,7 +429,11 @@ func (m Model) renderReasoning(p Part) string {
 // cache (markdown.go) keys on (partID, stableBlockCount, width, theme) so
 // streaming deltas only re-render the trailing partial block (plan 17 §D3).
 func (m Model) renderReasoningBody(p Part, body string, cw int) string {
-	rendered := m.renderMarkdownStreaming(p.ID, body)
+	inner := cw - assistantPadLeft
+	if inner < 1 {
+		inner = 1
+	}
+	rendered := m.renderMarkdownStreamingAt(p.ID, body, inner)
 	// Apply the muted reasoning style: the Faint tier color over the rendered
 	// markdown. glamour's own ANSI spans are left intact (they carry the
 	// theme's markdown colors); we wrap the whole block in a Faint-styled
@@ -366,7 +444,8 @@ func (m Model) renderReasoningBody(p Part, body string, cw int) string {
 	// the bulk of reasoning prose. Styled runs (headings, code, links) keep
 	// their markdown palette colours, matching opencode where the body uses
 	// theme.textMuted as the base and syntax styles still colour code spans.
-	return m.styles.Faint.Width(cw).Render(rendered)
+	muted := m.styles.Faint.Width(inner).Render(rendered)
+	return m.insetAssistant(muted)
 }
 
 // reasoningSummary mirrors opencode's thinking.ts:12-17 — extracts a leading
@@ -448,7 +527,7 @@ func (m Model) composerView() string {
 		for _, p := range m.pasteParts {
 			chips = append(chips, s.Dim.Render(pasteSummaryLabel(p)))
 		}
-		above = append(above, strings.Join(chips, " "))
+		above = append(above, strings.Join(chips, s.SpaceOn(s.P.Bg)))
 	}
 	if len(m.pendingFiles) > 0 {
 		chips := make([]string, 0, len(m.pendingFiles))
@@ -459,10 +538,10 @@ func (m Model) composerView() string {
 			}
 			chips = append(chips, s.Dim.Render("["+label+"]"))
 		}
-		above = append(above, strings.Join(chips, " "))
+		above = append(above, strings.Join(chips, s.SpaceOn(s.P.Bg)))
 	}
 	if m.shellMode {
-		above = append(above, lipgloss.NewStyle().Foreground(s.P.Red).Render("! shell — enter run · esc cancel"))
+		above = append(above, s.Ink(s.P.Red).Render("! shell — enter run · esc cancel"))
 	}
 
 	innerW := m.composerInnerWidth()
@@ -513,26 +592,33 @@ func (m Model) composerInnerWidth() int {
 // "no model" placeholder so the line is never just the agent name.
 func (m Model) composerModeLine(width int) string {
 	s := m.styles
-	mode := lipgloss.NewStyle().Foreground(m.modeColor(s.P)).Bold(true).Render(m.modeName())
+	elev := s.P.BgElev
+	base := s.Base.Background(elev)
+	dim := s.Dim.Background(elev)
+	faint := s.Faint.Background(elev)
+	mode := s.InkOn(m.modeColor(s.P), elev).Bold(true).Render(m.modeName())
 	left := mode
 	if !m.shellMode && !m.exiting {
 		if m.model.ok() {
-			left += s.Faint.Render(" · ") + s.Base.Render(m.model.Model)
+			left += faint.Render(" · ") + base.Render(m.model.Model)
 			if m.model.Provider != "" {
-				left += " " + s.Faint.Render(m.model.Provider)
+				// Space must own elev; bare " " → stream-Bg white gap on the mode line.
+				left += s.SpaceOn(elev) + faint.Render(m.model.Provider)
 			}
-			if v := m.model.effectiveVariant(); v != "" {
-				left += s.Faint.Render(" · ") +
-					lipgloss.NewStyle().Foreground(s.P.Amber).Bold(true).Render(v)
+			// Variant sits to the right of the provider (opencode
+			// prompt/index.tsx:1458-1464): muted · + bold amber name.
+			if v := m.displayVariant(); v != "" {
+				left += faint.Render(" · ") +
+					s.InkOn(s.P.Amber, elev).Bold(true).Render(v)
 			}
 		} else {
-			left += s.Faint.Render(" · ") + s.Dim.Render("no model")
+			left += faint.Render(" · ") + dim.Render("no model")
 		}
 	}
 	if width < 8 {
 		return left
 	}
-	return lipgloss.NewStyle().Background(s.P.BgElev).Width(width).Render(left)
+	return lipgloss.NewStyle().Background(elev).Width(width).Render(left)
 }
 
 // composerHintLine is the row under the elevated box (opencode prompt status
@@ -550,20 +636,23 @@ func (m Model) composerHintLine(width int) string {
 	case m.exiting:
 		left = s.Faint.Render("press ctrl+c again to exit")
 	case m.shellMode:
-		right = s.Base.Render("esc") + " " + s.Faint.Render("exit shell mode")
+		right = s.Base.Render("esc") + s.SpaceOn(s.P.Bg) + s.Faint.Render("exit shell mode")
 	default:
 		if m.screen == ScreenSession && m.animating() {
 			frame := spinnerFrames[m.animFrame%len(spinnerFrames)]
-			spinGlyph := lipgloss.NewStyle().Foreground(s.P.Accent()).Render(frame)
-			left = spinGlyph + " " + scannerFrame("thinking…", m.animFrame, s.P)
-			left += s.Faint.Render("  ") + s.Base.Render("esc") + " " + s.Faint.Render("interrupt")
+			spinGlyph := s.Ink(s.P.Accent()).Render(frame)
+			left = spinGlyph + s.SpaceOn(s.P.Bg) + scannerFrame("thinking…", m.animFrame, s.P)
+			left += s.Faint.Render("  ") + s.Base.Render("esc") + s.SpaceOn(s.P.Bg) + s.Faint.Render("interrupt")
 		}
 		if chip := m.usageChip(); chip != "" {
 			right = s.Dim.Render(chip)
 		} else {
-			right = s.Base.Render("tab") + " " + s.Faint.Render("agents")
+			right = s.Base.Render("tab") + s.SpaceOn(s.P.Bg) + s.Faint.Render("agents")
 		}
-		right += s.Faint.Render("  ") + s.Base.Render("ctrl+p") + " " + s.Faint.Render("commands")
+		right += s.Faint.Render("  ") + s.Base.Render("ctrl+p") + s.SpaceOn(s.P.Bg) + s.Faint.Render("commands")
+		if _, ok := m.imageToShow(); ok {
+			left = s.Ink(s.P.Amber).Render("image attached") + s.Faint.Render("  ") + left
+		}
 	}
 
 	if width < 1 {
@@ -572,11 +661,11 @@ func (m Model) composerHintLine(width int) string {
 	gap := width - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 1 {
 		if right != "" {
-			return lipgloss.NewStyle().Width(width).Render(right)
+			return lipgloss.NewStyle().Background(s.P.Bg).Width(width).Render(right)
 		}
-		return lipgloss.NewStyle().Width(width).Render(left)
+		return lipgloss.NewStyle().Background(s.P.Bg).Width(width).Render(left)
 	}
-	return left + strings.Repeat(" ", gap) + right
+	return left + strings.Repeat(s.SpaceOn(s.P.Bg), gap) + right
 }
 
 // composerBackground is the surface background the composer paints — opencode's
@@ -710,6 +799,27 @@ func windowFrom(off, count, height int) (int, int) {
 	return off, end
 }
 
+// windowFromAnchor returns [start,end) beginning at off without pulling the
+// window back to fill the viewport. Used by the diff patch pane so "scroll to
+// first change" can leave empty rows below a short remaining patch — windowFrom
+// would clamp off→0 whenever count < height and undo the focus.
+func windowFromAnchor(off, count, height int) (int, int) {
+	if count <= 0 || height <= 0 {
+		return 0, 0
+	}
+	if off < 0 {
+		off = 0
+	}
+	if off >= count {
+		off = count - 1
+	}
+	end := off + height
+	if end > count {
+		end = count
+	}
+	return off, end
+}
+
 // renderFooter pre-renders the footer string and computes its height,
 // storing both on the Model (plan 20 §2). Called from rerender() after any
 // footer-affecting mutation. sessionLayers reads m.footerRendered and
@@ -736,7 +846,7 @@ func (m Model) renderBodyLines() Model {
 		innerW = 1
 	}
 	m.streamWidth = innerW
-	header := m.styles.Section.Render(truncate(m.sessionTitle(sid), innerW))
+	header := m.styles.Section.Width(innerW).Render(m.sessionTitle(sid))
 	blocks := m.sessionStreamBlocks(sid)
 	body := header + "\n\n" + strings.Join(blocks, "\n\n")
 	m.bodyLines = strings.Split(body, "\n")

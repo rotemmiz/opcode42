@@ -1,9 +1,27 @@
 package tui
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+)
 
 // Tests for plan 08f H7 (G.11 display-toggle palette entries + G.12 theme
 // mode/lock).
+
+func TestBuildFooter_BottomMargin(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m.width, m.height = 100, 40
+	m.streamWidth = m.leftColumnWidth() - 2*streamGutter
+	footer := m.buildFooter(m.leftColumnWidth())
+	composerOnly := m.composerView()
+	if lipgloss.Height(footer) < lipgloss.Height(composerOnly)+sessionBottomMargin {
+		t.Fatalf("footer height %d should include %d bottom margin rows over composer %d",
+			lipgloss.Height(footer), sessionBottomMargin, lipgloss.Height(composerOnly))
+	}
+}
 
 func TestH7_Palette_ToggleAnimations(t *testing.T) {
 	m := New(Config{URL: "http://x"})
@@ -104,6 +122,44 @@ func TestH7_Palette_ToggleFileContext(t *testing.T) {
 	nm := next.(Model)
 	if nm.fileContextEnabled {
 		t.Fatal("palette toggle should disable file context")
+	}
+}
+
+func TestH7_Palette_ToggleMouse_EnablesTerminalSelection(t *testing.T) {
+	m := New(Config{URL: "http://x"})
+	if m.mouseDisabled {
+		t.Fatal("mouse capture should default on")
+	}
+	if got := m.View().MouseMode; got != tea.MouseModeAllMotion {
+		t.Fatalf("default MouseMode = %v, want AllMotion", got)
+	}
+	m.modal, m.modalSel = modalPalette, indexOfAction(paToggleMouse)
+	next, _ := m.modalSelect()
+	nm := next.(Model)
+	if !nm.mouseDisabled {
+		t.Fatal("palette toggle should disable mouse capture for native text selection")
+	}
+	if got := nm.View().MouseMode; got != tea.MouseModeNone {
+		t.Fatalf("MouseMode after toggle = %v, want None", got)
+	}
+	if !strings.Contains(nm.paletteLabel(paletteCmd{action: paToggleMouse}), "Disable") {
+		t.Fatalf("label should flip to Disable…, got %q", nm.paletteLabel(paletteCmd{action: paToggleMouse}))
+	}
+}
+
+func TestH7_Palette_ToggleMouse_EnvForcesOff(t *testing.T) {
+	t.Setenv("OPENCODE_DISABLE_MOUSE", "1")
+	m := New(Config{URL: "http://x"})
+	if !m.mouseDisabled {
+		t.Fatal("OPENCODE_DISABLE_MOUSE should force mouse off")
+	}
+	// Toggle must be a no-op while the env forces capture off.
+	m.mouseDisabled = true
+	m.modal, m.modalSel = modalPalette, indexOfAction(paToggleMouse)
+	next, _ := m.modalSelect()
+	nm := next.(Model)
+	if !nm.mouseDisabled {
+		t.Fatal("env should keep mouse capture off after palette toggle")
 	}
 }
 

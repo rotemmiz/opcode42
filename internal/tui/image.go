@@ -43,27 +43,18 @@ import (
 	"image/color"
 	_ "image/gif"  // decode support
 	_ "image/jpeg" // decode support
-	_ "image/png"  // decode support
+	"image/png"
 	"os"
 	"strings"
 
 	"charm.land/lipgloss/v2"
 )
 
-// renderImagePart renders an image file part, branching on terminal support.
-// Returns the placeholder glyph when viewState.images is off OR no terminal
-// capability is advertised — never emits sixel/iTerm escapes unless both
-// gates pass (CLAUDE.md non-negotiable).
+// renderImagePart returns a stream placeholder. Real pixels cannot go through
+// the canvas Layer path (OSC/DCS are stripped) — callers that want pixels use
+// emitImagePartTTY (/dev/tty). When images are on and capable we still return
+// the placeholder in-stream so layout stays stable.
 func (m Model) renderImagePart(p Part) string {
-	if !m.view.images {
-		return m.imagePlaceholder(p)
-	}
-	if isITerm2() {
-		return m.renderITerm2Image(p)
-	}
-	if m.sixelCapability() {
-		return m.renderSixelImage(p)
-	}
 	return m.imagePlaceholder(p)
 }
 
@@ -73,8 +64,8 @@ func (m Model) renderImagePart(p Part) string {
 // The placeholder is always safe — it carries no escape sequences.
 func (m Model) imagePlaceholder(p Part) string {
 	w, h := imageDimensions(p)
-	return lipgloss.NewStyle().Foreground(m.styles.P.FgDim).
-		Render(fmt.Sprintf("🖼 %s (%s×%s, %s)", placeholderName(p), w, h, p.Mime))
+	msg := fmt.Sprintf("🖼 %s (%s×%s, %s)", placeholderName(p), w, h, p.Mime)
+	return lipgloss.NewStyle().Foreground(m.styles.P.FgDim).Render(msg)
 }
 
 // fileChip renders a non-image file part as a one-line chip: a paperclip
@@ -124,32 +115,58 @@ func imageDimensions(p Part) (string, string) {
 // decodes the original format (PNG/JPEG/GIF) — no re-encode needed.
 // Protocol: ESC ] 1337 ; File = inline=1:<base64> ESC \  (ST terminator).
 // Verified against https://iterm2.com/documentation-images.html.
+// Plan 08i §A2: downscale large images before emit; skip inline when the
+// estimated row budget would exceed inlineImageMaxRows (caller should peek).
 func (m Model) renderITerm2Image(p Part) string {
 	data, err := dataURLBytes(p.URL)
 	if err != nil || len(data) == 0 {
 		return m.imagePlaceholder(p)
 	}
-	b64 := base64.StdEncoding.EncodeToString(data)
+	img, err := decodeImageBytes(data)
+	if err != nil || img == nil {
+		return m.imagePlaceholder(p)
+	}
+	img = downscaleImage(img, previewMaxImgPx)
+	if imageRowBudget(img) >= inlineImageMaxRows && !m.peek.lightbox {
+		// Too tall for stream — keep placeholder; open peek for pixels.
+		return m.imagePlaceholder(p) + "\n" + lipgloss.NewStyle().Foreground(m.styles.P.FgDim).
+			Render("  (large — ctrl+x j / enter to peek)")
+	}
+	// Re-encode as PNG for a predictable payload size after downscale.
+	var buf bytes.Buffer
+	if err := pngEncode(&buf, img); err != nil {
+		// Fall back to original bytes if encode fails.
+		b64 := base64.StdEncoding.EncodeToString(data)
+		return iterm2Escape(p.Filename, b64)
+	}
+	b64 := base64.StdEncoding.EncodeToString(buf.Bytes())
+	return iterm2Escape(p.Filename, b64)
+}
+
+func iterm2Escape(name, b64 string) string {
 	var b strings.Builder
 	b.WriteString("\x1b]1337;File=inline=1")
-	if name := p.Filename; name != "" {
+	if name != "" {
 		b.WriteString(";name=" + base64.StdEncoding.EncodeToString([]byte(name)))
 	}
 	b.WriteString(":" + b64)
-	b.WriteString("\x1b\\") // ST terminator (ESC \)
+	b.WriteString("\x1b\\")
 	return b.String()
 }
 
 // renderSixelImage emits a Sixel graphics escape with the image encoded as
-// a sixel line per pixel row. The encoder decodes the data URL, quantizes to
-// a 216-color cube (6 levels per channel), and emits the DCS sixel sequence.
-// When the decode fails the placeholder is returned.
+// a sixel line per pixel row. Plan 08i §A2: downscale + row budget.
 func (m Model) renderSixelImage(p Part) string {
 	img, err := decodeDataURL(p.URL)
 	if err != nil || img == nil {
 		return m.imagePlaceholder(p)
 	}
-	sixel, err := encodeSixel(img)
+	img = downscaleImage(img, previewMaxImgPx)
+	if imageRowBudget(img) >= inlineImageMaxRows && !m.peek.lightbox {
+		return m.imagePlaceholder(p) + "\n" + lipgloss.NewStyle().Foreground(m.styles.P.FgDim).
+			Render("  (large — ctrl+x j / enter to peek)")
+	}
+	sixel, err := encodeSixel(flattenOpaque(img))
 	if err != nil {
 		return m.imagePlaceholder(p)
 	}
@@ -222,11 +239,11 @@ func decodeDataURL(dataURL string) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	img, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	return img, nil
+	return decodeImageBytes(data)
+}
+
+func pngEncode(buf *bytes.Buffer, img image.Image) error {
+	return png.Encode(buf, img)
 }
 
 // encodeSixel writes a sixel graphics escape for the image. The encoder:

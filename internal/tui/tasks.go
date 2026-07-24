@@ -71,11 +71,11 @@ func (m Model) todoGlyph(status string) string {
 	s := m.styles
 	switch status {
 	case "completed":
-		return lipgloss.NewStyle().Foreground(s.P.Green).Render("✓")
+		return s.Ink(s.P.Green).Render("✓")
 	case "in_progress":
-		return lipgloss.NewStyle().Foreground(s.P.Amber).Render("◐")
+		return s.Ink(s.P.Amber).Render("◐")
 	case "cancelled":
-		return lipgloss.NewStyle().Foreground(s.P.Red).Render("✗")
+		return s.Ink(s.P.Red).Render("✗")
 	default: // pending
 		return s.Faint.Render("○")
 	}
@@ -108,7 +108,7 @@ func (m Model) tasksDockView(width int) string {
 		content := truncate(td.Content, width-3) // truncate plain text before styling
 		var text string
 		if td.Status == "completed" {
-			text = lipgloss.NewStyle().Foreground(s.P.FgFaint).Strikethrough(true).Render(content)
+			text = s.Faint.Strikethrough(true).Render(content)
 		} else {
 			text = s.Base.Render(content)
 		}

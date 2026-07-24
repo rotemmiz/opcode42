@@ -84,7 +84,10 @@ func (c *Opcode42Client) stream(ctx context.Context, path string, wrapped bool) 
 		return nil, fmt.Errorf("sse %s: status %d", path, resp.StatusCode)
 	}
 
-	s := &EventStream{events: make(chan SSEEvent), errc: make(chan error, 1), cancel: cancel, body: resp.Body}
+	// Buffer matches the daemon bus subscriber depth (256): the SSE reader can
+	// stay ahead of a slow Bubble Tea Update without blocking the HTTP body
+	// read (which would back-pressure into bus drops).
+	s := &EventStream{events: make(chan SSEEvent, 256), errc: make(chan error, 1), cancel: cancel, body: resp.Body}
 	go s.consume(streamCtx, resp.Body, wrapped)
 	return s, nil
 }

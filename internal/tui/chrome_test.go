@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -66,6 +68,19 @@ func TestTruncate(t *testing.T) {
 	}
 }
 
+func TestWrapPlain(t *testing.T) {
+	got := wrapPlain("hello world from stream", 10)
+	if strings.Contains(got, "…") {
+		t.Fatalf("wrapPlain must not ellipsize: %q", got)
+	}
+	if !strings.Contains(got, "\n") {
+		t.Fatalf("wrapPlain should insert newlines for long text: %q", got)
+	}
+	if !strings.Contains(got, "hello") || !strings.Contains(got, "stream") {
+		t.Fatalf("wrapPlain dropped content: %q", got)
+	}
+}
+
 func TestStatusBar_WidthAndContent(t *testing.T) {
 	m := New(Config{URL: "http://x", Provider: "google", Model: "gemini-2.5-flash"})
 	m.screen = ScreenSession
@@ -85,27 +100,42 @@ func TestStatusBar_WidthAndContent(t *testing.T) {
 }
 
 func TestSidebar_ShowsTokensAndCost(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m := New(Config{URL: "http://x", SessionID: "ses_1", Provider: "anthropic", Model: "claude-sonnet-4"})
 	m.width, m.height = 120, 24
 	ss := Session{ID: "ses_1", Title: "My Session"}
-	ss.Tokens.Input, ss.Tokens.Output = 1200, 34
 	ss.Cost = 0.0123
 	m.store.sessions = []Session{ss}
+	m.choices = []modelChoice{
+		{Provider: "anthropic", Model: "claude-sonnet-4", ContextLimit: 200000},
+	}
+	// CONTEXT reads the last assistant message (opencode sidebar/context.tsx),
+	// not session.Tokens in/out aggregates.
+	var tok AssistantTokensBuilder
+	tok.Input, tok.Output = 80000, 8021
+	m.store.messages["ses_1"] = []Message{{
+		ID: "msg_a1", SessionID: "ses_1", Role: "assistant",
+		ProviderID: "anthropic", ModelID: "claude-sonnet-4",
+		Tokens: tok.MessageTokens(),
+	}}
 
 	out := m.sidebarView()
-	// M8 re-style: the sidebar now shows per-direction token rows ("in"/"out")
-	// and a "total" row — matches opencode scene 06 which breaks down token
-	// counts by direction. "tokens" (the old single-row label) is replaced by
-	// "total". All other previously-tested strings remain present.
-	for _, want := range []string{"My Session", "1,234", "total", "$0.0123", "Opcode42"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("sidebar missing %q in:\n%s", want, out)
+	plain := stripANSI(out)
+	for _, want := range []string{
+		"My Session",
+		"CONTEXT",
+		"88,021 tokens",
+		"44% used", // round(88021/200000*100)
+		"$0.01 spent",
+		"LSP",
+		"Opcode42",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("sidebar missing %q in:\n%s", want, plain)
 		}
 	}
-	// Also assert the new per-direction labels are rendered.
-	for _, want := range []string{"in", "out", "CONTEXT", "LSP"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("sidebar missing section label %q in:\n%s", want, out)
+	for _, ban := range []string{"\nin  ", "\nout ", " total"} {
+		if strings.Contains(plain, ban) {
+			t.Fatalf("sidebar still shows legacy %q layout in:\n%s", ban, plain)
 		}
 	}
 }
@@ -349,6 +379,36 @@ func TestSidebar_FooterHasGreenDot(t *testing.T) {
 	// inside the padded panel pushes it up from the terminal floor).
 	if chipIdx >= len(lines)-1 {
 		t.Errorf("version chip is on the last row (no floor lift); chipIdx=%d len=%d\n%s", chipIdx, len(lines), plain)
+	}
+}
+
+// TestSidebar_RepoBranchWrapsWithoutEllipsis pins the cwd + branch footer:
+// long paths wrap inside the sidebar instead of truncating with "…".
+func TestSidebar_RepoBranchWrapsWithoutEllipsis(t *testing.T) {
+	longDir := filepath.Join(t.TempDir(), "users-rotemmiz-git-opcode42-super-long-path-segment")
+	if err := os.MkdirAll(longDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGitRepo(t, longDir, "feature/very-long-branch-name-for-wrap")
+	gitBranchCache.Delete(longDir)
+
+	m := New(Config{URL: "http://x", SessionID: "ses_1", Directory: longDir})
+	m.width, m.height = 120, 40
+	m.store.sessions = []Session{{ID: "ses_1", Title: "t", Directory: longDir}}
+
+	plain := stripANSI(m.sidebarView())
+	if strings.Contains(plain, "…") {
+		t.Fatalf("sidebar cwd/branch should wrap, not ellipsize:\n%s", plain)
+	}
+	// Soft-wrap may split the branch across lines — check head + tail.
+	if !strings.Contains(plain, "feature/very-long-branch") {
+		t.Fatalf("sidebar missing branch head:\n%s", plain)
+	}
+	if !strings.Contains(plain, "for-wrap") && !strings.Contains(plain, "wrap") {
+		t.Fatalf("sidebar missing branch tail:\n%s", plain)
+	}
+	if !strings.Contains(plain, "opcode42") || !strings.Contains(plain, "path-segment") {
+		t.Fatalf("sidebar missing path content:\n%s", plain)
 	}
 }
 

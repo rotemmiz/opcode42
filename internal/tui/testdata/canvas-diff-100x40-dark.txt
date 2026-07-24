@@ -37,4 +37,4 @@ docs/                             │         │ --- a/src/main.go
                                   │                                                                 
                                   │                                                                 
                                   │                                                                 
-j/k file · space fold · ctrl+d/u scroll · t tree · ctrl+x s source · esc close                      
+j/k file · mouse select · space fold · ctrl+d/u scroll · t tree · v view · ctrl+x s source · esc clo

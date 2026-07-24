@@ -162,6 +162,31 @@ func (m Model) enterFirstChild() (tea.Model, tea.Cmd) {
 	return nm, cmd
 }
 
+// inChildSession reports whether the open session is a sub-agent child
+// (opencode session.parentID). When true the composer is hidden and bare
+// ↑/←/→ navigate parent/siblings (keybind.ts session_parent / child_*).
+func (m Model) inChildSession() bool {
+	cur := m.currentSession()
+	return cur != nil && cur.ParentID != ""
+}
+
+// composerVisible matches opencode's Prompt visible() — hidden in child sessions.
+func (m Model) composerVisible() bool { return !m.inChildSession() }
+
+type backgroundSubagentsMsg struct {
+	err error
+}
+
+// backgroundSubagentsCmd POSTs /experimental/session/{id}/background
+// (opencode session.background / ctrl+b).
+func backgroundSubagentsCmd(ctx context.Context, c *opcode42client.Opcode42Client, sessionID string) tea.Cmd {
+	return func() tea.Msg {
+		var ok bool
+		err := c.PostJSON(ctx, "/experimental/session/"+sessionID+"/background", nil, &ok)
+		return backgroundSubagentsMsg{err: err}
+	}
+}
+
 // gotoParent returns from a sub-agent child to its parent session.
 func (m Model) gotoParent() (tea.Model, tea.Cmd) {
 	cur := m.currentSession()
@@ -218,9 +243,9 @@ func (m Model) subagentFooterView(width int) string {
 		if n := len(sib); n > 0 {
 			info += fmt.Sprintf(" (%d of %d)", indexOfSession(sib, cur.ID)+1, n)
 		}
-		hint := "⌃x↑ parent"
+		hint := "↑ parent"
 		if len(sib) > 1 {
-			hint += " · ⌃x[ prev · ⌃x] next"
+			hint += " · ← prev · → next"
 		}
 		return m.subagentBar(width, info, hint)
 	default:
@@ -252,7 +277,7 @@ func (m Model) subagentBar(width int, info, hint string) string {
 	if width <= 0 {
 		width = m.contentWidth()
 	}
-	label := lipgloss.NewStyle().Foreground(s.P.Purple).Bold(true).Render("⦿ " + info)
+	label := s.Ink(s.P.Purple).Bold(true).Render("⦿ " + info)
 	keys := s.Faint.Render(hint)
 	gap := width - lipgloss.Width(label) - lipgloss.Width(keys)
 	if gap < 1 {

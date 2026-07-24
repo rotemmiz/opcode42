@@ -83,6 +83,53 @@ func TestAgentAndThemeSelIndex(t *testing.T) {
 	}
 }
 
+func TestAgentCycle_TabAndShiftTab(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m.screen = ScreenSession
+	m.width, m.height = 80, 24
+	m.agents = []agentItem{
+		{name: "build", mode: "primary"},
+		{name: "plan", mode: "primary"},
+		{name: "explore", mode: "subagent"}, // skipped by cycle
+	}
+	m.agent = "build"
+
+	m, _ = step(t, m, key("tab"))
+	if m.agent != "plan" {
+		t.Fatalf("tab: agent = %q, want plan", m.agent)
+	}
+	m, _ = step(t, m, key("tab"))
+	if m.agent != "build" {
+		t.Fatalf("tab wrap: agent = %q, want build (subagent skipped)", m.agent)
+	}
+	m, _ = step(t, m, key("shift+tab"))
+	if m.agent != "plan" {
+		t.Fatalf("shift+tab: agent = %q, want plan", m.agent)
+	}
+}
+
+func TestPalette_KeepsSessionVisible(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m.screen = ScreenSession
+	m.width, m.height = 120, 40
+	m.store.sessions = []Session{{ID: "ses_1", Title: "Session A"}}
+	m.store.messages["ses_1"] = []Message{{ID: "msg_1", SessionID: "ses_1", Role: "user"}}
+	m.store.parts["msg_1"] = []Part{{ID: "p1", MessageID: "msg_1", Type: "text", Text: "STREAM UNDER PALETTE"}}
+	m = m.rerenderFull()
+	m.modal, m.modalSel = modalPalette, 0
+
+	if m.modalClassActive() {
+		t.Fatal("palette must not be modalClassActive (body stays)")
+	}
+	plain := stripANSI(m.composeView())
+	if !strings.Contains(plain, "Commands") {
+		t.Fatalf("palette title missing:\n%s", plain)
+	}
+	if !strings.Contains(plain, "STREAM UNDER PALETTE") {
+		t.Fatalf("session stream must remain visible under ctrl+p palette:\n%s", plain)
+	}
+}
+
 func TestPalette_SwitchAgentOpensAgentsModal(t *testing.T) {
 	m := New(Config{URL: "http://x"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})

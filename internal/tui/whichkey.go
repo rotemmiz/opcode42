@@ -58,10 +58,12 @@ var whichKeyChords = []whichKeyChord{
 	{"d", "diff"},
 	{"`", "terminal"},
 	{"w", "stash"},
+	{"i", "images"},
+	{"j", "peek"},
+	{"z", "cinema"},
+	{"S", "stage"},
+	{"I", "sound"},
 	{"↓", "child"},
-	{"↑", "parent"},
-	{"]", "next sibling"},
-	{"[", "prev sibling"},
 }
 
 // whichKeyView renders the which-key strip: a one-line, full-width row of
@@ -86,7 +88,8 @@ func (m Model) whichKeyView() string {
 		return ""
 	}
 	s := m.styles
-	prefix := s.Base.Render("ctrl+x") + s.Faint.Render(" — ")
+	ink := s.On(s.P.BgElev)
+	prefix := ink.Base.Render("ctrl+x") + ink.Faint.Render(" — ")
 	// Build "key label" pairs joined by " · " until the next pair would
 	// overflow the screen width. The strip is prefixed by "ctrl+x — " and
 	// suffixed by a possible " …" truncation marker, so the budget is
@@ -96,7 +99,7 @@ func (m Model) whichKeyView() string {
 	if width < 1 {
 		width = 1
 	}
-	ellipsis := s.Faint.Render(" …")
+	ellipsis := ink.Faint.Render(" …")
 	prefixW := lipgloss.Width(prefix)
 	ellipsisW := lipgloss.Width(ellipsis)
 	if prefixW+ellipsisW >= width {
@@ -104,16 +107,16 @@ func (m Model) whichKeyView() string {
 		// prefix truncated to the width. The overlay still reads as
 		// "ctrl+x — …" (a hint that the leader is armed, even if the
 		// chord list can't be shown).
-		return s.Surface(s.P.BgElev).Width(width).Render(prefix)
+		return ink.Row(width, prefix)
 	}
 	var b strings.Builder
 	b.WriteString(prefix)
 	shown := 0
 	for i, c := range whichKeyChords {
-		pair := s.Base.Render(c.key) + s.Faint.Render(" ") + s.Base.Render(c.label)
+		pair := ink.Base.Render(c.key) + ink.Space() + ink.Base.Render(c.label)
 		sep := ""
 		if i > 0 {
-			sep = s.Faint.Render(" · ")
+			sep = ink.Faint.Render(" · ")
 		}
 		// The truncation ellipsis (" …") is appended when we stop, so the
 		// budget for the last shown pair must include it (unless we're
@@ -140,7 +143,7 @@ func (m Model) whichKeyView() string {
 	// Surface fill: paint every cell with BgElev so the strip reads as an
 	// owned overlay on any terminal (plan 08c M8 Tier 0 fill rule). Width is
 	// the full screen so the strip replaces the status bar's row cleanly.
-	return s.Surface(s.P.BgElev).Width(width).Render(row)
+	return ink.Row(width, row)
 }
 
 // whichKeyLayerHeight is the height (in rows) of the which-key overlay.

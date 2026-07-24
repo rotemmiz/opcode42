@@ -3,9 +3,7 @@
   ┃ Hello from the golden test.                                                                     
                                                                                                     
                                                                                                     
-  Hi! This is a deterministic assistant reply.                                                      
-                                                                                                    
-                                                                                                    
+     Hi! This is a deterministic assistant reply.                                                   
                                                                                                     
                                                                                                     
                                                                                                     
@@ -58,3 +56,5 @@
   ┃                                                                                                 
   ┃  Build · no model                                                                               
                                                                        tab agents  ctrl+p commands  
+                                                                                                    
+                                                                                                    

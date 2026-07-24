@@ -82,6 +82,15 @@ func (m Model) cachedInlineDiff(p Part, st toolState, inp toolInput) string {
 	return rendered
 }
 
+// renderDiffAuto picks side-by-side when the stream is wide enough (opencode
+// Edit view: width > 120 → split), otherwise unified.
+func renderDiffAuto(patch, filename string, p theme.Palette, width int) string {
+	if preferSplitStream(width) {
+		return renderSplitDiff(patch, filename, p, width)
+	}
+	return renderUnifiedDiff(patch, filename, p, width)
+}
+
 // renderUnifiedDiff renders a unified patch with line-number gutter, per-row
 // bg tints, +/- sign markers, and syntax highlighting keyed by filename. It is
 // the shared helper extracted for Workstream C — used by the in-chat diff
@@ -343,7 +352,7 @@ func renderInlineDiff(tool string, st toolState, inp toolInput, p theme.Palette,
 		}
 		file := inp.FilePath
 		title := "# Edited " + file
-		body := renderUnifiedDiff(em.Diff, file, p, width)
+		body := renderDiffAuto(em.Diff, file, p, width)
 		items = []inlineDiffItem{{title: title, body: body}}
 
 	case "apply_patch":
@@ -365,7 +374,7 @@ func renderInlineDiff(tool string, st toolState, inp toolInput, p theme.Palette,
 				if name == "" {
 					name = f.FilePath
 				}
-				body = renderUnifiedDiff(f.Patch, name, p, width)
+				body = renderDiffAuto(f.Patch, name, p, width)
 			}
 			items = append(items, inlineDiffItem{title: title, body: body})
 		}

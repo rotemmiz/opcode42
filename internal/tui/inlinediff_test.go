@@ -375,9 +375,11 @@ func TestInlineDiff_FullScreenReviewerStillWorks(t *testing.T) {
 	// Select a file with a real patch (README.md has an empty patch in withDiff).
 	// internal/tui/model.go (idx 2 after sort) has "@@ -1 +1 @@\n-old\n+new\n".
 	m = m.diffMove(+2)
-	pane := m.diffPatchPane(m.width, 20)
-	if !strings.Contains(stripANSI(pane), "@@") {
-		t.Fatalf("diffPatchPane should still render the @@ hunk header:\n%s", pane)
+	pane := stripANSI(m.diffPatchPane(m.width, 20))
+	// Unified keeps "@@" hunk headers; side-by-side (default when the pane is
+	// wide enough) drops them but still shows the +/- bodies.
+	if !strings.Contains(pane, "@@") && (!strings.Contains(pane, "old") || !strings.Contains(pane, "new")) {
+		t.Fatalf("diffPatchPane should render the patch body:\n%s", pane)
 	}
 }
 

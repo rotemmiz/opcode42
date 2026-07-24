@@ -339,45 +339,47 @@ func TestSessionSubtreeIDs_Order(t *testing.T) {
 	}
 }
 
-// ── Leader key: ctrl+x > descends into last task child ───────────────────────
+// ── Child session: opencode bare arrows + composer hidden ────────────────────
 
-func TestLeaderKey_DescendIntoLastTaskChild(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_parent"})
+func TestChildSession_BareArrowsNavigate(t *testing.T) {
+	m := withSubagents()
 	m.width, m.height = 100, 40
 	m.screen = ScreenSession
-	m.store.sessions = []Session{
-		{ID: "ses_parent", Title: "parent"},
-		{ID: "ses_child", ParentID: "ses_parent", Title: "@general subagent"},
+	m.cfg.SessionID = "ses_child1"
+
+	if m.composerVisible() {
+		t.Fatal("composer must hide in child session (opencode visible=false)")
 	}
-	state := taskStateJSON(t, "completed", "do work", "general", "ses_child")
-	m.store.messages["ses_parent"] = []Message{
-		{ID: "msg_1", SessionID: "ses_parent", Role: "assistant"},
-	}
-	m.store.parts["msg_1"] = []Part{
-		{ID: "p_task", MessageID: "msg_1", SessionID: "ses_parent", Type: "tool", Tool: "task", State: state},
+	foot := m.buildFooter(m.leftColumnWidth())
+	if strings.Contains(foot, "ctrl+p") {
+		t.Fatal("child footer should not show composer hint row")
 	}
 
-	m, _ = step(t, m, key("ctrl+x"))
-	next, cmd := step(t, m, key(">"))
-	if next.cfg.SessionID != "ses_child" {
-		t.Fatalf("ctrl+x > → %q, want ses_child", next.cfg.SessionID)
+	next, _ := step(t, m, key("right"))
+	if next.cfg.SessionID != "ses_child2" {
+		t.Fatalf("→ next sibling → %q, want ses_child2", next.cfg.SessionID)
 	}
-	if cmd == nil {
-		t.Fatal("ctrl+x > should load the child session's stream")
+	next, _ = step(t, next, key("left"))
+	if next.cfg.SessionID != "ses_child1" {
+		t.Fatalf("← prev sibling → %q, want ses_child1", next.cfg.SessionID)
+	}
+	next, _ = step(t, next, key("up"))
+	if next.cfg.SessionID != "ses_parent" {
+		t.Fatalf("↑ parent → %q, want ses_parent", next.cfg.SessionID)
+	}
+	if !next.composerVisible() {
+		t.Fatal("composer should return on parent")
 	}
 }
 
-// TestLeaderKey_DescendFallbackNoChildID verifies that ctrl+x > falls back to
-// enterFirstChild when the task part has no recoverable child id (no
-// metadata, no <task id> wrapper).
-func TestLeaderKey_DescendFallbackNoChildID(t *testing.T) {
-	m := withSubagents() // has ses_parent + 2 children, no task parts
+func TestLeaderKey_GreaterThan_NoOp(t *testing.T) {
+	m := withSubagents()
 	m.width, m.height = 100, 40
 	m.screen = ScreenSession
 	m, _ = step(t, m, key("ctrl+x"))
 	next, _ := step(t, m, key(">"))
-	if next.cfg.SessionID != "ses_child1" {
-		t.Fatalf("ctrl+x > fallback → %q, want ses_child1 (first child)", next.cfg.SessionID)
+	if next.cfg.SessionID != "ses_parent" {
+		t.Fatalf("ctrl+x > should be unbound, stayed on %q want ses_parent", next.cfg.SessionID)
 	}
 }
 

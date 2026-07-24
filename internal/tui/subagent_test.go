@@ -133,22 +133,20 @@ func TestSubagentFooter_ChildAndParent(t *testing.T) {
 
 func TestSubagentNav_ViaLeader(t *testing.T) {
 	m := withSubagents()
-	// ctrl+x ↓ descends into the first child.
+	// ctrl+x ↓ descends into the first child (opencode <leader>down).
 	m, _ = step(t, m, key("ctrl+x"))
 	m, _ = step(t, m, key("down"))
 	if m.cfg.SessionID != "ses_child1" {
 		t.Fatalf("ctrl+x ↓ → %q, want ses_child1", m.cfg.SessionID)
 	}
-	// ctrl+x ] cycles to the next sibling.
-	m, _ = step(t, m, key("ctrl+x"))
-	m, _ = step(t, m, key("]"))
+	// Bare → cycles to the next sibling (opencode session.child.next).
+	m, _ = step(t, m, key("right"))
 	if m.cfg.SessionID != "ses_child2" {
-		t.Fatalf("ctrl+x ] → %q, want ses_child2", m.cfg.SessionID)
+		t.Fatalf("→ → %q, want ses_child2", m.cfg.SessionID)
 	}
-	// ctrl+x ↑ returns to the parent.
-	m, _ = step(t, m, key("ctrl+x"))
+	// Bare ↑ returns to the parent (opencode session.parent).
 	m, _ = step(t, m, key("up"))
 	if m.cfg.SessionID != "ses_parent" {
-		t.Fatalf("ctrl+x ↑ → %q, want ses_parent", m.cfg.SessionID)
+		t.Fatalf("↑ → %q, want ses_parent", m.cfg.SessionID)
 	}
 }

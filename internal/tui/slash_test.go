@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 func TestFilterSlash_BuiltinsFirstByPrefix(t *testing.T) {
@@ -136,5 +138,73 @@ func TestAutocompleteView_EmptyWhenClosed(t *testing.T) {
 	m, _ = m.refreshAutocomplete()
 	if m.autocompleteView() == "" {
 		t.Fatal("popup view should render when open")
+	}
+}
+
+// TestAutocompleteView_AlignedDescriptions pins slash rows so descriptions
+// start on the same column (name padded to max+2, matching opencode).
+func TestAutocompleteView_AlignedDescriptions(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.commands = []slashItem{
+		{name: "/new", desc: "Start a new session", kind: slashBuiltin},
+		{name: "/sessions", desc: "Switch session", kind: slashBuiltin},
+		{name: "/help", desc: "Keybindings", kind: slashBuiltin},
+	}
+	m.input.SetValue("/")
+	m, _ = m.refreshAutocomplete()
+	// Restrict to our three so alignment is deterministic.
+	m.ac.items = m.commands
+
+	plain := stripANSI(m.autocompleteView())
+	cols := make([]int, 0, 3)
+	for _, line := range strings.Split(plain, "\n") {
+		line = strings.TrimRight(line, " ")
+		if !strings.Contains(line, "/") {
+			continue
+		}
+		// Find description start: first non-space after the padded name field.
+		// Names are padded to len("/sessions")+2 = 11; desc follows immediately.
+		idx := strings.Index(line, "Start ")
+		if idx < 0 {
+			idx = strings.Index(line, "Switch ")
+		}
+		if idx < 0 {
+			idx = strings.Index(line, "Keybindings")
+		}
+		if idx < 0 {
+			continue
+		}
+		cols = append(cols, idx)
+	}
+	if len(cols) < 2 {
+		t.Fatalf("expected ≥2 description columns, got %v in %q", cols, plain)
+	}
+	for i := 1; i < len(cols); i++ {
+		if cols[i] != cols[0] {
+			t.Fatalf("descriptions not aligned: cols=%v\n%s", cols, plain)
+		}
+	}
+}
+
+// TestAutocompleteView_MatchesInputBarWidth pins "/" menu width = composer
+// barWidth (opencode autocomplete width = anchor.width).
+func TestAutocompleteView_MatchesInputBarWidth(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m.screen = ScreenSession
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.input.SetValue("/")
+	m, _ = m.refreshAutocomplete()
+	ac := m.autocompleteView()
+	if ac == "" {
+		t.Fatal("expected open slash popup")
+	}
+	got := lipgloss.Width(ac)
+	want := m.barWidth()
+	if got != want {
+		t.Fatalf("slash popup width = %d, want barWidth %d", got, want)
+	}
+	if m.acPopupX() != streamGutter {
+		t.Fatalf("acPopupX = %d, want streamGutter %d", m.acPopupX(), streamGutter)
 	}
 }

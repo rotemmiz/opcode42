@@ -40,6 +40,15 @@ func TestComposer_CtrlJNewline_EnterSubmits(t *testing.T) {
 	if h := m.input.Height(); h < 2 {
 		t.Fatalf("composer should auto-grow to >=2 rows for 2 lines, got %d", h)
 	}
+	// First line must stay visible after the newline (DynamicHeight clamps
+	// YOffset; without it height=1 scrolls the first line away permanently).
+	if view := stripANSI(m.input.View()); !strings.Contains(view, "a") || !strings.Contains(view, "b") {
+		t.Fatalf("both lines must remain in the textarea frame after newline, view=%q scroll=%d",
+			view, m.input.ScrollYOffset())
+	}
+	if m.input.ScrollYOffset() != 0 {
+		t.Fatalf("ScrollYOffset = %d, want 0 when both lines fit", m.input.ScrollYOffset())
+	}
 
 	next, cmd := step(t, m, key("enter"))
 	if cmd == nil {

@@ -33,6 +33,11 @@ type kvData struct {
 	AnimationsEnabled       *bool `json:"animations_enabled,omitempty"`
 	FileContextEnabled      *bool `json:"file_context_enabled,omitempty"`             // no render consumer yet — toggle+persist only (documented future work)
 	SessionDirFilterEnabled *bool `json:"session_directory_filter_enabled,omitempty"` // no render consumer yet — toggle+persist only (documented future work)
+	// MouseCaptureEnabled gates Bubble Tea mouse reporting (08f G.2/G.14).
+	// nil = default on. When false, native terminal drag-select works
+	// (in-app selection-copy is a known divergence — Bubble Tea has no
+	// opentui selection model). OPENCODE_DISABLE_MOUSE still forces off.
+	MouseCaptureEnabled *bool `json:"mouse_capture_enabled,omitempty"`
 
 	// ThemeModeLock pins the dark/light mode across launches (08f H7 /
 	// plan G.12), mirroring opencode's theme_mode_lock kv key. nil = unlocked
@@ -99,6 +104,7 @@ func (m Model) persist() {
 		AnimationsEnabled:       boolPtr(!m.noAnim),
 		FileContextEnabled:      boolPtr(m.fileContextEnabled),
 		SessionDirFilterEnabled: boolPtr(m.sessionDirFilterEnabled),
+		MouseCaptureEnabled:     boolPtr(!m.mouseDisabled),
 		ThemeModeLock:           themeModeLockValue(m),
 	})
 }
@@ -169,6 +175,16 @@ func kvSessionDirFilterEnabled(kv kvData) bool {
 		return true
 	}
 	return *kv.SessionDirFilterEnabled
+}
+
+// kvMouseCaptureEnabled returns the mouse-capture preference (default on).
+// When false, native terminal drag-select works (plan 08f G.2). Env
+// OPENCODE_DISABLE_MOUSE still forces capture off regardless.
+func kvMouseCaptureEnabled(kv kvData) bool {
+	if kv.MouseCaptureEnabled == nil {
+		return true
+	}
+	return *kv.MouseCaptureEnabled
 }
 
 // kvThemeModeLocked reports whether the theme mode is pinned and, if so, the

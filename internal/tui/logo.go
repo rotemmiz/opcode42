@@ -221,7 +221,7 @@ func logoFrame(frame int, p theme.Palette) []string {
 		var sb strings.Builder
 		for x, r := range runes {
 			col := columnColor(x, frame, p)
-			sb.WriteString(lipgloss.NewStyle().Foreground(col).Render(string(r)))
+			sb.WriteString(lipgloss.NewStyle().Foreground(col).Background(p.Bg).Render(string(r)))
 		}
 		rows[row] = sb.String()
 	}
