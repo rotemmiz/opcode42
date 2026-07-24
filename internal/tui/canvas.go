@@ -546,9 +546,9 @@ func positionedPopup(content string, x, y, z int) *lipgloss.Layer {
 func (m Model) acPopupX() int { return 0 }
 
 func (m Model) acPopupY() int {
-	// Composer height (1 row minimum, grows to maxComposerRows) + status bar
-	// (1 row). The popup sits above both.
-	h := lipgloss.Height(m.composerView()) + lipgloss.Height(m.statusBarView(m.leftColumnWidth()))
+	// Plan 08g: composerView already includes the under-box hint row. Do not
+	// add statusBarView again or the popup sits one row too high.
+	h := lipgloss.Height(m.composerView())
 	for _, extra := range []string{
 		m.tasksDockView(m.leftColumnWidth()),
 		m.subagentFooterView(m.leftColumnWidth()),
