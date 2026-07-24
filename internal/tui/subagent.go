@@ -252,7 +252,7 @@ func (m Model) subagentBar(width int, info, hint string) string {
 	if width <= 0 {
 		width = m.contentWidth()
 	}
-	label := lipgloss.NewStyle().Foreground(s.P.Purple).Bold(true).Render("⦿ " + info)
+	label := s.Ink(s.P.Purple).Bold(true).Render("⦿ " + info)
 	keys := s.Faint.Render(hint)
 	gap := width - lipgloss.Width(label) - lipgloss.Width(keys)
 	if gap < 1 {

@@ -1,6 +1,9 @@
 package tui
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // --- Variant (plan 08b §7) ---
 
@@ -52,6 +55,48 @@ func TestEffectiveVariant(t *testing.T) {
 		if got := (promptModel{Variant: in}).effectiveVariant(); got != want {
 			t.Errorf("effectiveVariant(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestDisplayVariant(t *testing.T) {
+	m := withVariants() // anthropic/claude has default, thinking
+	m.model = promptModel{Provider: "anthropic", Model: "claude", Variant: "thinking"}
+	if got := m.displayVariant(); got != "thinking" {
+		t.Fatalf("displayVariant = %q, want thinking", got)
+	}
+	m.model.Variant = "default"
+	if got := m.displayVariant(); got != "default" {
+		t.Fatalf("catalogued default should show, got %q", got)
+	}
+	m.model.Variant = ""
+	if got := m.displayVariant(); got != "" {
+		t.Fatalf("empty variant should hide, got %q", got)
+	}
+	m.model = promptModel{Provider: "openai", Model: "gpt", Variant: "high"}
+	if got := m.displayVariant(); got != "high" {
+		t.Fatalf("pre-catalog sticky non-default should show, got %q", got)
+	}
+}
+
+func TestSyncPromptFromLastUser_RestoresVariant(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m.agents = []agentItem{{name: "build", mode: "primary"}, {name: "plan", mode: "primary"}}
+	m.model = promptModel{Provider: "anthropic", Model: "claude-sonnet-4"}
+	m.store.messages["ses_1"] = []Message{
+		{ID: "u1", SessionID: "ses_1", Role: "user", Agent: "plan",
+			Model: &MessageModel{ProviderID: "openai", ModelID: "gpt-4o", Variant: "high"}},
+		{ID: "a1", SessionID: "ses_1", Role: "assistant", ProviderID: "openai", ModelID: "gpt-4o"},
+	}
+	m = m.syncPromptFromLastUser()
+	if m.agent != "plan" {
+		t.Fatalf("agent = %q, want plan", m.agent)
+	}
+	if m.model.Provider != "openai" || m.model.Model != "gpt-4o" || m.model.Variant != "high" {
+		t.Fatalf("model = %+v, want openai/gpt-4o/high", m.model)
+	}
+	view := stripANSI(m.composerModeLine(80))
+	if !strings.Contains(view, "high") || !strings.Contains(view, "openai") {
+		t.Fatalf("mode line should show provider + variant, got %q", view)
 	}
 }
 

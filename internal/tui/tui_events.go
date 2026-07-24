@@ -146,12 +146,17 @@ func (m Model) executeTUICommand(name string) (Model, tea.Cmd) {
 		next, cmd := m.submit()
 		return next.(Model), cmd
 	case "agent.cycle":
-		if len(m.agents) == 0 {
+		if len(m.cycleableAgents()) == 0 {
 			return m, loadAgentsCmd(m.ctx, m.client)
 		}
-		i := m.agentSelIndex()
-		next := (i + 1) % len(m.agents)
-		m.agent = m.agents[next].name
+		m = m.cycleAgent(+1)
+		m = m.rerenderChrome()
+		return m, nil
+	case "agent.cycle.reverse":
+		if len(m.cycleableAgents()) == 0 {
+			return m, loadAgentsCmd(m.ctx, m.client)
+		}
+		m = m.cycleAgent(-1)
 		m = m.rerenderChrome()
 		return m, nil
 	default:

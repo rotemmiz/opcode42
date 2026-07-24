@@ -57,6 +57,7 @@ const probeTimeout = 2 * time.Second
 func (m Model) openConnectModal() Model {
 	m.modal = modalConnect
 	m.modalSel = 0
+	m.modalListOff = 0
 	m.connectFieldFocus = false
 	m.discoveredServers = nil
 	m.serverProbe = map[string]serverProbeState{}

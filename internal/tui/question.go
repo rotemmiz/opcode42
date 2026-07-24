@@ -314,8 +314,8 @@ func (m Model) answeredQuestionCardView(aq AnsweredQuestion) string {
 			header = "Question"
 		}
 		lines = append(lines,
-			lipgloss.NewStyle().Foreground(s.P.Blue).Bold(true).Render(truncate(header, width-2)),
-			s.Base.Render(truncate(info.Question, width-2)),
+			lipgloss.NewStyle().Foreground(s.P.Blue).Bold(true).Width(width-2).Render(header),
+			s.Base.Width(width-2).Render(info.Question),
 			s.Faint.Render("↳ "+state),
 		)
 		if i < len(aq.Questions)-1 {

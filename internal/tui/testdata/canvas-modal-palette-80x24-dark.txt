@@ -1,8 +1,9 @@
-           ╭────────────────────────────────────────────────────────╮           
+  session s╭────────────────────────────────────────────────────────╮           
            │                                                        │           
            │  Commands                                              │           
            │                                                        │           
            │  Search  /                                             │           
+           │                                                        │           
            │                                                        │           
            │   New session                                          │           
            │   Switch session                                       │           
@@ -14,11 +15,10 @@
            │   Undo last turn                                       │           
            │   Redo (unrevert)                                      │           
            │   Status                                               │           
-           │   Rename session                                       │           
-           │   Fork session                                         │           
-           │  ↓ more                                                │           
-           │                                                        │           
-           │  ↑↓ move · enter select · esc close                    │           
+  ┃        │   Rename session                                       │           
+  ┃  Ask an│   Fork session                                         │           
+  ┃        │  ↓ more                                                │           
+  ┃  Build │                                                        │           
+           │  ↑↓ move · enter select · esc close                    │ commands  
            │                                                        │           
            ╰────────────────────────────────────────────────────────╯           
-                                                                                

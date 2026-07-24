@@ -203,7 +203,7 @@ func (m Model) toastBoxView(t toast) string {
 		Background(p.BgElev).
 		Render(textTrunc)
 
-	content := iconStr + " " + textStr
+	content := iconStr + s.SpaceOn(p.BgElev) + textStr
 
 	// Wrap in a left+right bordered box with padding, all on BgElev.
 	// The Width is set to the content's visible width so lipgloss pads it evenly.

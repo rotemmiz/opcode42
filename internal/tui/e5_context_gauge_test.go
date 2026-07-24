@@ -8,8 +8,7 @@ import (
 // TestIngestHistory_PopulatesTokensFromLastMessage (plan 08e §E5) asserts that
 // ingestHistory backfills the session's aggregated Tokens from the last
 // assistant message's tokens when the session row carries none yet. Without
-// this, the sidebar's context gauge would blank on session switch until a new
-// turn's session.updated SSE arrives.
+// this, session.Tokens stay empty until a new turn's session.updated SSE.
 func TestIngestHistory_PopulatesTokensFromLastMessage(t *testing.T) {
 	s := newStore()
 	s.sessions = []Session{{ID: "ses_1", Title: "Draft"}} // Tokens zero — the switch case
@@ -68,8 +67,7 @@ func TestIngestHistory_KeepsSessionTokensWhenAlreadySet(t *testing.T) {
 
 // TestIngestHistory_LeavesZeroWhenNoAssistant (plan 08e §E5) asserts the
 // backfill is a no-op for a draft session (user-only or no messages): the
-// session's Tokens stay zero so the sidebar renders the draft '0 / <limit>'
-// fallback rather than a misleading non-zero gauge.
+// session's Tokens stay zero so CONTEXT shows 0 tokens / 0% used.
 func TestIngestHistory_LeavesZeroWhenNoAssistant(t *testing.T) {
 	s := newStore()
 	s.sessions = []Session{{ID: "ses_1", Title: "Draft"}}
@@ -82,63 +80,80 @@ func TestIngestHistory_LeavesZeroWhenNoAssistant(t *testing.T) {
 	}
 }
 
-// TestSidebar_DraftShowsZeroOverLimit (plan 08e §E5) asserts that a session
-// with no messages renders '0 / <limit>' in the CONTEXT section instead of
-// the bare em-dash placeholder. The limit resolves from the cached providers
-// catalog (m.choices) for the active model.
-func TestSidebar_DraftShowsZeroOverLimit(t *testing.T) {
+// TestSidebar_DraftShowsZeroContext (plan 08e §E5 / opencode sidebar
+// context.tsx) asserts a session with no assistant tokens renders the same
+// three lines as opencode: "0 tokens", "0% used", "$0.00 spent".
+func TestSidebar_DraftShowsZeroContext(t *testing.T) {
 	m := New(Config{URL: "http://x", SessionID: "ses_1", Provider: "anthropic", Model: "claude-sonnet-4"})
 	m.width, m.height = 120, 24
-	m.store.sessions = []Session{{ID: "ses_1", Title: "Draft"}} // Tokens zero
+	m.store.sessions = []Session{{ID: "ses_1", Title: "Draft"}}
 	m.choices = []modelChoice{
 		{Provider: "anthropic", Model: "claude-sonnet-4", ContextLimit: 200000},
 	}
 
-	out := m.sidebarView()
-	plain := stripANSI(out)
-	if !strings.Contains(plain, "0") {
-		t.Fatalf("draft sidebar missing '0' in:\n%s", plain)
-	}
-	if !strings.Contains(plain, "200,000") {
-		t.Fatalf("draft sidebar should show the cached limit '200,000', got:\n%s", plain)
+	plain := stripANSI(m.sidebarView())
+	for _, want := range []string{"0 tokens", "0% used", "$0.00 spent"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("draft sidebar missing %q in:\n%s", want, plain)
+		}
 	}
 	if strings.Contains(plain, "—") {
 		t.Fatalf("draft sidebar should not show the em-dash placeholder, got:\n%s", plain)
 	}
 }
 
-// TestSidebar_DraftFallsBackToDefaultLimit (plan 08e §E5) asserts that when the
-// providers cache is empty (before the first /provider response arrives) or
-// the active model isn't found in it, the gauge falls back to the
-// defaultContextLimit constant so the draft session still shows a limit.
-func TestSidebar_DraftFallsBackToDefaultLimit(t *testing.T) {
+// TestSidebar_ContextIgnoresSessionAggregate (opencode sidebar/context.tsx)
+// asserts CONTEXT uses the last assistant message total, not session.Tokens
+// (which can accumulate into absurd multi-million "in" counts).
+func TestSidebar_ContextIgnoresSessionAggregate(t *testing.T) {
 	m := New(Config{URL: "http://x", SessionID: "ses_1", Provider: "anthropic", Model: "claude-sonnet-4"})
 	m.width, m.height = 120, 24
-	m.store.sessions = []Session{{ID: "ses_1", Title: "Draft"}}
-	// No m.choices — cache empty.
-	out := m.sidebarView()
-	plain := stripANSI(out)
-	want := humanInt(defaultContextLimit)
-	if !strings.Contains(plain, want) {
-		t.Fatalf("draft sidebar should fall back to defaultContextLimit %q, got:\n%s", want, plain)
+	ss := Session{ID: "ses_1", Title: "Live"}
+	ss.Tokens.Input = 15_000_000 // bogus session aggregate — must not appear
+	ss.Cost = 0
+	m.store.sessions = []Session{ss}
+	m.choices = []modelChoice{
+		{Provider: "anthropic", Model: "claude-sonnet-4", ContextLimit: 200000},
+	}
+	var tok AssistantTokensBuilder
+	tok.Input, tok.Output = 88000, 21
+	m.store.messages["ses_1"] = []Message{{
+		ID: "msg_a1", SessionID: "ses_1", Role: "assistant",
+		ProviderID: "anthropic", ModelID: "claude-sonnet-4",
+		Tokens: tok.MessageTokens(),
+	}}
+
+	plain := stripANSI(m.sidebarView())
+	if strings.Contains(plain, "15,000,000") {
+		t.Fatalf("CONTEXT used session aggregate instead of last assistant tokens:\n%s", plain)
+	}
+	for _, want := range []string{"88,021 tokens", "44% used", "$0.00 spent"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("sidebar missing %q in:\n%s", want, plain)
+		}
 	}
 }
 
-// TestSidebar_DraftFallsBackWhenModelNotInCache (plan 08e §E5) covers the case
-// where the cache is populated but the active model isn't in it (e.g. the
-// user --provider/--model passed an id the daemon doesn't advertise).
-func TestSidebar_DraftFallsBackWhenModelNotInCache(t *testing.T) {
+// TestSidebar_PercentUsesDefaultLimitWhenModelMissing covers "% used" when
+// tokens exist but the model isn't in the providers cache — falls back to
+// defaultContextLimit (same as usageChip).
+func TestSidebar_PercentUsesDefaultLimitWhenModelMissing(t *testing.T) {
 	m := New(Config{URL: "http://x", SessionID: "ses_1", Provider: "anthropic", Model: "claude-sonnet-4"})
 	m.width, m.height = 120, 24
-	m.store.sessions = []Session{{ID: "ses_1", Title: "Draft"}}
-	m.choices = []modelChoice{
-		{Provider: "openai", Model: "gpt-4o", ContextLimit: 128000}, // not the active model
-	}
-	out := m.sidebarView()
-	plain := stripANSI(out)
-	want := humanInt(defaultContextLimit)
-	if !strings.Contains(plain, want) {
-		t.Fatalf("draft sidebar should fall back to defaultContextLimit when active model not in cache, got:\n%s", plain)
+	m.store.sessions = []Session{{ID: "ses_1", Title: "Live"}}
+	// Empty choices → defaultContextLimit denominator.
+	var tok AssistantTokensBuilder
+	tok.Input, tok.Output = 64000, 0 // output must be > 0 for last-assistant pick
+	tok.Output = 1
+	m.store.messages["ses_1"] = []Message{{
+		ID: "msg_a1", SessionID: "ses_1", Role: "assistant",
+		Tokens: tok.MessageTokens(),
+	}}
+
+	plain := stripANSI(m.sidebarView())
+	// 64001 / 128000 ≈ 50%
+	if !strings.Contains(plain, "64,001 tokens") || !strings.Contains(plain, "50% used") {
+		t.Fatalf("expected default-limit percent, got:\n%s", plain)
 	}
 }
 

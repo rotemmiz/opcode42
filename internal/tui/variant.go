@@ -15,6 +15,28 @@ func (m Model) activeVariants() []string {
 	return nil
 }
 
+// displayVariant is the amber mode-line suffix to the right of the provider
+// (opencode prompt/index.tsx showVariant). Shows the selected variant when it
+// is set and either present in the model catalog or a non-"default" sticky
+// value (catalog may not have loaded yet). "default" only shows when the
+// catalog lists it — matching opencode's current()/list() check.
+func (m Model) displayVariant() string {
+	v := m.model.Variant
+	if v == "" {
+		return ""
+	}
+	if vs := m.activeVariants(); len(vs) > 0 {
+		if indexOfString(vs, v) < 0 {
+			return ""
+		}
+		return v
+	}
+	if v == "default" {
+		return ""
+	}
+	return v
+}
+
 // indexOfString returns the position of v in ss, or -1.
 func indexOfString(ss []string, v string) int {
 	for i := range ss {
@@ -47,4 +69,47 @@ func (m Model) variantSelIndex() int {
 		return i
 	}
 	return 0
+}
+
+// syncPromptFromLastUser restores agent/model/variant from the open session's
+// latest user message (opencode prompt/index.tsx:306-327). Called after
+// history ingest so a shared session shows the same mode-line variant as
+// opencode instead of a blank slot after the provider.
+func (m Model) syncPromptFromLastUser() Model {
+	sid := m.cfg.SessionID
+	if sid == "" {
+		return m
+	}
+	msgs := m.store.messages[sid]
+	var last *Message
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == "user" {
+			last = &msgs[i]
+			break
+		}
+	}
+	if last == nil {
+		return m
+	}
+	if last.Agent != "" {
+		for _, a := range m.cycleableAgents() {
+			if a.name == last.Agent {
+				m.agent = last.Agent
+				break
+			}
+		}
+		// Agents may not be loaded yet — still accept a non-empty agent so
+		// the mode chip updates; agentsLoadedMsg will drop unknowns later.
+		if len(m.agents) == 0 {
+			m.agent = last.Agent
+		}
+	}
+	if last.Model != nil && last.Model.ProviderID != "" && last.Model.ModelID != "" {
+		m.model = promptModel{
+			Provider: last.Model.ProviderID,
+			Model:    last.Model.ModelID,
+			Variant:  last.Model.Variant,
+		}
+	}
+	return m
 }

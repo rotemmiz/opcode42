@@ -414,6 +414,33 @@ func TestToolRow_NoOutputNoPanelAffordance(t *testing.T) {
 	}
 }
 
+// TestToolRow_HeaderWrapsWithoutEllipsis asserts long bash commands wrap in
+// the stream header instead of truncating with "…".
+func TestToolRow_HeaderWrapsWithoutEllipsis(t *testing.T) {
+	m := New(Config{URL: "http://x"})
+	m.width = 60
+	longCmd := "go test ./internal/tui/ ./internal/server/ ./internal/engine/ -count=1 -timeout 120s"
+	state := rawState(t, map[string]any{
+		"status": "completed",
+		"output": "ok",
+		"input":  map[string]any{"command": longCmd},
+	})
+	row := stripANSI(m.toolRow(Part{ID: "p1", Tool: "bash", Type: "tool", State: state}))
+	if strings.Contains(row, "…") && !strings.Contains(row, "more line") {
+		t.Fatalf("tool header should wrap, not ellipsize:\n%s", row)
+	}
+	// Head and tail of the command must both appear (possibly on different lines).
+	if !strings.Contains(row, "go test") {
+		t.Fatalf("missing command head:\n%s", row)
+	}
+	if !strings.Contains(row, "timeout") && !strings.Contains(row, "120s") {
+		t.Fatalf("missing command tail (expected wrap):\n%s", row)
+	}
+	if !strings.Contains(row, "\n") {
+		t.Fatalf("expected multi-line wrapped header:\n%s", row)
+	}
+}
+
 // TestToolRow_Truncation checks that output longer than maxPanelLines gets a
 // "… N more lines" hint.
 func TestToolRow_Truncation(t *testing.T) {

@@ -36,7 +36,7 @@ var builtinCommands = []slashItem{
 	{name: "/agents", desc: "Switch agent", kind: slashBuiltin},
 	{name: "/themes", desc: "Switch theme", kind: slashBuiltin},
 	{name: "/timeline", desc: "Revert to a turn", kind: slashBuiltin},
-	{name: "/diff", desc: "Review session changes", kind: slashBuiltin},
+	{name: "/diff", desc: "Review working-tree changes", kind: slashBuiltin},
 	{name: "/terminal", desc: "Open an embedded terminal", kind: slashBuiltin},
 	{name: "/variant", desc: "Pick a model variant", kind: slashBuiltin},
 	{name: "/stash", desc: "Stashed prompt drafts", kind: slashBuiltin},
@@ -311,32 +311,32 @@ func (m Model) acceptSlash() (tea.Model, tea.Cmd) {
 		case "/new":
 			return m, newSessionCmd(m.ctx, m.client)
 		case "/sessions":
-			m.modal, m.modalSel = modalSessions, 0
+			m = m.openModal(modalSessions, 0)
 			return m, loadSessionsCmd(m.ctx, m.client)
 		case "/models":
-			m.modal, m.modalSel = modalModels, m.modelSelIndex()
+			m = m.openModal(modalModels, m.modelSelIndex())
 			return m, loadProvidersCmd(m.ctx, m.client)
 		case "/agents":
-			m.modal, m.modalSel = modalAgents, m.agentSelIndex()
+			m = m.openModal(modalAgents, m.agentSelIndex())
 			return m, loadAgentsCmd(m.ctx, m.client)
 		case "/themes":
-			m.modal, m.modalSel = modalThemes, m.themeSelIndex()
+			m = m.openModal(modalThemes, m.themeSelIndex())
 			return m, nil
 		case "/timeline":
-			m.modal, m.modalSel = modalTimeline, 0
+			m = m.openModal(modalTimeline, 0)
 			return m, nil
 		case "/diff":
 			return m.openDiff()
 		case "/terminal":
 			return m.focusOrOpenPTY()
 		case "/variant":
-			m.modal, m.modalSel = modalVariant, m.variantSelIndex()
+			m = m.openModal(modalVariant, m.variantSelIndex())
 			return m, nil
 		case "/stash":
-			m.modal, m.modalSel = modalStash, 0
+			m = m.openModal(modalStash, 0)
 			return m, nil
 		case "/status":
-			m.modal, m.modalSel = modalStatus, 0
+			m = m.openModal(modalStatus, 0)
 			return m, nil
 		case "/connect":
 			// Open the connect overlay (plan 08e §D2): mDNS browser + manual URL.
@@ -349,7 +349,7 @@ func (m Model) acceptSlash() (tea.Model, tea.Cmd) {
 		case "/help":
 			// Open the help overlay (plan 08e §F3) — same target as F1 and
 			// ctrl+x h. Static content generated from helpRows().
-			m.modal, m.modalSel = modalHelp, 0
+			m = m.openModal(modalHelp, 0)
 			return m, nil
 		case "/share":
 			return m.shareOrCopyLink()
@@ -373,15 +373,15 @@ func (m Model) acceptSlash() (tea.Model, tea.Cmd) {
 }
 
 // autocompleteView renders the popup as a left-aligned panel above the composer
-// (empty string when closed/empty).
+// (empty string when closed/empty). Width matches the input bar (opencode
+// autocomplete.tsx: width = anchor.width); rows are truncated to that width.
 func (m Model) autocompleteView() string {
 	if !m.ac.open {
 		return ""
 	}
 	s := m.styles
 
-	// Build (name, desc) rows, then size the panel to the widest so the selection
-	// bar spans the full row consistently.
+	// Build (name, desc) rows.
 	type acRow struct{ name, desc string }
 	var rows []acRow
 	switch m.ac.mode {
@@ -390,7 +390,7 @@ func (m Model) autocompleteView() string {
 			return "" // nothing matched (or still searching) — no panel
 		}
 		for _, f := range m.ac.files {
-			rows = append(rows, acRow{name: truncateMiddle(f, 58)})
+			rows = append(rows, acRow{name: f})
 		}
 	default: // acSlash
 		if len(m.ac.items) == 0 {
@@ -401,41 +401,69 @@ func (m Model) autocompleteView() string {
 		}
 	}
 
-	inner := 0
-	for _, r := range rows {
-		w := lipgloss.Width(r.name)
-		if r.desc != "" {
-			w += 2 + lipgloss.Width(r.desc)
-		}
-		if w > inner {
-			inner = w
-		}
+	// Match the composer elevated box width (barWidth). Fall back to the
+	// stream column when the terminal hasn't been sized yet.
+	outer := m.barWidth()
+	if outer <= 5 {
+		outer = m.contentWidth()
 	}
-	inner++ // a leading space before each row
-	if inner > 60 {
-		inner = 60
+	if outer < 20 {
+		outer = 20
+	}
+	// Border(all) + Padding(0,1): v2 Width includes border cols → inner text
+	// width is outer - 2 (borders) - 2 (pad) = outer - 4.
+	inner := outer - 4
+	if inner < 8 {
+		inner = 8
+	}
+
+	// Pad command names to max+2 so descriptions share a column (opencode
+	// autocomplete.tsx: display.padEnd(max + 2)). Mentions have no desc.
+	nameCol := 0
+	if m.ac.mode == acSlash {
+		for _, r := range rows {
+			if w := lipgloss.Width(r.name); w > nameCol {
+				nameCol = w
+			}
+		}
+		if nameCol > 0 {
+			nameCol += 2
+		}
 	}
 
 	var lines []string
+	ink := s.On(s.P.BgElev) // nest text on elev — Base/Faint pin stream Bg by default
 	for i, r := range rows {
-		if i == m.ac.sel { // full-width amber bar over the whole row
-			plain := r.name
-			if r.desc != "" {
-				plain += "  " + r.desc
-			}
-			lines = append(lines, s.Selection.Width(inner).Render(" "+plain))
-		} else {
-			line := " " + s.Base.Render(r.name)
-			if r.desc != "" {
-				line += "  " + s.Faint.Render(r.desc)
-			}
-			lines = append(lines, line)
+		name := r.name
+		if nameCol > 0 {
+			name = padRight(name, nameCol)
 		}
+		if i == m.ac.sel {
+			plain := name
+			if r.desc != "" {
+				plain += r.desc
+			}
+			lines = append(lines, s.Selection.Width(inner).Render(" "+truncate(plain, inner-1)))
+			continue
+		}
+		nameBudget := inner - 1
+		name = truncate(name, nameBudget)
+		line := " " + ink.Base.Render(name)
+		if r.desc != "" {
+			rest := nameBudget - lipgloss.Width(name)
+			if rest > 0 {
+				line += ink.Faint.Render(truncate(r.desc, rest))
+			}
+		}
+		lines = append(lines, ink.Row(inner, line))
 	}
 
 	return lipgloss.NewStyle().
 		Border(lipgloss.NormalBorder()).
 		BorderForeground(s.P.Border).
+		BorderBackground(s.P.BgElev).
+		Background(s.P.BgElev).
 		Padding(0, 1).
+		Width(outer).
 		Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 }

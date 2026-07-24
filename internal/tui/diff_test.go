@@ -62,8 +62,12 @@ func TestDiffMove_ClampAndScrollReset(t *testing.T) {
 	m := withDiff()
 	m.diff.scroll = 10
 	m = m.diffMove(+1)
-	if m.diff.sel != 1 || m.diff.scroll != 0 {
-		t.Fatalf("move +1 → sel=%d scroll=%d, want 1/0", m.diff.sel, m.diff.scroll)
+	if m.diff.sel != 1 {
+		t.Fatalf("move +1 → sel=%d, want 1", m.diff.sel)
+	}
+	// Selecting a file scrolls to the first hunk/change (not file start).
+	if m.diff.scroll == 10 {
+		t.Fatal("move should scroll to the first change, not keep the prior offset")
 	}
 	m = m.diffMove(+1) // → 2 (last)
 	m = m.diffMove(+1) // clamp at 2
@@ -172,6 +176,9 @@ func TestOpenDiff_RequiresSession(t *testing.T) {
 	if !nm.diff.open || !nm.diff.loading || cmd == nil {
 		t.Fatal("openDiff with a session should open, mark loading, and fetch")
 	}
+	if nm.diff.source != sourceWorkingTree {
+		t.Fatalf("openDiff source = %v, want working tree (opencode diff.open mode:git)", nm.diff.source)
+	}
 }
 
 func TestDiffView_Smoke(t *testing.T) {
@@ -198,6 +205,23 @@ func TestDiffOpen_ViaLeader(t *testing.T) {
 	m, _ = step(t, m, key("d"))
 	if !m.diff.open || !m.diff.loading {
 		t.Fatalf("ctrl+x d should open + load the reviewer, open=%v loading=%v", m.diff.open, m.diff.loading)
+	}
+	if m.diff.source != sourceWorkingTree {
+		t.Fatalf("ctrl+x d should open on working tree, source=%v", m.diff.source)
+	}
+}
+
+// TestDiffDirectory_PrefersSession pins the VCS directory lookup: session.Directory
+// wins over cfg.Directory (opencode uses session.directory for /vcs/diff).
+func TestDiffDirectory_PrefersSession(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1", Directory: "/cfg"})
+	m.store.sessions = []Session{{ID: "ses_1", Directory: "/session/dir"}}
+	if got := m.diffDirectory(); got != "/session/dir" {
+		t.Fatalf("diffDirectory = %q, want session directory", got)
+	}
+	m.store.sessions = []Session{{ID: "ses_1"}} // empty session directory
+	if got := m.diffDirectory(); got != "/cfg" {
+		t.Fatalf("diffDirectory fallback = %q, want cfg.Directory", got)
 	}
 }
 
@@ -229,7 +253,7 @@ func withDiffModel(t *testing.T, palName string) Model {
 		{File: "pkg/foo.go", Patch: patch, Additions: 1, Deletions: 1, Status: "modified"},
 	}
 	sortFileDiffs(files)
-	m.diff = diffState{open: true, showTree: false, folded: map[int]bool{}, files: files}
+	m.diff = diffState{open: true, showTree: false, unified: true, folded: map[int]bool{}, files: files}
 	return m
 }
 

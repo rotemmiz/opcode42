@@ -494,16 +494,21 @@ type Styles struct {
 }
 
 // New builds the Styles for a palette.
+//
+// Text styles pin Background to the stream Bg. Foreground-only styles write
+// canvas cells with Fg set and Bg nil; composeCanvas only re-fills fully
+// zero styles, so nil-Bg cells render as black slabs on light terminals.
+// Pinning Bg here is the structural fix (light-theme bg-slab audit).
 func New(p Palette) Styles {
 	return Styles{
 		P:         p,
-		Base:      lipgloss.NewStyle().Foreground(p.Fg),
-		Dim:       lipgloss.NewStyle().Foreground(p.FgDim),
-		Faint:     lipgloss.NewStyle().Foreground(p.FgFaint),
-		Ghost:     lipgloss.NewStyle().Foreground(p.FgGhost),
-		Section:   lipgloss.NewStyle().Foreground(p.Purple).Bold(true),
+		Base:      lipgloss.NewStyle().Foreground(p.Fg).Background(p.Bg),
+		Dim:       lipgloss.NewStyle().Foreground(p.FgDim).Background(p.Bg),
+		Faint:     lipgloss.NewStyle().Foreground(p.FgFaint).Background(p.Bg),
+		Ghost:     lipgloss.NewStyle().Foreground(p.FgGhost).Background(p.Bg),
+		Section:   lipgloss.NewStyle().Foreground(p.Purple).Bold(true).Background(p.Bg),
 		Selection: lipgloss.NewStyle().Background(p.SelBg).Foreground(p.SelFg).Bold(true),
-		Accent:    lipgloss.NewStyle().Foreground(p.Accent()),
+		Accent:    lipgloss.NewStyle().Foreground(p.Accent()).Background(p.Bg),
 	}
 }
 
@@ -516,6 +521,74 @@ func New(p Palette) Styles {
 // BgSel for hover rows, or Bg for the base surface.
 func (s Styles) Surface(bg Color) lipgloss.Style {
 	return lipgloss.NewStyle().Background(bg).Foreground(s.P.Fg)
+}
+
+// SurfaceInk is Base/Dim/Faint/Section/Accent cloned onto an explicit surface
+// background. Nested Render calls keep that bg (lipgloss does not inherit a
+// parent Background), so text on modals/autocomplete/diff panes must use
+// On(surface) instead of the stream-pinned Base/Dim/… styles — otherwise
+// every glyph is a stream-Bg slab on the panel (black-on-charcoal on dark
+// themes, white-on-gray on light).
+type SurfaceInk struct {
+	Bg      Color
+	Base    lipgloss.Style
+	Dim     lipgloss.Style
+	Faint   lipgloss.Style
+	Ghost   lipgloss.Style
+	Section lipgloss.Style
+	Accent  lipgloss.Style
+}
+
+// On returns text styles pinned to bg for content rendered inside a Surface
+// of the same color. Theme-agnostic: pass BgElev for modals/slash, BgPanel
+// for sidebar/tool panels, Bg for fullscreen panes (diff tree).
+func (s Styles) On(bg Color) SurfaceInk {
+	return SurfaceInk{
+		Bg:      bg,
+		Base:    s.Base.Background(bg),
+		Dim:     s.Dim.Background(bg),
+		Faint:   s.Faint.Background(bg),
+		Ghost:   s.Ghost.Background(bg),
+		Section: s.Section.Background(bg),
+		Accent:  s.Accent.Background(bg),
+	}
+}
+
+// Ink is foreground-colored text on this surface (status dots, +/- stats).
+func (si SurfaceInk) Ink(fg Color) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(fg).Background(si.Bg)
+}
+
+// Space is a single space that owns the surface bg (unstyled " " becomes a
+// stream-Bg gap between styled spans).
+func (si SurfaceInk) Space() string {
+	return lipgloss.NewStyle().Background(si.Bg).Render(" ")
+}
+
+// Row pads content to width with the surface background.
+func (si SurfaceInk) Row(width int, content string) string {
+	return lipgloss.NewStyle().Background(si.Bg).Foreground(si.Base.GetForeground()).Width(width).Render(content)
+}
+
+// Ink is foreground-colored text on the stream Bg — use for ad-hoc colored
+// spans (accents, status dots) that previously set Foreground alone and left
+// nil-Bg black slabs on light terminals.
+func (s Styles) Ink(fg Color) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(fg).Background(s.P.Bg)
+}
+
+// InkOn is foreground-colored text on an explicit surface (sidebar panel,
+// composer elev, tool panel). Prefer this inside Surface(...) blocks so text
+// matches the surrounding panel rather than stream Bg.
+func (s Styles) InkOn(fg, bg Color) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(fg).Background(bg)
+}
+
+// SpaceOn renders a single space that owns bg. Unstyled " " between styled
+// spans leaves nil-Bg cells that composeCanvas fills with stream Bg — which
+// reads as a bright white gap on BgPanel / BgElev surfaces (light theme).
+func (s Styles) SpaceOn(bg Color) string {
+	return lipgloss.NewStyle().Background(bg).Render(" ")
 }
 
 // DefaultStyles returns the Styles for the default palette.

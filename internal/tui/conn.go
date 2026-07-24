@@ -17,7 +17,7 @@ type (
 		stream *opcode42client.EventStream
 		err    error
 	}
-	sseEventMsg  struct{ ev opcode42client.SSEEvent } // one streamed event
+	sseEventMsg  struct{ ev opcode42client.SSEEvent } // one event (tests / single apply)
 	sseClosedMsg struct{}                             // the stream ended; reconnect
 	reconnectMsg struct{}                             // backoff elapsed; reopen
 )
@@ -44,18 +44,6 @@ func openSSECmd(ctx context.Context, c *opcode42client.Opcode42Client) tea.Cmd {
 	return func() tea.Msg {
 		s, err := c.GlobalEvents(ctx)
 		return streamOpenedMsg{stream: s, err: err}
-	}
-}
-
-// listenCmd waits for the next event on a stream (re-issued after each event so
-// the Bubble Tea loop pulls events one at a time).
-func listenCmd(s *opcode42client.EventStream) tea.Cmd {
-	return func() tea.Msg {
-		ev, ok := <-s.Events()
-		if !ok {
-			return sseClosedMsg{}
-		}
-		return sseEventMsg{ev: ev}
 	}
 }
 

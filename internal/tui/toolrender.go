@@ -264,14 +264,14 @@ func (m Model) statusGlyph(status string) (string, lipgloss.Style) {
 	s := m.styles
 	switch status {
 	case "completed":
-		return "✓", lipgloss.NewStyle().Foreground(s.P.Green)
+		return "✓", s.Ink(s.P.Green)
 	case "error":
-		return "✗", lipgloss.NewStyle().Foreground(s.P.Red)
+		return "✗", s.Ink(s.P.Red)
 	case "running":
 		frame := spinnerFrames[m.animFrame%len(spinnerFrames)]
-		return frame, lipgloss.NewStyle().Foreground(s.P.Accent())
+		return frame, s.Ink(s.P.Accent())
 	default: // pending or empty
-		return "•", lipgloss.NewStyle().Foreground(s.P.Amber)
+		return "•", s.Ink(s.P.Amber)
 	}
 }
 
@@ -327,17 +327,49 @@ func (m Model) toolRow(p Part) string {
 	// tools use the dim style (static, less visual noise).
 	// Background fill is provided by the host row — no extra bg needed here
 	// (plan 08c M9 CRITICAL note on background fill).
+	//
+	// Long headers wrap (no ellipsis) so paths/commands stay readable in the
+	// stream; the fold glyph sits on the last wrapped line.
 	cw := m.contentWidth()
 	glyphStr := gstyle.Render(glyph)
-	truncHdr := truncate(hdr, cw-lipgloss.Width(glyph)-3-len(foldIcon))
-	var hdrStr string
-	if st.Status == "running" {
-		// Scanner frame: sweep the header label with Accent ramp.
-		hdrStr = scannerFrame(truncHdr, m.animFrame, s.P)
-	} else {
-		hdrStr = s.Dim.Render(truncHdr)
+	prefix := glyphStr + m.styles.SpaceOn(m.styles.P.Bg)
+	foldW := 0
+	if foldIcon != "" {
+		foldW = lipgloss.Width(foldIcon)
 	}
-	headerLine := glyphStr + " " + hdrStr + s.Faint.Render(foldIcon)
+	bodyBudget := cw - lipgloss.Width(prefix)
+	if bodyBudget < 1 {
+		bodyBudget = 1
+	}
+	// Reserve fold glyph width on the last line so wrap + ▾ never overflows.
+	labelBudget := bodyBudget
+	if foldW > 0 && labelBudget > foldW {
+		labelBudget -= foldW
+	}
+	labelLines := strings.Split(wrapPlain(hdr, labelBudget), "\n")
+	pad := strings.Repeat(" ", lipgloss.Width(prefix))
+	var headerParts []string
+	for i, line := range labelLines {
+		var styled string
+		if st.Status == "running" {
+			if len(labelLines) == 1 {
+				styled = scannerFrame(line, m.animFrame, s.P)
+			} else {
+				styled = s.Ink(s.P.Amber).Render(line)
+			}
+		} else {
+			styled = s.Dim.Render(line)
+		}
+		if i == len(labelLines)-1 && foldIcon != "" {
+			styled += s.Faint.Render(foldIcon)
+		}
+		if i == 0 {
+			headerParts = append(headerParts, prefix+styled)
+		} else {
+			headerParts = append(headerParts, pad+styled)
+		}
+	}
+	headerLine := strings.Join(headerParts, "\n")
 
 	var lines []string
 	lines = append(lines, headerLine)
@@ -362,9 +394,14 @@ func (m Model) toolRow(p Part) string {
 
 	// ── Error sub-line ─────────────────────────────────────────────────────────
 	if st.Status == "error" && st.Error != "" {
-		errLine := "  " + lipgloss.NewStyle().Foreground(s.P.Red).
-			Render(truncate(firstLine(st.Error), cw-2))
-		lines = append(lines, errLine)
+		errBudget := cw - 2
+		if errBudget < 1 {
+			errBudget = 1
+		}
+		errBody := wrapPlain(strings.TrimSpace(st.Error), errBudget)
+		for _, el := range strings.Split(errBody, "\n") {
+			lines = append(lines, "  "+s.Ink(s.P.Red).Render(el))
+		}
 	}
 
 	// ── Collapsed: header only ─────────────────────────────────────────────────
@@ -527,14 +564,11 @@ func (m Model) renderTodos(todos []todoItem, contentW int) string {
 		default: // pending
 			glyph, fg = "[ ]", s.P.FgFaint
 		}
-		row := lipgloss.NewStyle().Foreground(fg).Render(glyph) + " " +
-			lipgloss.NewStyle().Foreground(fg).Background(s.P.BgPanel).
-				Width(panelW-4). // 4 = "[✓] "
-				Render(td.Content)
-		// wrap each todo row in BgPanel so the full width is painted
+		// wrap each todo row in BgPanel so the full width is painted; glyph
+		// must also pin BgPanel (Fg-only → black slab on light terminals).
+		inked := s.InkOn(fg, s.P.BgPanel).Render(glyph + " " + td.Content)
 		sb.WriteString("  " + lipgloss.NewStyle().Background(s.P.BgPanel).
-			Width(panelW).Render(lipgloss.NewStyle().Foreground(fg).Render(glyph)+" "+td.Content) + "\n")
-		_ = row // unused; using the combined render above
+			Width(panelW).Render(inked) + "\n")
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
@@ -699,9 +733,9 @@ func (m Model) childToolcallCount(childID string) int {
 
 // taskTranscript renders the child session's message stream indented under
 // the task card (plan 08e §C1). Each message shows its role prefix + the
-// text of its text parts, truncated to fit the card width. Mirrors Android's
-// ChildTranscript but inlined into the terminal scrollback (newest-last, so
-// it reads top-down with the parent stream).
+// text of its text parts, wrapped to the card width (no ellipsis). Mirrors
+// Android's ChildTranscript but inlined into the terminal scrollback
+// (newest-last, so it reads top-down with the parent stream).
 func (m Model) taskTranscript(childID string, cw int) string {
 	s := m.styles
 	msgs := m.store.messages[childID]
@@ -709,10 +743,6 @@ func (m Model) taskTranscript(childID string, cw int) string {
 		return ""
 	}
 	indent := "    "
-	w := cw - len(indent)
-	if w < 10 {
-		w = 10
-	}
 	var lines []string
 	for _, msg := range msgs {
 		var text string
@@ -732,12 +762,11 @@ func (m Model) taskTranscript(childID string, cw int) string {
 			role = "msg"
 		}
 		roleTag := s.Faint.Render("[" + role + "]")
-		var bodyLines []string
-		for _, l := range strings.Split(text, "\n") {
-			bodyLines = append(bodyLines, truncate(l, w-lipgloss.Width(roleTag)-1))
-		}
-		body := s.Base.Render(strings.Join(bodyLines, "\n"))
-		lines = append(lines, indent+roleTag+" "+body)
+		prefix := indent + roleTag + " "
+		wrapped := prefixWrap(prefix, text, cw, func(line string) string {
+			return s.Base.Render(line)
+		})
+		lines = append(lines, wrapped)
 	}
 	if len(lines) == 0 {
 		return ""

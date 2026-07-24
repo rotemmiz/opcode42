@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"charm.land/lipgloss/v2"
 )
 
 // Note: stripANSI is defined in ptypane_test.go (package-level, same test package).
@@ -416,5 +418,47 @@ func TestView_NoRenderingOnScroll(t *testing.T) {
 	back := stripANSI(m.composeView())
 	if tail == back {
 		t.Fatal("scrolling changed nothing — View output is identical at tail and top")
+	}
+}
+
+// TestAssistantProse_Inset pins the robust left margin: markdown wraps at
+// contentWidth−pad, then lipgloss PaddingLeft owns the leading cells so the
+// final line is exactly contentWidth (no overflow, no post-hoc space prefix).
+func TestAssistantProse_Inset(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m.width, m.height = 80, 24
+	m.streamWidth = 80
+
+	out := m.prose("Hello from the model.")
+	plain := stripANSI(out)
+	if !strings.Contains(plain, "Hello from the model") {
+		t.Fatalf("missing prose text:\n%s", plain)
+	}
+	prefix := strings.Repeat(" ", assistantPadLeft)
+	found := false
+	for _, line := range strings.Split(out, "\n") {
+		plainLine := stripANSI(line)
+		if !strings.Contains(plainLine, "Hello from the model") {
+			continue
+		}
+		found = true
+		if !strings.HasPrefix(plainLine, prefix) {
+			t.Fatalf("prose should start with %d-col PaddingLeft, got %q", assistantPadLeft, plainLine)
+		}
+		if got := lipgloss.Width(line); got != m.contentWidth() {
+			t.Fatalf("inset prose line width = %d, want contentWidth %d", got, m.contentWidth())
+		}
+	}
+	if !found {
+		t.Fatal("prose content line not found")
+	}
+
+	// Long unspaced token must wrap inside the inner budget, not overflow.
+	long := strings.Repeat("abcdefghi ", 20) // wraps with spaces
+	wide := m.prose(long)
+	for i, line := range strings.Split(wide, "\n") {
+		if w := lipgloss.Width(line); w > m.contentWidth() {
+			t.Fatalf("line %d width %d > contentWidth %d:\n%s", i, w, m.contentWidth(), stripANSI(line))
+		}
 	}
 }

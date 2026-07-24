@@ -15,11 +15,11 @@ import (
 	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
-// Diff viewer (plan 08b §1). A full-screen reviewer over GET /session/{id}/diff:
-// a file-tree pane on the left and the selected file's unified patch on the
-// right (foldable, scrollable). v1 is unified + single-patch + file tree;
-// split/side-by-side is a follow-up. The working-tree source (GET /vcs/diff,
-// plan 08e §E1) toggles in via ctrl+x s — same viewer, different fetch.
+// Diff viewer (plan 08b §1 / 08e §E1). Full-screen reviewer over either:
+//   - working tree: GET /vcs/diff?directory=&mode=git  (default — matches
+//     opencode diff.open which navigates with mode: "git")
+//   - session:      GET /session/{id}/diff             (ctrl+x s toggle)
+// Same file-tree + unified patch UI for both sources.
 
 // SnapshotFileDiff is one file's change in a session diff (wire shape
 // SnapshotFileDiff: file path, unified patch text, line counts, status).
@@ -37,10 +37,12 @@ type SnapshotFileDiff struct {
 type diffSource int
 
 const (
-	// sourceSession is GET /session/{id}/diff — the accumulated session patch.
+	// sourceSession is GET /session/{id}/diff — the accumulated session patch
+	// ("last turn" / session snapshot in opencode). Often empty while the
+	// working tree still has live edits — hence not the open default.
 	sourceSession diffSource = iota
 	// sourceWorkingTree is GET /vcs/diff?directory=<dir>&mode=git — the live
-	// working-tree changes (the heavier sibling of /vcs/status, with patches).
+	// working-tree changes (opencode's default diff.open mode: "git").
 	sourceWorkingTree
 )
 
@@ -59,15 +61,16 @@ type diffState struct {
 	open     bool
 	loading  bool
 	err      error
-	source   diffSource         // session (default) or working tree (ctrl+x s)
+	source   diffSource         // session or working tree (ctrl+x s)
 	leader   bool               // ctrl+x pressed inside the reviewer, awaiting the chord key
-	gen      int                // load generation: a stale diffLoadedMsg (from a prior source/toggle) is discarded
+	gen      int                // load generation: a stale diffLoadedMsg is discarded
 	files    []SnapshotFileDiff // sorted by path on load
-	treeRows []diffRow          // flattened tree, cached on load (files-only dependency)
+	treeRows []diffRow          // flattened tree, cached on load
 	sel      int                // selected file index (into files)
 	scroll   int                // patch-pane scroll offset (lines)
 	folded   map[int]bool       // file index -> patch collapsed
 	showTree bool               // file-tree pane visible
+	unified  bool               // force unified (v toggles); default false → split when wide
 }
 
 // diffLoadedMsg carries a diff (session or working-tree) into the reviewer.
@@ -102,14 +105,26 @@ func loadDiffCmd(ctx context.Context, c *opcode42client.Opcode42Client, sessionI
 }
 
 // openDiff opens the reviewer for the current session and kicks off the fetch.
+// Default source is the working tree (opencode diff.open → mode: "git"). The
+// session snapshot source is reached via ctrl+x s — opening on session was the
+// empty-window bug when live edits existed but the snapshot was still [].
 func (m Model) openDiff() (Model, tea.Cmd) {
 	if m.cfg.SessionID == "" {
 		m.status = "open a session to review its diff"
 		return m, nil
 	}
-	m.diff = diffState{open: true, loading: true, source: sourceSession, showTree: !m.diffTreeHidden, folded: map[int]bool{}}
+	m.diff = diffState{open: true, loading: true, source: sourceWorkingTree, showTree: !m.diffTreeHidden, folded: map[int]bool{}}
 	m.diff.gen = 1
-	return m, loadDiffCmd(m.ctx, m.client, m.cfg.SessionID, m.cfg.Directory, sourceSession, m.diff.gen)
+	return m, loadDiffCmd(m.ctx, m.client, m.cfg.SessionID, m.diffDirectory(), sourceWorkingTree, m.diff.gen)
+}
+
+// diffDirectory is the workspace path for GET /vcs/diff. Prefer the session's
+// directory (opencode uses session.directory) over the process cwd config.
+func (m Model) diffDirectory() string {
+	if ss := m.currentSession(); ss != nil && ss.Directory != "" {
+		return ss.Directory
+	}
+	return m.cfg.Directory
 }
 
 // reloadDiff re-fetches the reviewer's current source (used after a source
@@ -125,7 +140,7 @@ func (m Model) reloadDiff() (Model, tea.Cmd) {
 	m.diff.treeRows = nil
 	m.diff.sel, m.diff.scroll = 0, 0
 	m.diff.folded = map[int]bool{}
-	return m, loadDiffCmd(m.ctx, m.client, m.cfg.SessionID, m.cfg.Directory, m.diff.source, m.diff.gen)
+	return m, loadDiffCmd(m.ctx, m.client, m.cfg.SessionID, m.diffDirectory(), m.diff.source, m.diff.gen)
 }
 
 // handleDiffKey routes keys while the diff reviewer is open.
@@ -158,18 +173,13 @@ func (m Model) handleDiffKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		return m, nil
 	case "down", "j", "n", "]":
-		return m.diffMove(+1), nil
+		return m.diffSelectFile(m.diff.sel + 1), nil
 	case "up", "k", "p", "[":
-		return m.diffMove(-1), nil
+		return m.diffSelectFile(m.diff.sel - 1), nil
 	case "g", "home":
-		m.diff.sel, m.diff.scroll = 0, 0
-		return m, nil
+		return m.diffSelectFile(0), nil
 	case "G", "end":
-		m.diff.sel, m.diff.scroll = len(m.diff.files)-1, 0
-		if m.diff.sel < 0 {
-			m.diff.sel = 0
-		}
-		return m, nil
+		return m.diffSelectFile(len(m.diff.files) - 1), nil
 	case "ctrl+d", "pgdown", "pgdn":
 		m.diff.scroll += m.scrollLines()
 		return m, nil
@@ -188,30 +198,72 @@ func (m Model) handleDiffKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.diff.showTree = !m.diff.showTree
 		m.diffTreeHidden = !m.diff.showTree
 		m.persist()
-		// Plan 20: diff tree toggle — the diff overlay is rendered live, so
-		// no pre-render invalidation needed. But rerenderChrome keeps the
-		// animatingCache fresh.
 		m = m.rerenderChrome()
+		return m, nil
+	case "v":
+		// Toggle unified ↔ split (opencode diff_toggle_view).
+		m.diff.unified = !m.diff.unified
+		m = m.diffScrollToFirstChange()
 		return m, nil
 	}
 	return m, nil
 }
 
-// diffMove changes the selected file by d (clamped) and resets the patch scroll.
-func (m Model) diffMove(d int) Model {
+// diffSelectFile selects file index i (clamped) and scrolls the patch pane to
+// the first hunk/change — not the file header (opencode focuses the first diff).
+func (m Model) diffSelectFile(i int) Model {
 	n := len(m.diff.files)
 	if n == 0 {
 		return m
 	}
-	m.diff.sel += d
-	if m.diff.sel < 0 {
-		m.diff.sel = 0
+	if i < 0 {
+		i = 0
 	}
-	if m.diff.sel >= n {
-		m.diff.sel = n - 1
+	if i >= n {
+		i = n - 1
 	}
-	m.diff.scroll = 0
+	m.diff.sel = i
+	return m.diffScrollToFirstChange()
+}
+
+// diffScrollToFirstChange sets scroll so the first @@ / +/- lands at the top
+// of the patch pane (skipping the filename header).
+func (m Model) diffScrollToFirstChange() Model {
+	if m.diff.sel < 0 || m.diff.sel >= len(m.diff.files) {
+		m.diff.scroll = 0
+		return m
+	}
+	f := m.diff.files[m.diff.sel]
+	if m.diff.folded[m.diff.sel] || strings.TrimSpace(f.Patch) == "" {
+		m.diff.scroll = 0
+		return m
+	}
+	useSplit := preferSplit(m.diffPatchWidth(), m.diff.unified)
+	if useSplit {
+		rows := unifiedToSplit(f.Patch)
+		// Header (filename) + blank precede the split rows in the pane.
+		m.diff.scroll = 2 + firstSplitChangeOffset(rows)
+	} else {
+		m.diff.scroll = 2 + firstChangeOffset(f.Patch)
+	}
 	return m
+}
+
+// diffPatchWidth is the patch pane's column count for the current layout.
+func (m Model) diffPatchWidth() int {
+	width := m.width
+	if width <= 0 {
+		width = m.contentWidth()
+	}
+	if m.diff.showTree && width >= diffMinSplit {
+		return width - diffTreeWidth - 1
+	}
+	return width
+}
+
+// diffMove changes the selected file by d (clamped) and scrolls to first change.
+func (m Model) diffMove(d int) Model {
+	return m.diffSelectFile(m.diff.sel + d)
 }
 
 // diffRow is one rendered tree line: a directory header (fileIdx < 0) or a file.
@@ -256,33 +308,35 @@ const (
 	diffMinSplit  = 76 // below this, the tree pane is dropped even if enabled
 )
 
-// statusSign returns a one-char colored marker for a file's status.
+// statusSign returns a one-char colored marker for a file's status, pinned to
+// the stream surface so it doesn't leave a nil-Bg slab in the tree pane.
 func (m Model) statusSign(status string) string {
-	s := m.styles
+	ink := m.styles.On(m.styles.P.Bg)
 	switch status {
 	case "added":
-		return lipgloss.NewStyle().Foreground(s.P.Green).Render("A")
+		return ink.Ink(m.styles.P.Green).Render("A")
 	case "deleted":
-		return lipgloss.NewStyle().Foreground(s.P.Red).Render("D")
+		return ink.Ink(m.styles.P.Red).Render("D")
 	default:
-		return lipgloss.NewStyle().Foreground(s.P.Amber).Render("M")
+		return ink.Ink(m.styles.P.Amber).Render("M")
 	}
 }
 
 // diffView renders the full-screen reviewer.
 func (m Model) diffView() string {
 	s := m.styles
+	ink := s.On(s.P.Bg)
 	switch {
 	case m.diff.loading:
-		return m.diffCenter(s.Faint.Render("loading diff…"))
+		return m.diffCenter(ink.Faint.Render("loading diff…"))
 	case m.diff.err != nil:
-		return m.diffCenter(lipgloss.NewStyle().Foreground(s.P.Red).Render("diff failed: "+m.diff.err.Error()) + "\n\n" + s.Faint.Render("esc close"))
+		return m.diffCenter(ink.Ink(s.P.Red).Render("diff failed: "+m.diff.err.Error()) + "\n\n" + ink.Faint.Render("esc close"))
 	case len(m.diff.files) == 0:
 		empty := "No changes in this session."
 		if m.diff.source == sourceWorkingTree {
 			empty = "No working-tree changes."
 		}
-		return m.diffCenter(s.Base.Render(empty) + "\n\n" + s.Faint.Render("esc close"))
+		return m.diffCenter(ink.Base.Render(empty) + "\n\n" + ink.Faint.Render("esc close"))
 	}
 
 	width, height := m.width, m.height
@@ -298,10 +352,10 @@ func (m Model) diffView() string {
 	for _, f := range m.diff.files {
 		adds, dels = adds+f.Additions, dels+f.Deletions
 	}
-	summary := s.Section.Render("Diff") + s.Faint.Render(fmt.Sprintf(" · %s · %d files · ", m.diff.source, len(m.diff.files))) +
-		lipgloss.NewStyle().Foreground(s.P.Green).Render(fmt.Sprintf("+%d", adds)) + " " +
-		lipgloss.NewStyle().Foreground(s.P.Red).Render(fmt.Sprintf("-%d", dels))
-	hints := s.Faint.Render("j/k file · space fold · ctrl+d/u scroll · t tree · ctrl+x s source · esc close")
+	summary := ink.Section.Render("Diff") + ink.Faint.Render(fmt.Sprintf(" · %s · %d files · ", m.diff.source, len(m.diff.files))) +
+		ink.Ink(s.P.Green).Render(fmt.Sprintf("+%d", adds)) + ink.Space() +
+		ink.Ink(s.P.Red).Render(fmt.Sprintf("-%d", dels))
+	hints := ink.Faint.Render("j/k file · mouse select · space fold · ctrl+d/u scroll · t tree · v view · ctrl+x s source · esc close")
 	bodyH := height - 2 // summary + hints
 	if bodyH < 1 {
 		bodyH = 1
@@ -329,8 +383,11 @@ func (m Model) diffCenter(body string) string {
 }
 
 // diffTreePane renders the file-tree pane windowed around the selection.
+// Every cell pins stream Bg via Styles.On — status signs and +/- stats used
+// to be Foreground-only (nil Bg), which left black slabs on the tree.
 func (m Model) diffTreePane(width, height int) string {
 	s := m.styles
+	ink := s.On(s.P.Bg)
 	rows := m.diffTreeRows()
 	selRow := 0
 	for i, r := range rows {
@@ -346,28 +403,100 @@ func (m Model) diffTreePane(width, height int) string {
 		r := rows[i]
 		pad := strings.Repeat("  ", r.indent)
 		if r.fileIdx < 0 { // directory header
-			lines = append(lines, s.Faint.Render(truncate(pad+r.text, width)))
+			lines = append(lines, ink.Row(width, ink.Faint.Render(truncate(pad+r.text, width))))
 			continue
 		}
 		f := m.diff.files[r.fileIdx]
-		label := pad + m.statusSign(f.Status) + " " + r.text
-		if r.fileIdx == m.diff.sel { // selection bar spans the row (stats omitted)
-			lines = append(lines, s.Selection.Width(width).Render(truncate(label, width)))
+		sign := statusSignPlain(f.Status)
+		plain := pad + sign + " " + r.text
+		if r.fileIdx == m.diff.sel {
+			lines = append(lines, s.Selection.Width(width).Render(truncate(plain, width)))
 			continue
 		}
-		stats := lipgloss.NewStyle().Foreground(s.P.Green).Render(fmt.Sprintf("+%d", f.Additions)) + " " +
-			lipgloss.NewStyle().Foreground(s.P.Red).Render(fmt.Sprintf("-%d", f.Deletions))
-		name := truncate(label, width-lipgloss.Width(stats)-1)
-		gap := width - lipgloss.Width(name) - lipgloss.Width(stats)
+		stats := ink.Ink(s.P.Green).Render(fmt.Sprintf("+%d", f.Additions)) + ink.Space() +
+			ink.Ink(s.P.Red).Render(fmt.Sprintf("-%d", f.Deletions))
+		namePlain := truncate(plain, width-lipgloss.Width(stats)-1)
+		nameStyled := m.styleDiffTreeName(ink, pad, f.Status, namePlain)
+		gap := width - lipgloss.Width(nameStyled) - lipgloss.Width(stats)
 		if gap < 1 {
 			gap = 1
 		}
-		lines = append(lines, name+strings.Repeat(" ", gap)+stats)
+		gapStr := lipgloss.NewStyle().Background(ink.Bg).Render(strings.Repeat(" ", gap))
+		lines = append(lines, ink.Row(width, nameStyled+gapStr+stats))
 	}
-	for len(lines) < height { // pad to full height so the separator aligns
-		lines = append(lines, "")
+	for len(lines) < height {
+		lines = append(lines, ink.Row(width, ""))
 	}
-	return lipgloss.NewStyle().Width(width).Render(strings.Join(lines, "\n"))
+	return lipgloss.NewStyle().Width(width).Background(s.P.Bg).Render(strings.Join(lines, "\n"))
+}
+
+// statusSignPlain is the unstyled one-char status marker (width/truncate math).
+func statusSignPlain(status string) string {
+	switch status {
+	case "added":
+		return "A"
+	case "deleted":
+		return "D"
+	default:
+		return "M"
+	}
+}
+
+// styleDiffTreeName paints a truncated plain "pad SIGN path" label with
+// surface-ink colors so truncate runs on plain text first.
+func (m Model) styleDiffTreeName(ink theme.SurfaceInk, pad, status, namePlain string) string {
+	sign := statusSignPlain(status)
+	prefix := pad + sign + " "
+	path := namePlain
+	if strings.HasPrefix(namePlain, prefix) {
+		path = strings.TrimPrefix(namePlain, prefix)
+	} else if i := strings.Index(namePlain, sign); i >= 0 {
+		rest := namePlain[i+len(sign):]
+		path = strings.TrimPrefix(rest, " ")
+		pad = namePlain[:i]
+	}
+	return pad + m.statusSign(status) + ink.Space() + ink.Base.Render(path)
+}
+
+// diffTreeFileAt maps a mouse (x,y) to a file index in the tree pane, or
+// ok=false when the point misses a selectable file row.
+func (m Model) diffTreeFileAt(x, y int) (int, bool) {
+	if !m.diff.open || len(m.diff.files) == 0 {
+		return 0, false
+	}
+	width, height := m.width, m.height
+	if width <= 0 || height <= 0 {
+		return 0, false
+	}
+	showTree := m.diff.showTree && width >= diffMinSplit
+	if !showTree || x < 0 || x >= diffTreeWidth {
+		return 0, false
+	}
+	bodyH := height - 2
+	if bodyH < 1 {
+		return 0, false
+	}
+	// y=0 is the summary; tree rows start at y=1.
+	if y < 1 || y >= 1+bodyH {
+		return 0, false
+	}
+	rows := m.diffTreeRows()
+	selRow := 0
+	for i, r := range rows {
+		if r.fileIdx == m.diff.sel {
+			selRow = i
+			break
+		}
+	}
+	start, end := windowAround(selRow, len(rows), bodyH)
+	i := start + (y - 1)
+	if i < start || i >= end || i >= len(rows) {
+		return 0, false
+	}
+	if rows[i].fileIdx < 0 {
+		return 0, false
+	}
+	return rows[i].fileIdx, true
 }
 
 // hunkRe matches the @@ -oldStart[,oldLen] +newStart[,newLen] @@ header.
@@ -454,19 +583,20 @@ func (m Model) diffPatchPane(width, height int) string {
 		return padLines(padDiffLines(body, width, m.styles.P.Bg), height)
 	}
 
-	// Build raw line list (header + blank + patch lines) and window before styling.
 	noPatch := strings.TrimSpace(f.Patch) == ""
+	if !noPatch && preferSplit(width, m.diff.unified) {
+		return m.diffPatchPaneSplit(f, width, height)
+	}
+
+	// Unified path: header + blank + patch lines, windowed by scroll.
 	raw := []string{f.File, ""}
 	if noPatch {
 		raw = append(raw, "(no textual patch — "+f.Status+")")
 	} else {
 		raw = append(raw, strings.Split(f.Patch, "\n")...)
 	}
-	start, end := windowFrom(m.diff.scroll, len(raw), height)
+	start, end := windowFromAnchor(m.diff.scroll, len(raw), height)
 
-	// Scan from the beginning of the patch to compute line numbers at the
-	// window start. This is O(patch lines) but patches are short in practice.
-	// Hunk headers reset the counters; other lines advance them.
 	oldLine, newLine := 0, 0
 	for i := 2; i < start && i < len(raw); i++ {
 		l := raw[i]
@@ -482,7 +612,6 @@ func (m Model) diffPatchPane(width, height int) string {
 		}
 	}
 
-	// Code width = total pane width minus the gutter.
 	codeWidth := width - gutterTotalWidth
 	if codeWidth < 1 {
 		codeWidth = 1
@@ -492,24 +621,20 @@ func (m Model) diffPatchPane(width, height int) string {
 	for i := start; i < end; i++ {
 		line := raw[i]
 		switch {
-		case i == 0: // file header — no gutter
+		case i == 0:
 			row := s.Base.Bold(true).Render(truncate(line, width))
 			out = append(out, padRow(row, width, s.P.Bg))
 
-		case i == 1: // blank spacer — no gutter
+		case i == 1:
 			out = append(out, padRow("", width, s.P.Bg))
 
-		case noPatch: // sentinel — no gutter
+		case noPatch:
 			out = append(out, padRow(s.Faint.Render(line), width, s.P.Bg))
 
-		case strings.HasPrefix(line, "@@"): // hunk header
-			// Parse to reset line-number counters.
+		case strings.HasPrefix(line, "@@"):
 			if sub := hunkRe.FindStringSubmatch(line); sub != nil {
 				oldLine, _ = strconv.Atoi(sub[1])
 				newLine, _ = strconv.Atoi(sub[2])
-				// Hunk headers use 1-based numbers; subtract 1 so the first
-				// advanceDiffLineNumbers call on the next content line yields the
-				// correct starting number.
 				oldLine--
 				newLine--
 			}
@@ -518,16 +643,13 @@ func (m Model) diffPatchPane(width, height int) string {
 				Foreground(s.P.Diff.HunkHeader).
 				Background(s.P.Diff.ContextBg).
 				Render(truncate(line, codeWidth))
-			row := gutterStr + bodyStr
-			out = append(out, padRow(row, width, s.P.Diff.ContextBg))
-			// Hunk header does not consume a source line.
+			out = append(out, padRow(gutterStr+bodyStr, width, s.P.Diff.ContextBg))
 
-		default: // +, -, or context code line
+		default:
 			kind := classifyDiffLine(line)
 			oldLine, newLine = advanceDiffLineNumbers(line, oldLine, newLine)
 			gutterStr := m.renderGutter(oldLine, newLine, kind)
 			bodyStr := m.renderDiffCodeLine(line, kind, codeWidth, f.File)
-			row := gutterStr + bodyStr
 			var rowBg theme.Color
 			switch kind {
 			case diffLineAdded:
@@ -537,11 +659,39 @@ func (m Model) diffPatchPane(width, height int) string {
 			default:
 				rowBg = s.P.Diff.ContextBg
 			}
-			out = append(out, padRow(row, width, rowBg))
+			out = append(out, padRow(gutterStr+bodyStr, width, rowBg))
 		}
 	}
-	// Pad remaining lines to height with empty bg-filled rows so the pane is
-	// exactly height lines tall and every line is exactly width visible chars.
+	return padLinesWidth(out, height, width, s.P.Bg)
+}
+
+// diffPatchPaneSplit renders the selected file as side-by-side columns.
+func (m Model) diffPatchPaneSplit(f SnapshotFileDiff, width, height int) string {
+	s := m.styles
+	rows := unifiedToSplit(f.Patch)
+	// Prefix filename + blank so scroll offsets match the unified path
+	// (first-change scroll lands on the first hunk at index 2+).
+	type line struct {
+		kind string // "hdr" | "blank" | "row"
+		row  splitRow
+	}
+	raw := make([]line, 0, len(rows)+2)
+	raw = append(raw, line{kind: "hdr"}, line{kind: "blank"})
+	for _, r := range rows {
+		raw = append(raw, line{kind: "row", row: r})
+	}
+	start, end := windowFromAnchor(m.diff.scroll, len(raw), height)
+	out := make([]string, 0, end-start)
+	for i := start; i < end; i++ {
+		switch raw[i].kind {
+		case "hdr":
+			out = append(out, padRow(s.Base.Bold(true).Render(truncate(f.File, width)), width, s.P.Bg))
+		case "blank":
+			out = append(out, padRow("", width, s.P.Bg))
+		default:
+			out = append(out, strings.Split(renderSplitRows([]splitRow{raw[i].row}, f.File, s.P, width), "\n")[0])
+		}
+	}
 	return padLinesWidth(out, height, width, s.P.Bg)
 }
 

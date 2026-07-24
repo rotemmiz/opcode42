@@ -5,7 +5,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"regexp"
 	"runtime"
@@ -142,8 +141,12 @@ type Model struct {
 	deleting bool
 
 	// Command overlay.
-	modal        modalKind
-	modalSel     int
+	modal    modalKind
+	modalSel int
+	// modalListOff is the sticky first-visible row for windowed list modals
+	// (palette, sessions, …). Keyboard nav scrolls this; mouse hover only
+	// moves modalSel inside the current window (no recenter).
+	modalListOff int
 	renameInput  textinput.Model // text-input overlay (rename current session)
 	mcpServers   []mcpItem       // read-only MCP list (GET /mcp)
 	lspServers   []lspItem       // read-only LSP status list (GET /lsp; refreshed on lsp.updated)
@@ -433,10 +436,12 @@ func New(cfg Config) Model {
 	ctx, cancel := context.WithCancel(context.Background())
 	ta := textarea.New()
 	ta.Placeholder = `Ask anything... "Fix a TODO in the codebase"`
-	ta.Prompt = ""                   // we draw our own blue accent bar (composerView)
-	ta.ShowLineNumbers = false       //
-	ta.CharLimit = 0                 // no limit — prompts can be long
-	ta.SetHeight(1)                  // grows with content up to maxComposerRows
+	ta.Prompt = ""             // we draw our own blue accent bar (composerView)
+	ta.ShowLineNumbers = false //
+	ta.CharLimit = 0           // no limit — prompts can be long
+	ta.SetHeight(1)            // grows with content up to maxComposerRows
+	ta.DynamicHeight = true    // grow on newline inside Update (clamps YOffset)
+	ta.MinHeight = 1
 	ta.KeyMap.InsertNewline.SetKeys( // Enter submits; these add a newline
 		"shift+enter", "ctrl+j", "ctrl+enter", "alt+enter",
 	)
@@ -617,16 +622,19 @@ func (m Model) applyTheme(name string, p theme.Palette) Model {
 	m.styles = theme.New(p)
 	txt := lipgloss.NewStyle().Foreground(p.Fg).Background(p.BgElev)
 	ph := lipgloss.NewStyle().Foreground(p.FgGhost).Background(p.BgElev)
-	// The textarea pads its current/empty line with CursorLine + Base styles; pin
-	// their Bg to BgElev so the composer row matches the elevated box surface.
-	// bubbles v2 routes all of these through the Styles()/SetStyles copy.
+	// CursorLine is what bubbles uses for the active row (computedCursorLine =
+	// CursorLine.Inherit(Base)). It must carry Fg — Base alone is Bg-only, so
+	// the active line previously rendered with nil Fg (washed-out light text
+	// on light terminals) while wrapped/prior lines used Text and looked fine.
 	bg := lipgloss.NewStyle().Background(p.BgElev)
 	st := m.input.Styles()
 	st.Focused.Text, st.Focused.Placeholder = txt, ph
 	st.Blurred.Text, st.Blurred.Placeholder = txt, ph
-	st.Focused.CursorLine, st.Focused.Base = bg, bg
-	st.Blurred.CursorLine, st.Blurred.Base = bg, bg
+	st.Focused.CursorLine, st.Blurred.CursorLine = txt, txt
+	st.Focused.Base, st.Blurred.Base = bg, bg
 	st.Focused.EndOfBuffer, st.Blurred.EndOfBuffer = bg, bg
+	// Default cursor color is ANSI "7" (light); on BgElev that washes out.
+	st.Cursor.Color = lipgloss.Color(string(p.Fg))
 	m.input.SetStyles(st)
 	// bubbles' textarea caches an internal *Style pointer (set only by Focus/Blur)
 	// to the active style; after this value-copy of Model that pointer still aims at
@@ -664,6 +672,12 @@ func (m Model) Restore() Model {
 	m.pasteSummaryEnabled = kvPasteSummaryEnabled(kv)
 	m.fileContextEnabled = kvFileContextEnabled(kv)
 	m.sessionDirFilterEnabled = kvSessionDirFilterEnabled(kv)
+	// Mouse capture (plan 08f G.2/G.14): OPENCODE_DISABLE_MOUSE always wins
+	// (New() already set mouseDisabled). Otherwise honour the persisted
+	// preference so "Enable terminal text selection" survives restarts.
+	if os.Getenv("OPENCODE_DISABLE_MOUSE") == "" {
+		m.mouseDisabled = !kvMouseCaptureEnabled(kv)
+	}
 	if os.Getenv("OPENCODE_DISABLE_TERMINAL_TITLE") != "" {
 		m.terminalTitleEnabled = false
 	}
@@ -808,10 +822,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.maybeSmartPaste(msg.Content)
 
 	case tea.MouseWheelMsg:
-		// Plan 18 §A2: mouse wheel scrolls the stream. Ignore when an overlay
-		// owns the view (focused PTY, diff reviewer, modal, pending
-		// permission/question) — same guard pattern as the key handlers.
-		if (m.pty.open && m.pty.focused) || m.diff.open || m.modal != modalNone ||
+		// Plan 18 §A2: mouse wheel scrolls the stream. Diff reviewer owns the
+		// wheel for the patch pane. Other overlays ignore it.
+		if m.diff.open {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.diff.scroll -= m.scrollLines()
+				if m.diff.scroll < 0 {
+					m.diff.scroll = 0
+				}
+			case tea.MouseWheelDown:
+				m.diff.scroll += m.scrollLines()
+			}
+			return m, nil
+		}
+		if (m.pty.open && m.pty.focused) || m.modal != modalNone ||
 			m.pendingPermission() != nil || m.pendingQuestion() != nil {
 			return m, nil
 		}
@@ -824,12 +849,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMotionMsg:
-		// Plan 08f H4 (G.3): hovering a modal row previews the selection;
-		// hovering an autocomplete row does the same. Deliberately scoped to
-		// just these two surfaces — tool-row / user-message hover is deferred.
-		// Permission/question overlays outrank a stale modal (same priority
-		// as KeyPressMsg / MouseWheelMsg).
+		// Plan 08f H4 (G.3): hovering a modal/autocomplete row previews the
+		// selection. Diff tree is click-only (motion must not change the file).
+		// Modal lists use a sticky window (modalListOff) so hover only moves
+		// the highlight — it does not recenter/scroll the visible rows.
 		if m.pendingPermission() != nil || m.pendingQuestion() != nil {
+			return m, nil
+		}
+		if m.diff.open {
 			return m, nil
 		}
 		if m.modal != modalNone {
@@ -848,12 +875,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseClickMsg:
 		// Plan 08f H4 (G.3): a left-click on a modal/autocomplete row selects
-		// it and submits/accepts — mirroring "hover to select, enter to
-		// accept" but in one motion.
+		// it and submits/accepts. Diff tree click selects a file.
 		if msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		if m.pendingPermission() != nil || m.pendingQuestion() != nil {
+			return m, nil
+		}
+		if m.diff.open {
+			if fi, ok := m.diffTreeFileAt(msg.X, msg.Y); ok {
+				m = m.diffSelectFile(fi)
+			}
 			return m, nil
 		}
 		if m.modal != modalNone {
@@ -863,8 +895,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.modalSel = row
 			if m.modal == modalConnect {
-				// Clicking a server row hands focus to the list (mirrors the
-				// "tab" toggle) so the selection bar renders immediately.
 				m.connectFieldFocus = false
 				m.connectURLInput.Blur()
 			}
@@ -982,8 +1012,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		switch msg.String() {
+		case "tab":
+			// agent.cycle (opencode keybind.ts: tab → next primary agent).
+			// Hint row shows "tab agents"; Build↔Plan is the common cycle.
+			if len(m.cycleableAgents()) == 0 {
+				return m, loadAgentsCmd(m.ctx, m.client)
+			}
+			m = m.cycleAgent(+1)
+			m = m.rerenderChrome()
+			return m, nil
+		case "shift+tab":
+			// agent.cycle.reverse (opencode keybind.ts: shift+tab).
+			if len(m.cycleableAgents()) == 0 {
+				return m, loadAgentsCmd(m.ctx, m.client)
+			}
+			m = m.cycleAgent(-1)
+			m = m.rerenderChrome()
+			return m, nil
 		case "ctrl+p":
-			m.modal, m.modalSel = modalPalette, 0
+			m = m.openModal(modalPalette, 0)
 			return m, nil
 		case "ctrl+r":
 			// session_rename (opencode ctrl+r) — plan 08f H1a.
@@ -1198,6 +1245,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.choices = msg.choices
 		if m.modal == modalModels { // re-highlight the active model now the list is in
 			m.modalSel = m.modelSelIndex()
+			m = m.ensureModalListVisible()
 		}
 		// Plan 20: provider catalog changed → re-render sidebar (context limit
 		// reads m.choices) + footer (status bar model label).
@@ -1236,6 +1284,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.modal == modalAgents { // re-highlight the active agent now the list is in
 			m.modalSel = m.agentSelIndex()
+			m = m.ensureModalListVisible()
 		}
 		// Plan 20: if the active agent was dropped, the status bar mode chip
 		// changed — re-render the footer.
@@ -1654,6 +1703,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// daemon no longer returns (08f H1b review).
 			m.store = m.store.replaceHistory(msg.sessionID, msg.items)
 			m.store.version++
+			// Restore agent/model/variant from the last user turn so the
+			// composer mode line shows · <variant> after the provider
+			// (opencode prompt/index.tsx:306-327).
+			if msg.sessionID == m.cfg.SessionID {
+				m = m.syncPromptFromLastUser()
+			}
 		}
 		m.todos = nil // todos are per-session; refetch for the opened one if the dock is up
 		cmds := []tea.Cmd{}
@@ -1699,116 +1754,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(listenCmd(m.stream), reconcilePendingCmd(m.ctx, m.client))
 
 	case sseEventMsg:
-		// Plan 17 §D2 — deferred token write is event-driven, NOT a 100ms
-		// tick: SSE deltas accumulate in store.Part.Text between View() calls,
-		// and Bubble Tea re-renders on each sseEventMsg (event-driven). The
-		// deferral is the event-loop batching between renders, NOT the 100ms
-		// animTick — the animTick (spinner.go) drives only animation (spinner,
-		// logo, toasts), not token flush. No explicit coalescing queue is
-		// needed because Bubble Tea's event-driven re-render already batches
-		// whatever arrived. opencode's coalescing drain is `queueMicrotask`
-		// (run/footer.ts:560) — sub-millisecond; the effective streaming
-		// cadence is "as fast as the event loop + surface settle allow."
-		m.eventCount++
-		prevQ := questionID(m.pendingQuestion())
-		// Plan 08e §E4: when a local question reply is in flight
-		// (qBody.replying), defer applying the SSE
-		// question.replied/rejected event for OUR own pending question. The
-		// SSE event for our own reply may arrive before the HTTP response;
-		// applying it now would clear the question from the store and make
-		// pendingQuestion() returns nil before
-		// questionRepliedMsg can record the locally-selected labels in the
-		// answered-questions store. The questionRepliedMsg handler applies the
-		// deferred event after recording the labels, so the store clears
-		// cleanly. Other SSE events (and question.replied/rejected for a
-		// different request id) are applied normally.
-		if m.qBody.replying && (msg.ev.Type == "question.replied" || msg.ev.Type == "question.rejected") {
-			// Match the in-flight request via qBody.requestID — not
-			// pendingQuestion(), which is scope-filtered (08f H18) and can
-			// return nil after navigating to a child/splash while the reply
-			// HTTP round-trip is still open.
-			var p struct {
-				RequestID string `json:"requestID"`
-			}
-			if m.qBody.requestID != "" && decode(msg.ev.Properties, &p) && p.RequestID == m.qBody.requestID {
-				m.qDeferredSSE = msg.ev
-				msg.ev = opcode42client.SSEEvent{} // neutralize; not applied below
-			}
-		}
-		if msg.ev.Type != "" {
-			if nm, cmd, ok := m.handleTUIControlEvent(msg.ev); ok {
-				cmds := []tea.Cmd{listenCmd(m.stream)}
-				if cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				if kick := nm.maybeKickAnim(); kick != nil {
-					cmds = append(cmds, kick)
-				}
-				return nm, tea.Batch(cmds...)
-			}
-			// Plan 18 §A3-simple: capture tail state BEFORE the body grows,
-			// then re-pin to the tail if we were there. When scrolled up
-			// (Offset>0) the offset is left untouched — the simple tail-sticky
-			// model does NOT content-anchor (deferred per the plan).
-			wasAtTail := m.scroll.AtTail()
-			m.store = m.store.Reduce(msg.ev)
-			if wasAtTail {
-				m.scroll.ToTail()
-			}
-		}
-		if questionID(m.pendingQuestion()) != prevQ { // active question cleared/replaced
-			if !m.qBody.replying {
-				m = m.resetQuestion()
-			}
-		}
-		m.status = fmt.Sprintf("connected · %d events · %d sessions", m.eventCount, len(m.store.sessions))
-		// Plan 20: store changed → re-render body + footer + sidebar
-		// (recompute childStatuses covers the new/updated task parts).
-		m = m.rerenderFull()
-		cmds := []tea.Cmd{listenCmd(m.stream)}
-		// Ring the bell when the agent blocks on input — the terminal may be unfocused.
-		if msg.ev.Type == "permission.asked" || msg.ev.Type == "question.asked" {
-			cmds = append(cmds, bellCmd())
-		}
-		// A todowrite tool part changed the todos — refetch (no todo SSE event).
-		if m.tasksOpen && m.cfg.SessionID != "" && isTodoWriteEvent(msg.ev) {
-			cmds = append(cmds, loadTodosCmd(m.ctx, m.client, m.cfg.SessionID))
-		}
-		// G.5/G.6: a client spawned/handshook — refetch LSP status so the
-		// sidebar/footer counts stay current (lsp/lsp.ts:294 fires lsp.updated
-		// after each first-successful-client spawn; the event carries no
-		// payload, so re-fetch rather than reduce it into the store).
-		if msg.ev.Type == "lsp.updated" {
-			cmds = append(cmds, loadLSPCmd(m.ctx, m.client))
-		}
-		// E3: when the open session goes idle, reconcile pending permissions/
-		// questions. A cancelled-without-event request (agent finalizer) would
-		// otherwise linger in the store; the idle transition is the natural
-		// moment to re-sync (matches Android's session.status → idle watcher).
-		if msg.ev.Type == "session.status" && m.cfg.SessionID != "" && isSessionIdleFor(msg.ev, m.cfg.SessionID) {
-			cmds = append(cmds, reconcilePendingCmd(m.ctx, m.client))
-		}
-		// Kick the animation tick when a tool part arrives — the tick will self-sustain
-		// while animating() is true and stop automatically when the turn completes.
-		// maybeKickAnim is a no-op when no animation is needed, so this is safe to call
-		// on every SSE event.  (plan 08c M9 — spinner.go)
-		if kick := m.maybeKickAnim(); kick != nil {
-			cmds = append(cmds, kick)
-		}
-		// --auto: reply "once" to the permission just asked (plan 08f H14 /
-		// G.16). Reply against the event's own id (not pendingPermission) so
-		// concurrent permission.asked events each get a reply — opencode's
-		// sync.tsx fires permission.reply per event with no shared in-flight
-		// guard.
-		if m.cfg.AutoPermissions && msg.ev.Type == "permission.asked" {
-			var p struct {
-				ID string `json:"id"`
-			}
-			if decode(msg.ev.Properties, &p) && p.ID != "" {
-				cmds = append(cmds, replyPermissionCmd(m.ctx, m.client, p.ID, "once", ""))
-			}
-		}
-		return m, tea.Batch(cmds...)
+		// Single-event path (unit tests). Production uses sseBatchMsg from listenCmd.
+		return m.applySSEBatch([]opcode42client.SSEEvent{msg.ev})
+
+	case sseBatchMsg:
+		// Plan 08 / opencode sdk.tsx: 16ms batch + delta coalesce. One
+		// Update/rerenderFull per flush — not per token — so a same-session
+		// stream no longer lags opencode by seconds.
+		return m.applySSEBatch(msg.evs)
 
 	case todosLoadedMsg:
 		if msg.err == nil && msg.sessionID == m.cfg.SessionID {
@@ -1864,6 +1817,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.diff.sel >= len(msg.files) {
 			m.diff.sel = 0
 		}
+		m = m.diffScrollToFirstChange()
 		return m, nil
 
 	case ptyConnectedMsg:
@@ -2084,11 +2038,13 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "up", "k", "ctrl+p":
 			if m.modalSel > 0 {
 				m.modalSel--
+				m = m.ensureModalListVisible()
 			}
 			return m, nil
 		case "down", "j", "ctrl+n":
 			if m.modalSel < len(m.discoveredServers)-1 {
 				m.modalSel++
+				m = m.ensureModalListVisible()
 			}
 			return m, nil
 		}
@@ -2101,6 +2057,7 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "up", "k", "ctrl+p":
 		if m.modalSel > 0 {
 			m.modalSel--
+			m = m.ensureModalListVisible()
 		}
 		return m, nil
 	case "down", "j", "ctrl+n":
@@ -2110,6 +2067,7 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.modalSel < m.modalCount()-1 {
 			m.modalSel++
+			m = m.ensureModalListVisible()
 		}
 		return m, nil
 	case "enter":
@@ -2200,6 +2158,10 @@ func (m Model) composerRowCap() int {
 // grows its height to fit the current text (clamped to [1, composerRowCap]).
 // Height is the number of WRAPPED visual rows, so a long line with no newline
 // grows the box just like explicit newlines do.
+//
+// MaxHeight is kept in sync for bubbles DynamicHeight: without it, InsertNewline
+// while height==1 scrolls the viewport to the cursor row, then our SetHeight(2)
+// leaves YOffset sticky and the first line disappears from the frame.
 func (m Model) resizeComposer() Model {
 	innerCol := m.leftColumnWidth()
 	if m.screen == ScreenSession {
@@ -2219,6 +2181,9 @@ func (m Model) resizeComposer() Model {
 	if h < 1 {
 		h = 1
 	}
+	m.input.DynamicHeight = true
+	m.input.MinHeight = 1
+	m.input.MaxHeight = maxRows
 	m.input.SetHeight(h)
 	return m
 }
@@ -2252,27 +2217,27 @@ func visualRows(text string, cols int) int {
 func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "l":
-		m.modal, m.modalSel = modalSessions, 0
+		m = m.openModal(modalSessions, 0)
 		return m, loadSessionsCmd(m.ctx, m.client)
 	case "n":
 		return m, newSessionCmd(m.ctx, m.client)
 	case "m":
-		m.modal, m.modalSel = modalModels, m.modelSelIndex()
+		m = m.openModal(modalModels, m.modelSelIndex())
 		return m, loadProvidersCmd(m.ctx, m.client)
 	case "a":
-		m.modal, m.modalSel = modalAgents, m.agentSelIndex()
+		m = m.openModal(modalAgents, m.agentSelIndex())
 		return m, loadAgentsCmd(m.ctx, m.client)
 	case "g":
-		m.modal, m.modalSel = modalTimeline, 0
+		m = m.openModal(modalTimeline, 0)
 		return m, nil
 	case "s":
-		m.modal, m.modalSel = modalStatus, 0
+		m = m.openModal(modalStatus, 0)
 		return m, nil
 	case "h":
 		// ctrl+x h opens the help overlay (plan 08e §F3) — same target as F1
 		// and /help. The leader is cleared by the caller (handleLeaderKey is
 		// reached only after m.leader is reset to false).
-		m.modal, m.modalSel = modalHelp, 0
+		m = m.openModal(modalHelp, 0)
 		return m, nil
 	case "c":
 		// session_compact / summarize (opencode <leader>c) — plan 08f H1a.
@@ -2287,7 +2252,7 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "p":
-		m.modal, m.modalSel = modalPalette, 0
+		m = m.openModal(modalPalette, 0)
 		return m, nil
 	case "b":
 		m.sidebarHidden = !m.sidebarHidden
@@ -2682,8 +2647,11 @@ func (m Model) View() tea.View {
 	v.AltScreen = true
 	// AllMotion is required for passive hover (plan 08f H4). CellMotion only
 	// reports motion while a button is held (drag), which made modal/
-	// autocomplete row preview unreachable. OPENCODE_DISABLE_MOUSE (plan
-	// 08f H12 / G.14) drops capture entirely instead.
+	// autocomplete row preview unreachable. Mouse capture blocks native
+	// terminal drag-select (plan 08f G.2 known divergence — no opentui
+	// selection model): Shift+drag still selects in most terminals, or use
+	// ctrl+p → "Enable terminal text selection" / OPENCODE_DISABLE_MOUSE
+	// (plan 08f H12 / G.14) to drop capture entirely.
 	v.MouseMode = tea.MouseModeAllMotion
 	if m.mouseDisabled {
 		v.MouseMode = tea.MouseModeNone
