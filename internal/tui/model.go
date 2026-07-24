@@ -608,16 +608,19 @@ func New(cfg Config) Model {
 // own text/placeholder colors (lipgloss leaves those terminal-default, which is
 // unreadable after a light/mono switch). View() paints the palette background
 // behind everything so foreground-only renderers stay legible on any terminal.
+//
+// Plan 08h H1: the textarea fills with BgElev (opencode backgroundElement) so
+// it matches the elevated composer box — not stream Bg — avoiding a
+// white/foreign slab when themes switch (especially light).
 func (m Model) applyTheme(name string, p theme.Palette) Model {
 	m.themeName = name
 	m.styles = theme.New(p)
-	txt := lipgloss.NewStyle().Foreground(p.Fg).Background(p.Bg)
-	ph := lipgloss.NewStyle().Foreground(p.FgGhost).Background(p.Bg)
+	txt := lipgloss.NewStyle().Foreground(p.Fg).Background(p.BgElev)
+	ph := lipgloss.NewStyle().Foreground(p.FgGhost).Background(p.BgElev)
 	// The textarea pads its current/empty line with CursorLine + Base styles; pin
-	// their Bg too so the composer row fills with the theme background rather than
-	// the terminal default (visible as a dark bar on a light terminal). plan 08c Tier 0.
+	// their Bg to BgElev so the composer row matches the elevated box surface.
 	// bubbles v2 routes all of these through the Styles()/SetStyles copy.
-	bg := lipgloss.NewStyle().Background(p.Bg)
+	bg := lipgloss.NewStyle().Background(p.BgElev)
 	st := m.input.Styles()
 	st.Focused.Text, st.Focused.Placeholder = txt, ph
 	st.Blurred.Text, st.Blurred.Placeholder = txt, ph

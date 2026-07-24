@@ -242,9 +242,9 @@ func TestSidebar_CancelledGlyph(t *testing.T) {
 
 	plain := stripANSI(m.sidebarView())
 	if !strings.Contains(plain, "○") {
-		t.Errorf("cancelled child should show ○ in TASKS:\n%s", plain)
+		t.Errorf("cancelled child should show ○ in AGENTS:\n%s", plain)
 	}
 	if !strings.Contains(plain, "✗") {
-		t.Errorf("errored child should show ✗ in TASKS:\n%s", plain)
+		t.Errorf("errored child should show ✗ in AGENTS:\n%s", plain)
 	}
 }

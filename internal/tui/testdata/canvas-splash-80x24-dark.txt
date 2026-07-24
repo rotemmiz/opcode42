@@ -11,7 +11,7 @@
 ┃                                                                               
 ┃  Ask anything... "Fix a TODO in the                                           
 ┃                                                                               
-┃  Build                                                                        
+┃  Build · no model                                                             
                                                      tab agents  ctrl+p commands
                                                                                 
           enter send · ctrl+j newline · ctrl+p commands · ctrl+c quit           

@@ -252,3 +252,17 @@ func TestBareStringToken(t *testing.T) {
 		t.Errorf("lucent-orng Diff.LineNumber (textMuted→darkStep11): got %q, want #808080", lucent.Diff.LineNumber)
 	}
 }
+
+func TestClampLightElevated_NearWhite(t *testing.T) {
+	got := clampLightElevated("#f5f6f7", "#eceef0", "#ffffff")
+	if got == "#ffffff" {
+		t.Fatal("near-white elev should be clamped away from #ffffff")
+	}
+	if isNearWhite(got) {
+		t.Fatalf("clamped elev still near-white: %s", got)
+	}
+	// Non-white elev passes through.
+	if got := clampLightElevated("#f5f6f7", "#eceef0", "#e4e7ea"); got != "#e4e7ea" {
+		t.Fatalf("subtle elev should pass through, got %s", got)
+	}
+}

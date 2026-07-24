@@ -311,7 +311,79 @@ func ParseThemeJSON(data []byte, dark bool) (Palette, error) {
 		Punctuation: Color(get("syntaxPunctuation", string(base.Syntax.Punctuation))),
 	}
 
+	// Plan 08h H1: on light themes, a near-white backgroundElement reads as a
+	// blank page against the stream. Fall back to backgroundPanel (or a tint
+	// of Bg) so elevation stays a subtle lift.
+	if !dark {
+		p.BgElev = Color(clampLightElevated(string(p.Bg), string(p.BgPanel), string(p.BgElev)))
+		p.BgSel = p.BgElev
+	}
+
 	return p, nil
+}
+
+// clampLightElevated returns elev unless it is near-white on a light terminal,
+// in which case it prefers panel, then a darkened shade of bg.
+func clampLightElevated(bg, panel, elev string) string {
+	if !isNearWhite(elev) {
+		return elev
+	}
+	if panel != "" && !isNearWhite(panel) {
+		return panel
+	}
+	if tint := darkenHex(bg, 0.06); tint != "" {
+		return tint
+	}
+	return elev
+}
+
+// isNearWhite reports whether hex is close to #ffffff (composer slab risk).
+func isNearWhite(hex string) bool {
+	r, g, b, ok := parseRGB(hex)
+	if !ok {
+		return false
+	}
+	return r >= 250 && g >= 250 && b >= 250
+}
+
+// parseRGB parses #rgb / #rrggbb into 0–255 channels.
+func parseRGB(hex string) (r, g, b int, ok bool) {
+	h := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(hex)), "#")
+	switch len(h) {
+	case 3:
+		var rv, gv, bv int
+		if _, err := fmt.Sscanf(h, "%1x%1x%1x", &rv, &gv, &bv); err != nil {
+			return 0, 0, 0, false
+		}
+		return rv * 17, gv * 17, bv * 17, true
+	case 6:
+		if _, err := fmt.Sscanf(h, "%02x%02x%02x", &r, &g, &b); err != nil {
+			return 0, 0, 0, false
+		}
+		return r, g, b, true
+	default:
+		return 0, 0, 0, false
+	}
+}
+
+// darkenHex moves an #rrggbb color toward black by fraction (0–1).
+func darkenHex(hex string, fraction float64) string {
+	r, g, b, ok := parseRGB(hex)
+	if !ok {
+		return ""
+	}
+	if fraction < 0 {
+		fraction = 0
+	}
+	if fraction > 1 {
+		fraction = 1
+	}
+	scale := 1 - fraction
+	return fmt.Sprintf("#%02x%02x%02x",
+		int(float64(r)*scale+0.5),
+		int(float64(g)*scale+0.5),
+		int(float64(b)*scale+0.5),
+	)
 }
 
 // normalizeHex strips the alpha byte from an 8-digit #rrggbbaa hex literal and
