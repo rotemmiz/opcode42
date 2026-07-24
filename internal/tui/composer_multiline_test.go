@@ -102,13 +102,15 @@ func TestVisualRows(t *testing.T) {
 
 func TestComposer_AutoGrowClampsAtMax(t *testing.T) {
 	m := New(Config{URL: "http://x"})
-	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 40})
-	for i := 0; i < maxComposerRows+5; i++ { // far more lines than the cap
+	// Height 18 → composerRowCap = max(6, 6) = 6.
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 18})
+	rowCap := m.composerRowCap()
+	for i := 0; i < rowCap+5; i++ { // far more lines than the cap
 		m, _ = step(t, m, key("x"))
 		m, _ = step(t, m, key("ctrl+j"))
 	}
-	if h := m.input.Height(); h != maxComposerRows {
-		t.Fatalf("composer height should clamp at maxComposerRows=%d, got %d", maxComposerRows, h)
+	if h := m.input.Height(); h != rowCap {
+		t.Fatalf("composer height should clamp at composerRowCap=%d, got %d", rowCap, h)
 	}
 }
 

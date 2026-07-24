@@ -52,17 +52,17 @@ func TestStatusBar_ExitMode(t *testing.T) {
 	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 
-	// First ctrl+c arms the guard: status bar shows the Exit chip + hint.
+	// First ctrl+c arms the guard: composer mode line shows Exit + hint row.
 	armed, _ := step(t, m, key("ctrl+c"))
 	if !armed.exiting {
 		t.Fatal("first ctrl+c on empty composer should arm the exit guard")
 	}
-	bar := armed.statusBarView(80)
-	if !strings.Contains(stripANSI(bar), "Exit") {
-		t.Fatalf("armed status bar should show the Exit chip\nbar: %s", stripANSI(bar))
+	view := stripANSI(armed.composerView())
+	if !strings.Contains(view, "Exit") {
+		t.Fatalf("armed composer should show the Exit mode\nview: %s", view)
 	}
-	if !strings.Contains(stripANSI(bar), "press ctrl+c again to exit") {
-		t.Fatalf("armed status bar should show the exit hint\nbar: %s", stripANSI(bar))
+	if !strings.Contains(view, "press ctrl+c again to exit") {
+		t.Fatalf("armed composer should show the exit hint\nview: %s", view)
 	}
 	// The chip's mode color must be red (opencode footer.view.tsx:392-394).
 	if got, want := armed.modeColor(armed.styles.P), armed.styles.P.Red; got != want {
@@ -94,8 +94,8 @@ func TestStatusBar_ExitMode_CancelledByKey(t *testing.T) {
 	if cancelled.exiting {
 		t.Fatal("a non-ctrl+c keypress should cancel the armed exit guard")
 	}
-	if strings.Contains(stripANSI(cancelled.statusBarView(80)), "Exit") {
-		t.Fatal("status bar should drop the Exit chip after the guard is cancelled")
+	if strings.Contains(stripANSI(cancelled.composerView()), "Exit") {
+		t.Fatal("composer should drop the Exit mode after the guard is cancelled")
 	}
 
 	// The exitTickMsg (5s timeout) also cancels the guard.

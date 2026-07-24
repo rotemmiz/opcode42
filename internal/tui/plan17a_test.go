@@ -184,10 +184,11 @@ func TestBuildFooter_ConsistentAcrossPaths(t *testing.T) {
 		t.Fatal("buildFooter returned empty")
 	}
 	plain := stripANSI(footer)
-	if !strings.Contains(plain, "ctrl+p commands") {
-		t.Errorf("buildFooter should contain the status bar marker\n%s", plain)
+	if !strings.Contains(plain, "ctrl+p") || !strings.Contains(plain, "commands") {
+		t.Errorf("buildFooter should contain the prompt hint marker\n%s", plain)
 	}
-	if lipgloss.Height(footer) < 2 {
-		t.Errorf("buildFooter should be at least 2 rows (composer + status), got %d", lipgloss.Height(footer))
+	// Plan 08g: empty composer is pad + textarea + mode + hint (≥3 rows).
+	if lipgloss.Height(footer) < 3 {
+		t.Errorf("buildFooter should be at least 3 rows (composer chrome), got %d", lipgloss.Height(footer))
 	}
 }
