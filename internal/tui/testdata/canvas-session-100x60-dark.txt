@@ -56,5 +56,5 @@
   ┃                                                                                                 
   ┃  Ask anything... "Fix a TODO in the                                                             
   ┃                                                                                                 
-  ┃  Build                                                                                          
+  ┃  Build · no model                                                                               
                                                                        tab agents  ctrl+p commands  

@@ -509,6 +509,8 @@ func (m Model) composerInnerWidth() int {
 }
 
 // composerModeLine is the in-box agent/model row (opencode prompt/index.tsx:1437-1477).
+// Plan 08h H4: always show model · provider[ · variant] when known, else a dim
+// "no model" placeholder so the line is never just the agent name.
 func (m Model) composerModeLine(width int) string {
 	s := m.styles
 	mode := lipgloss.NewStyle().Foreground(m.modeColor(s.P)).Bold(true).Render(m.modeName())
@@ -523,6 +525,8 @@ func (m Model) composerModeLine(width int) string {
 				left += s.Faint.Render(" · ") +
 					lipgloss.NewStyle().Foreground(s.P.Amber).Bold(true).Render(v)
 			}
+		} else {
+			left += s.Faint.Render(" · ") + s.Dim.Render("no model")
 		}
 	}
 	if width < 8 {
