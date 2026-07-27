@@ -14,9 +14,11 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
 </p>
 
-A Go daemon that speaks opencode's wire protocol — so the mobile, TUI, and **unmodified** opencode web/desktop clients all run against it unchanged. Mobile (Android) is the primary client; the Go Bubble Tea TUI is the dogfood vehicle.
+A ground-up, interop-first alternative to opencode: a Go daemon that is wire-compatible with opencode's HTTP+SSE+WebSocket API.
 
-A personal exercise reimplementing opencode from scratch in Go, and shipping the mobile client opencode doesn't have. Wire-compat is the design constraint, not the goal — kept until interop becomes a wall worth breaking.
+opencode is amazing. This is a personal exercise in reimplementing it from scratch in Go — to see how far the rewrite gets, and as a bonus ship the mobile client that opencode is missing.
+
+Wire compatibility is kept deliberately until interop becomes a wall worth breaking.
 
 ## Features
 
