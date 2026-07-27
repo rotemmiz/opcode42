@@ -20,13 +20,43 @@ opencode is amazing. This is a personal exercise in reimplementing it from scrat
 
 Wire compatibility is kept deliberately until interop becomes a wall worth breaking.
 
-## Android client
+## Features
 
-The mobile client is the primary UI. It's a single Compose app that speaks the same opencode
-wire protocol as the web/desktop and Go TUI clients, so it runs against either daemon
-unchanged — mDNS LAN discovery, streaming chat with markdown / syntax-highlighted code /
-word-level diff highlighting, an embedded PTY terminal over WebSocket, push notifications,
-and an adaptive triptych layout that reflows phone → foldable → tablet.
+**Daemon**
+- 131 ops / 113 paths — HTTP/REST, SSE event bus, WebSocket PTY ([opencode contract](https://github.com/sst/opencode/blob/dev/packages/sdk/openapi.json))
+- Basic auth + `?auth_token=`, per-directory instance routing (`x-opencode-directory`)
+- SQLite store (sessions / messages / parts), single static **CGO-free** binary
+- Agent engine: LLM stream + tool loop, 14 built-in tools, permissions & questions
+- Providers: Anthropic, OpenAI
+
+**Ecosystem (opencode-format, unmodified)**
+- MCP clients — stdio + StreamableHTTP/SSE + OAuth
+- LSP servers (go.lsp.dev / jsonrpc2)
+- Agents, commands, rules, skills, providers, plugins loaders
+- Plugin host — Node/Bun sidecar running opencode-format TS plugins
+
+**Mobile (Android, primary client)**
+- mDNS LAN discovery · streaming chat (markdown + syntax highlight + word-level diff)
+- Embedded PTY terminal over WebSocket · FCM push notifications
+- Adaptive triptych: phone → foldable → tablet
+
+**SDKs** — generated from the OpenAPI contract: Go · Kotlin · Swift
+
+**TUI** — Go Bubble Tea v2, pure HTTP+SSE client (dogfood + visual-diff vs opencode TUI)
+
+**Conformance** — self-diff gate vs real opencode; required-green on every API change
+
+## Compatibility
+
+| | opencode | Opcode42 |
+|---|---|---|
+| Wire protocol (REST/SSE/WS) | reference | matches |
+| Config & resource formats | reference | compatible |
+| Web/desktop client | original | runs **unmodified** |
+| Mobile client | — | **Android (primary)** |
+| TUI | original (TS) | Go (Bubble Tea v2) |
+
+## Screenshots
 
 ### Phone
 
@@ -34,7 +64,7 @@ and an adaptive triptych layout that reflows phone → foldable → tablet.
   <a href="docs/screenshots/phone-chat.png"><img src="docs/screenshots/phone-chat.png" width="270" alt="Opcode42 on phone — chat"></a>
 </p>
 <p align="center">
-  <sub>Chat with reasoning blocks, compact tool-call rows, and a one-line composer.</sub>
+  <sub>Chat with reasoning blocks, compact tool-call rows, one-line composer.</sub>
 </p>
 
 ### Foldable
@@ -43,7 +73,7 @@ and an adaptive triptych layout that reflows phone → foldable → tablet.
   <a href="docs/screenshots/foldable-chat.png"><img src="docs/screenshots/foldable-chat.png" width="430" alt="Opcode42 on foldable — in-chat git diff"></a>
 </p>
 <p align="center">
-  <sub>Two-pane at medium width — chat with an inline git diff and the session info panel.</sub>
+  <sub>Two-pane at medium width - chat with inline git diff and session info panel.</sub>
 </p>
 
 ### Tablet
@@ -55,26 +85,21 @@ and an adaptive triptych layout that reflows phone → foldable → tablet.
   <sub>Expanded triptych — sessions rail · chat with streaming tool rows · session info panel.</sub>
 </p>
 
-Build & install instructions in [`android/BUILD.md`](android/BUILD.md); full client docs in
-[`android/README.md`](android/README.md). Engineering plan:
-[`plans/07-client-mobile.md`](plans/07-client-mobile.md); UX overhaul:
-[`plans/15-android-ux-overhaul.md`](plans/15-android-ux-overhaul.md).
+More: [`android/README.md`](android/README.md) · build & install [`android/BUILD.md`](android/BUILD.md) · engineering plan [`plans/07-client-mobile.md`](plans/07-client-mobile.md) · UX overhaul [`plans/15-android-ux-overhaul.md`](plans/15-android-ux-overhaul.md)
 
 ## Architecture
 
 ```
                 ┌─────────────────────────────────────────────┐
-   Mobile  ─────┤   Opcode42 Daemon (Go, single static binary)   │── SQLite (sessions/msgs/parts)
-   (primary) ───┤   - HTTP/REST + SSE bus + WS PTY            │── repo + built-in tools
-   TUI (Go) ────┤   - Auth + directory/instance routing       │── MCP clients (stdio/http/sse)
-   opencode's   │   - Agent engine (LLM stream + tool loop)   │── LSP servers (jsonrpc)
-   web/desktop  │   - Ecosystem loaders                       │
-   (unmodified) │   - Plugin host sidecar (Node/Bun) ◄────────┼── opencode-format TS plugins
+   Mobile  ─────┤   Opcode42 Daemon (Go, static binary)       │── SQLite (sessions/msgs/parts)
+  (primary) ────┤   HTTP/REST + SSE bus + WS PTY              │── repo + built-in tools
+   TUI (Go) ────┤   Auth + per-directory instance routing     │── MCP clients (stdio/http/sse)
+   opencode's   │   Agent engine (LLM stream + tool loop)     │── LSP servers (jsonrpc)
+   web/desktop  │   Ecosystem loaders                         │
+  (unmodified)  │   Plugin host sidecar (Node/Bun) ◄──────────┼── opencode-format TS plugins
                 └─────────────────────────────────────────────┘
-        all clients speak the SAME opencode wire protocol
+                       all clients speak the SAME opencode wire protocol
 ```
-
-All clients — mobile, Go TUI, and unmodified opencode web/desktop — speak the same wire protocol (~113 REST+SSE+WebSocket endpoints).
 
 ## Quick Start
 
@@ -84,12 +109,12 @@ All clients — mobile, Go TUI, and unmodified opencode web/desktop — speak th
 git clone https://github.com/rotemmiz/opcode42
 cd opcode42
 make build          # outputs bin/opcoded
-./bin/opcoded        # flags: --host, --port, --mdns, --version, ...
+./bin/opcoded       # flags: --host, --port, --mdns, --version, ...
 ```
 
 The daemon listens on `localhost:4096` by default. Clients authenticate via HTTP Basic or `?auth_token=base64(user:pass)` and route to per-directory instances using the `x-opencode-directory` header.
 
-By default the daemon binds loopback only. Binding a non-loopback interface (`--host 0.0.0.0`, or `--mdns`, which implies it) **requires** a password — set `OPENCODE_SERVER_PASSWORD` or the daemon refuses to start.
+By default the daemon binds loopback only. Binding a non-loopback interface (`--host 0.0.0.0`, or `--mdns` which implies it) **requires** a password — set `OPENCODE_SERVER_PASSWORD` or the daemon refuses to start.
 
 ## Deployment & Packaging
 
@@ -120,7 +145,15 @@ scripts/run-conformance.sh self
 
 ## Project Status
 
-Early development. The wire protocol conformance harness is the correctness gate. Passing `make selfdiff` clean is required before merging any change that touches an API endpoint.
+| Works | In progress |
+|---|---|
+| Daemon transport, auth, instance routing | Plugin host hardening |
+| Agent engine + 14 built-in tools | Perf head-to-head vs opencode |
+| MCP (stdio/HTTP/SSE) + LSP | Additional providers |
+| Android client (6 feature modules) | TUI visual-parity finish |
+| Conformance self-diff gate | |
+
+Passing `make selfdiff` clean is required before merging any change that touches an API endpoint.
 
 ## License
 
