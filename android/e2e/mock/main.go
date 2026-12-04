@@ -566,7 +566,7 @@ func (f *fixture) terminal(w http.ResponseWriter, r *http.Request, id string) {
 	if err != nil {
 		return
 	}
-	defer socket.CloseNow()
+	defer func() { _ = socket.CloseNow() }()
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
 	select {
