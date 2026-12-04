@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -116,6 +117,7 @@ fun TerminalScreen(
                     onValueChange = { input = it },
                     modifier = Modifier
                         .weight(1f)
+                        .testTag("terminal-input")
                         .background(Color(0xFF2A2A2A))
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     textStyle = TextStyle(

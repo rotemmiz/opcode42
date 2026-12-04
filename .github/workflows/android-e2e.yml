@@ -1,0 +1,95 @@
+name: Android E2E
+
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - "scripts/android-e2e.sh"
+      - ".github/workflows/android-e2e.yml"
+      - "go.mod"
+      - "go.sum"
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "scripts/android-e2e.sh"
+      - ".github/workflows/android-e2e.yml"
+      - "go.mod"
+      - "go.sum"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ANDROID_SERIAL: emulator-5554
+      ANDROID_E2E_RECORD: "1"
+      ANDROID_E2E_SKIP_BUILD: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up the API 35 phone emulator
+        run: |
+          sudo chmod a+rw /dev/kvm
+          system_image='system-images;android-35;google_apis;x86_64'
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' emulator platform-tools "$system_image"
+          echo no | avdmanager create avd --name opcode42-ci --package "$system_image" --device pixel_7
+
+      - name: Build app and test APKs
+        working-directory: android
+        run: ./gradlew -PandroidE2e=true :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
+
+      - name: Run the Android OpenCode fixture suite
+        env:
+          ANDROID_E2E_OUTPUT_DIR: ${{ runner.temp }}/android-e2e
+        run: |
+          mkdir -p "$ANDROID_E2E_OUTPUT_DIR"
+          xvfb-run --auto-servernum --server-args="-screen 0 1280x1600x24" \
+            "$ANDROID_HOME/emulator/emulator" -avd opcode42-ci -port 5554 \
+            -accel on -gpu swiftshader -no-snapshot -no-audio -no-boot-anim \
+            > "$ANDROID_E2E_OUTPUT_DIR/emulator.log" 2>&1 &
+          emulator_job=$!
+          trap 'adb emu kill >/dev/null 2>&1 || kill "$emulator_job" 2>/dev/null || true' EXIT
+
+          for ((i = 0; i < 120; i++)); do
+            booted="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            [[ "$booted" == 1 ]] && break
+            if ! kill -0 "$emulator_job" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          if [[ "$booted" != 1 ]]; then
+            tail -60 "$ANDROID_E2E_OUTPUT_DIR/emulator.log"
+            echo "::error::Android emulator failed to boot"
+            exit 1
+          fi
+
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          scripts/android-e2e.sh
+
+      - name: Upload screen recording and test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-e2e-api35
+          path: |
+            ${{ runner.temp }}/android-e2e/**/*.log
+            ${{ runner.temp }}/android-e2e/**/*.txt
+            ${{ runner.temp }}/android-e2e/**/*.png
+            ${{ runner.temp }}/android-e2e/**/*.mp4
+          if-no-files-found: ignore
+          retention-days: 7

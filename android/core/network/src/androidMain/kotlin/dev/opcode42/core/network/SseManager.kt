@@ -249,42 +249,34 @@ class SseManager @Inject constructor(
      *  - session.status → keyed by sessionID
      *  - message.part.updated → keyed by partID
      *  - lsp.updated → keyed by uri
-     * Also suppress message.part.delta whose part already got a message.part.updated in this batch.
+     * A full part update supersedes earlier deltas for that part. Later deltas extend it.
      */
     private fun coalesce(batch: List<SseEvent>): List<SseEvent> {
-        val latestByKey = linkedMapOf<String, SseEvent>()
+        val seen = mutableSetOf<String>()
         val updatedPartIds = mutableSetOf<String>()
-
-        // Use the loop index for the disambiguating suffix rather than batch.indexOf(event),
-        // which is an O(n) scan per event → O(n²) per flush frame.
-        for ((index, event) in batch.withIndex()) {
+        return batch.asReversed().filter { event ->
             when (event.type) {
                 "session.status" -> {
                     val key = "session.status:" + (event.properties["sessionID"]?.jsonPrimitive?.content ?: "")
-                    latestByKey[key] = event
+                    seen.add(key)
                 }
                 "lsp.updated" -> {
                     val key = "lsp.updated:" + (event.properties["uri"]?.jsonPrimitive?.content ?: "")
-                    latestByKey[key] = event
+                    seen.add(key)
                 }
                 "message.part.updated" -> {
                     // properties = {sessionID, part:{id,...}, time} — part ID is nested.
                     val partId = (event.properties["part"] as? JsonObject)
                         ?.get("id")?.jsonPrimitive?.content ?: ""
-                    val key = "message.part.updated:$partId"
-                    latestByKey[key] = event
                     updatedPartIds.add(partId)
                 }
                 "message.part.delta" -> {
                     // properties = {sessionID, messageID, partID, field, delta}.
                     val partId = event.properties["partID"]?.jsonPrimitive?.content ?: ""
-                    if (partId !in updatedPartIds) {
-                        latestByKey["delta:$partId:$index"] = event
-                    }
+                    partId !in updatedPartIds
                 }
-                else -> latestByKey["${event.type}:$index"] = event
+                else -> true
             }
-        }
-        return latestByKey.values.toList()
+        }.asReversed()
     }
 }

@@ -5,7 +5,6 @@ import dev.opcode42.core.design.theme.*
 import android.Manifest
 import android.content.pm.PackageManager
 import android.util.Base64
-import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -65,16 +65,29 @@ import dev.opcode42.core.model.FilePartInput
 import dev.opcode42.feature.chat.commands.PaletteEntry
 import dev.opcode42.feature.chat.commands.filterByQuery
 import dev.opcode42.feature.chat.commands.parseSlashCommand
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val TAG = "PromptInput"
 private const val MAX_FILE_BYTES = 10 * 1024 * 1024  // 10 MB OOM guard
 private const val MAX_PALETTE_ROWS = 20               // panel scrolls past this
 
 /** Bundles a file part with the human-readable name shown in the chip. */
-private data class PendingAttachment(val part: FilePartInput, val name: String)
+private data class PendingAttachment(val part: FilePartInput, val name: String, val id: UUID = UUID.randomUUID())
+
+private fun InputStream.readAttachment(): ByteArray? {
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    val output = ByteArrayOutputStream()
+    while (output.size() <= MAX_FILE_BYTES) {
+        val count = read(buffer, 0, minOf(buffer.size, MAX_FILE_BYTES - output.size() + 1))
+        if (count < 0) return output.toByteArray()
+        output.write(buffer, 0, count)
+    }
+    return null
+}
 
 // Trailing @-mention token at the caret end: "see @src/ht" → "src/ht".
 private val MentionRegex = Regex("""(?:^|\s)@(\S*)$""")
@@ -126,7 +139,9 @@ fun PromptInput(
         }
     }
     // Mirror the field into the host so the StashSheet can stash the current draft.
-    LaunchedEffect(text) { onDraftChanged(text) }
+    // SideEffect (not LaunchedEffect) avoids cancelling/restarting a coroutine on
+    // every backspace; the host must treat this as a non-observing write.
+    SideEffect { onDraftChanged(text) }
 
     // `/cmd` (and `/cmd args…`) is active while the text starts with a slash and
     // has no newline. The command name (before the first space) drives palette
@@ -157,10 +172,12 @@ fun PromptInput(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
             val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return@launch
-            if (bytes.size > MAX_FILE_BYTES) {
-                Log.w(TAG, "Skipping attachment: ${bytes.size} bytes exceeds 10 MB limit")
+            val stream = context.contentResolver.openInputStream(uri) ?: return@launch
+            val bytes = stream.use { it.readAttachment() }
+            if (bytes == null) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Attachments must be 10 MB or smaller", Toast.LENGTH_SHORT).show()
+                }
                 return@launch
             }
             val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
@@ -265,7 +282,7 @@ fun PromptInput(
             ) {
                 itemsIndexed(
                     pendingAttachments,
-                    key = { _, att -> att.part.url },
+                    key = { _, att -> att.id.toString() },
                 ) { idx, att ->
                     AttachmentChip(
                         name = att.name,
@@ -326,6 +343,7 @@ fun PromptInput(
                 onValueChange = { text = it },
                 modifier = Modifier
                     .weight(1f)
+                    .testTag("chat-prompt")
                     .heightIn(min = 48.dp, max = 200.dp)
                     .padding(vertical = 14.dp),
                 enabled = enabled,
@@ -486,6 +504,7 @@ private fun CommandPanel(entries: List<PaletteEntry>, query: String, onPick: (Pa
                 val focal = index == 0 && entry.enabled
                 val rowModifier = Modifier
                     .fillMaxWidth()
+                    .testTag("chat-command:${entry.name}")
                     .then(if (entry.enabled) Modifier.clickable { onPick(entry) } else Modifier)
                     .focalRow(active = focal)
                     .heightIn(min = 48.dp)

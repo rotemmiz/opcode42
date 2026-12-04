@@ -1,5 +1,6 @@
 package dev.opcode42.app.navigation
 
+import android.net.Uri
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -21,8 +22,6 @@ import dev.opcode42.feature.chat.ui.TasksScreen
 import dev.opcode42.feature.settings.AppPreferences
 import dev.opcode42.feature.settings.ui.SettingsScreen
 import dev.opcode42.feature.terminal.ui.TerminalScreen
-import java.net.URLDecoder
-import java.net.URLEncoder
 
 sealed class Screen(val route: String) {
     data object AddServer : Screen("add_server")
@@ -40,7 +39,7 @@ sealed class Screen(val route: String) {
     data object Settings : Screen("settings")
     data object Terminal : Screen("terminal/{directory}") {
         fun route(directory: String) =
-            "terminal/${URLEncoder.encode(directory, "UTF-8")}"
+            "terminal/${Uri.encode(directory)}"
     }
     data object Tasks : Screen("tasks/{sessionId}") {
         fun route(sessionId: String) = "tasks/$sessionId"
@@ -202,10 +201,7 @@ fun Opcode42NavGraph(
                     navController.navigate(Screen.Terminal.route(directory))
                 },
                 onNavigateToSession = { newSessionId ->
-                    // Navigate to the chat session and pop the draft screen off the back stack
-                    // so the back gesture/button exits the app directly instead of returning to a blank screen.
                     navController.navigate(Screen.Chat.route(newSessionId)) {
-                        popUpTo(Screen.NewChat.route) { inclusive = true }
                         launchSingleTop = true
                     }
                 },
@@ -238,8 +234,7 @@ fun Opcode42NavGraph(
             route = Screen.Terminal.route,
             arguments = listOf(navArgument("directory") { type = NavType.StringType }),
         ) { backStackEntry ->
-            val encodedDir = backStackEntry.arguments?.getString("directory") ?: return@composable
-            val directory = URLDecoder.decode(encodedDir, "UTF-8")
+            val directory = backStackEntry.arguments?.getString("directory") ?: return@composable
             TerminalScreen(
                 directory = directory,
                 onBack = { navController.popBackStack() },

@@ -41,8 +41,9 @@ No product flavors. Two build types (`app/build.gradle.kts`):
 
 ```sh
 ./gradlew test
-./gradlew connectedAndroidTest     # needs a device/emulator
 ```
+
+For full app journeys on a device or visible emulator, run `scripts/android-e2e.sh` from the repository root. See the [Android E2E guide](e2e/README.md) for fixture coverage, live daemon smoke tests, and the Opcode cutover plan.
 
 ## Push notifications (opt-in)
 
