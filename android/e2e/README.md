@@ -9,7 +9,9 @@ ANDROID_SERIAL=emulator-5554 scripts/android-e2e.sh mock opensAndUsesTerminalAnd
 
 On macOS, set `JAVA_HOME=$(/usr/libexec/java_home -v 17)` if your shell selects a different JDK.
 
-The runner uses `adb reverse` to access a loopback-only OpenCode-protocol fixture from the device. Every run gets a fresh fixture, its own port, and an isolated `dev.opcode42.app.e2e` install with clean app data. AndroidX UI Automator drives the installed app through its normal UI, HTTP client, SSE stream and terminal WebSocket. The runner prints the directory containing instrumentation and backend logs, and captures logcat and a device screenshot when a run fails. The emulator stays visible and open.
+AndroidX `AndroidJUnitRunner` runs the Kotlin JUnit tests on the device. AndroidX UI Automator drives the installed app through its normal UI, HTTP client, SSE stream and terminal WebSocket, and interacts with Android system screens.
+
+The shell script starts a fresh, loopback-only OpenCode fixture, connects it to the device with `adb reverse`, installs the test APKs, and invokes `AndroidJUnitRunner`. Each run uses its own port and an isolated `dev.opcode42.app.e2e` install with clean app data. The script prints the output directory for instrumentation and backend logs and captures logcat and a device screenshot on failure. The local emulator stays visible and open.
 
 The fixture scripts responses locally so the suite can exercise user actions and error cases without provider accounts or model variability. A real OpenCode daemon is the reference for protocol compatibility.
 

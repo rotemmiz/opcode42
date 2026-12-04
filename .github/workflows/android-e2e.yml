@@ -55,9 +55,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends libpulse0 libxcb-cursor0 libxkbcommon-x11-0
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0' emulator platform-tools "$ANDROID_SYSTEM_IMAGE"
 
+      - name: Build the app and instrumentation APKs
+        working-directory: android
+        run: ./gradlew -PandroidE2e=true :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
+
       - name: Run the Android OpenCode fixture suite
         env:
           ANDROID_E2E_OUTPUT_DIR: ${{ runner.temp }}/android-e2e
+          ANDROID_E2E_SKIP_BUILD: "1"
         run: |
           export ANDROID_AVD_HOME="$RUNNER_TEMP/android-avds"
           mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_E2E_OUTPUT_DIR"

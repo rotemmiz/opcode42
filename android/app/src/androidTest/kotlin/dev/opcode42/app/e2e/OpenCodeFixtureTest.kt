@@ -198,7 +198,8 @@ class OpenCodeFixtureTest : AndroidJourney() {
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
     @Test
     fun attachesTheSameFileTwiceRemovesOneAndSendsTheOther() {
-        val resolver = InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val resolver = instrumentation.targetContext.contentResolver
         val filename = "e2e-${System.nanoTime().toString().takeLast(5)}.txt"
         val uri = checkNotNull(resolver.insert(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
@@ -219,7 +220,22 @@ class OpenCodeFixtureTest : AndroidJourney() {
                     icon("Show roots")
                     click("Downloads")
                 }
-                clickTarget(file)
+                element(file)
+                val selectionDeadline = SystemClock.uptimeMillis() + 10_000
+                var selected = false
+                while (!selected && SystemClock.uptimeMillis() < selectionDeadline) {
+                    val label = instrumentation.uiAutomation.rootInActiveWindow
+                        ?.findAccessibilityNodeInfosByText(filename)
+                        ?.firstOrNull { node ->
+                            node.text?.toString() == filename &&
+                                node.packageName?.toString()?.endsWith(".documentsui") == true
+                        }
+                    val row = generateSequence(label) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }
+                    selected = row?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    if (!selected) SystemClock.sleep(100)
+                }
+                check(selected) { "DocumentsUI could not select $filename" }
+                element(remove)
                 val deadline = SystemClock.uptimeMillis() + 15_000
                 while (device.findObjects(remove).size != index + 1 && SystemClock.uptimeMillis() < deadline) {
                     SystemClock.sleep(100)

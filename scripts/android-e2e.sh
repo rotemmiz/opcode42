@@ -95,7 +95,11 @@ fi
 "${device[@]}" shell pm clear "$PACKAGE" | grep -qx Success
 
 if [[ "${ANDROID_E2E_RECORD:-0}" == 1 ]]; then
-    "${device[@]}" shell "screenrecord --time-limit 180 --bit-rate 2500000 '$recording_path' & pid=\$!; echo \$pid; wait \$pid" \
+    recording_limit=180
+    if [[ "$("${device[@]}" shell screenrecord --help 2>&1)" == *"remove the time limit"* ]]; then
+        recording_limit=0
+    fi
+    "${device[@]}" shell "screenrecord --time-limit $recording_limit --bit-rate 2500000 '$recording_path' & pid=\$!; echo \$pid; wait \$pid" \
         >"$results/recorder.log" 2>&1 &
     recorder_bridge_pid=$!
     for ((i = 0; i < 50; i++)); do
