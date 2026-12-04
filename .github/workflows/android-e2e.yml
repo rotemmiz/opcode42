@@ -32,7 +32,6 @@ jobs:
       ANDROID_SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
       ANDROID_SERIAL: emulator-5554
       ANDROID_E2E_RECORD: "1"
-      ANDROID_E2E_SKIP_BUILD: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -52,11 +51,9 @@ jobs:
       - name: Set up the API 35 phone emulator
         run: |
           sudo chmod a+rw /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 libxcb-cursor0 libxkbcommon-x11-0
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0' emulator platform-tools "$ANDROID_SYSTEM_IMAGE"
-
-      - name: Build app and test APKs
-        working-directory: android
-        run: ./gradlew -PandroidE2e=true :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
 
       - name: Run the Android OpenCode fixture suite
         env:
@@ -76,7 +73,7 @@ jobs:
 
           xvfb-run --auto-servernum --server-args="-screen 0 1280x1600x24" \
             "$ANDROID_HOME/emulator/emulator" -avd opcode42_ci -port 5554 \
-            -accel on -gpu swiftshader -no-snapshot -no-audio -no-boot-anim \
+            -accel on -gpu swiftshader -cores 2 -memory 2048 -no-snapshot -no-audio -no-boot-anim \
             > "$ANDROID_E2E_OUTPUT_DIR/emulator.log" 2>&1 &
           emulator_job=$!
           trap 'adb emu kill >/dev/null 2>&1 || kill "$emulator_job" 2>/dev/null || true' EXIT
