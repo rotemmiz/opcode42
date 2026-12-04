@@ -25,7 +25,11 @@ jobs:
   android-e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
     env:
+      ANDROID_SYSTEM_IMAGE: system-images;android-35;google_apis;x86_64
       ANDROID_SERIAL: emulator-5554
       ANDROID_E2E_RECORD: "1"
       ANDROID_E2E_SKIP_BUILD: "1"
@@ -48,9 +52,7 @@ jobs:
       - name: Set up the API 35 phone emulator
         run: |
           sudo chmod a+rw /dev/kvm
-          system_image='system-images;android-35;google_apis;x86_64'
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' emulator platform-tools "$system_image"
-          echo no | avdmanager create avd --name opcode42-ci --package "$system_image" --device pixel_7
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' emulator platform-tools "$ANDROID_SYSTEM_IMAGE"
 
       - name: Build app and test APKs
         working-directory: android
@@ -60,9 +62,20 @@ jobs:
         env:
           ANDROID_E2E_OUTPUT_DIR: ${{ runner.temp }}/android-e2e
         run: |
-          mkdir -p "$ANDROID_E2E_OUTPUT_DIR"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/android-avds"
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_E2E_OUTPUT_DIR"
+          printf 'no\n' | avdmanager --verbose create avd --force --name opcode42_ci \
+            --package "$ANDROID_SYSTEM_IMAGE" --device pixel_7 --path "$ANDROID_AVD_HOME/opcode42_ci.avd" \
+            2>&1 | tee "$ANDROID_E2E_OUTPUT_DIR/avd.log"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | tee -a "$ANDROID_E2E_OUTPUT_DIR/avd.log"
+          if ! grep -Fxq opcode42_ci "$ANDROID_E2E_OUTPUT_DIR/avd.log" ||
+             [[ ! -f "$ANDROID_AVD_HOME/opcode42_ci.ini" ]]; then
+            echo "::error::Android virtual device was not created in $ANDROID_AVD_HOME"
+            exit 1
+          fi
+
           xvfb-run --auto-servernum --server-args="-screen 0 1280x1600x24" \
-            "$ANDROID_HOME/emulator/emulator" -avd opcode42-ci -port 5554 \
+            "$ANDROID_HOME/emulator/emulator" -avd opcode42_ci -port 5554 \
             -accel on -gpu swiftshader -no-snapshot -no-audio -no-boot-anim \
             > "$ANDROID_E2E_OUTPUT_DIR/emulator.log" 2>&1 &
           emulator_job=$!
