@@ -57,7 +57,8 @@ jobs:
     # and the Swift SDK (future iOS client).
     # Needs Go (for the 3.1->3.0 downconvert) + a JDK (for openapi-generator) +
     # a Swift toolchain (for the Swift compile gate).
-    runs-on: ubuntu-latest
+    # The Swift 6.0 Linux toolchain is available for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
