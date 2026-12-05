@@ -60,15 +60,15 @@ class OpenCodeFixtureTest : AndroidJourney() {
         see("Fixture reply: Interaction journey")
         send("ask permission once")
         see("Read fixture file")
-        click("Allow once")
+        answerPermission("Allow once")
         see("Permission response: once")
         send("ask permission always")
-        click("Always")
+        answerPermission("Always")
         see("Permission response: always")
         send("ask permission deny")
-        click("Deny")
+        answerPermission("Deny")
         element(By.clazz("android.widget.EditText")).text = "Use a safer operation"
-        click("Send")
+        answerPermission("Send")
         see("Permission response: reject")
         val railExpanded = device.hasObject(By.desc("Collapse navigation"))
         val question = By.res(if (railExpanded) "rail-session-interaction" else "chat-question")
@@ -80,6 +80,28 @@ class OpenCodeFixtureTest : AndroidJourney() {
         send("ask question skip")
         clickTarget(By.text("Skip").hasAncestor(question))
         see("Question skipped")
+    }
+
+    private fun answerPermission(label: String) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        element(By.text(label))
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val root = automation.rootInActiveWindow
+            if (root != null && clickAccessibilityButton(root, label)) return
+            SystemClock.sleep(100)
+        }
+        throw AssertionError("Could not activate permission sheet button $label")
+    }
+
+    private fun clickAccessibilityButton(node: AccessibilityNodeInfo, label: String): Boolean {
+        if (node.text?.toString() == label) {
+            val button = generateSequence(node) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }
+            return button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        }
+        return (0 until node.childCount).any { index ->
+            node.getChild(index)?.let { clickAccessibilityButton(it, label) } == true
+        }
     }
 
     @Test
