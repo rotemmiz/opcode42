@@ -152,9 +152,8 @@ fun ChatScreen(
     // relaunch to read the live state object. Keying on the stable listState would freeze this
     // coroutine onto the first state instance, so scroll-up could never stop the snap.
     LaunchedEffect(stickToBottom) {
-        snapshotFlow {
-            (uiState.messages.size + uiState.optimisticMessages.size) to uiState.pendingQuestions.firstOrNull()?.id
-        }.collect { if (stickToBottom.value) listState.requestScrollToItem(0) }
+        snapshotFlow { uiState.messages.size + uiState.optimisticMessages.size }
+            .collect { if (stickToBottom.value) listState.scrollToItem(0) }
     }
 
     // Show permission sheet if any are pending

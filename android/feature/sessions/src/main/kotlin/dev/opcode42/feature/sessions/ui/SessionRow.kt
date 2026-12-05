@@ -589,6 +589,7 @@ private fun CompactRailRow(
                 onReply = onReply,
                 onSkip = onSkip,
                 modifier = Modifier
+                    .testTag("rail-session-interaction")
                     .graphicsLayer { alpha = progress() }
                     .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                 isReplying = isReplying,
