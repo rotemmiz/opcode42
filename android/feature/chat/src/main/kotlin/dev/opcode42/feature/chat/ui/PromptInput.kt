@@ -48,6 +48,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -390,6 +393,7 @@ fun PromptInput(
 
             // Send — solid circular button, anchored to the far right inside the container.
             val active = busy || canSend
+            val actionLabel = if (busy) "Stop" else "Send"
             Box(
                 modifier = Modifier
                     .padding(end = 6.dp, top = 6.dp, bottom = 6.dp)
@@ -402,7 +406,8 @@ fun PromptInput(
                             else -> Hairline
                         },
                     )
-                    .clickable(enabled = active) {
+                    .semantics { contentDescription = actionLabel }
+                    .clickable(enabled = active, role = Role.Button) {
                         if (busy) {
                             onStop()
                         } else {
@@ -417,7 +422,7 @@ fun PromptInput(
             ) {
                 Icon(
                     if (busy) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
-                    contentDescription = if (busy) "Stop" else "Send",
+                    contentDescription = null,
                     tint = if (active) OnPrimary else OnSurfaceFaint,
                     modifier = Modifier.size(20.dp),
                 )
@@ -580,6 +585,7 @@ private fun MentionPanel(files: List<String>, query: String, onPick: (String) ->
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .testTag("chat-file-mention:$path")
                         .clickable { onPick(path) }
                         .focalRow(active = index == 0)
                         .heightIn(min = 44.dp)

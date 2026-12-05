@@ -48,7 +48,7 @@ class OpenCodeFixtureTest : AndroidJourney() {
         send("verify picks")
         see("Fixture reply: fixture/fixture-model/high/plan")
         prompt.text = "look at @REA"
-        click("README.md")
+        clickTarget(By.res("chat-file-mention:README.md").clickable(true))
         assertTrue(prompt.text.contains("look at @README.md"))
         icon("Send")
         see("Fixture reply: look at @README.md")
@@ -71,12 +71,13 @@ class OpenCodeFixtureTest : AndroidJourney() {
         click("Send")
         see("Permission response: reject")
         send("ask question choice")
-        see("Choose a fixture colour")
-        click("Blue", substring = true)
-        click("Submit")
+        val question = By.res("chat-question")
+        element(By.text("Choose a fixture colour").hasAncestor(question))
+        clickTarget(By.textContains("Blue").hasAncestor(question))
+        clickTarget(By.text("Submit").hasAncestor(question))
         see("Question response: Blue")
         send("ask question skip")
-        click("Skip")
+        clickTarget(By.text("Skip").hasAncestor(question))
         see("Question skipped")
     }
 
@@ -157,8 +158,14 @@ class OpenCodeFixtureTest : AndroidJourney() {
         send("Review fixture tools")
         see("Fixture markdown heading")
         see("println(42)", substring = true)
-        click("Todos", substring = true)
-        click("Open tasks board")
+        val railTasks = By.desc("Tasks")
+        if (device.hasObject(railTasks)) {
+            see("Review Android fixture")
+            clickTarget(railTasks)
+        } else {
+            click("Todos", substring = true)
+            click("Open tasks board")
+        }
         see("Tasks")
         see("Review Android fixture")
         see("Write release notes")
@@ -174,6 +181,8 @@ class OpenCodeFixtureTest : AndroidJourney() {
         click("Dark")
         see("Dark")
         click("Dynamic color (Material You)")
+        val serversSection = By.res("settings-section:Servers")
+        if (device.hasObject(serversSection)) clickTarget(serversSection)
         click("Add Server")
         val secondUrl = url.replace("127.0.0.1", "localhost")
         field("server-url").text = secondUrl

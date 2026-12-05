@@ -76,7 +76,8 @@ fun ChatScreen(
     onOpenTasksBoard: () -> Unit = {},
     applySystemInsets: Boolean = true,
     isMultiPane: Boolean = false,
-    onOpenNavRail: () -> Unit = {},
+    onToggleNavRail: () -> Unit = {},
+    onOpenSessions: () -> Unit = onToggleNavRail,
     attentionBadge: Boolean = false,
     showInfoToggle: Boolean = false,
     infoPanelOpen: Boolean = true,
@@ -151,8 +152,9 @@ fun ChatScreen(
     // relaunch to read the live state object. Keying on the stable listState would freeze this
     // coroutine onto the first state instance, so scroll-up could never stop the snap.
     LaunchedEffect(stickToBottom) {
-        snapshotFlow { uiState.messages.size + uiState.optimisticMessages.size }
-            .collect { if (stickToBottom.value) listState.scrollToItem(0) }
+        snapshotFlow {
+            (uiState.messages.size + uiState.optimisticMessages.size) to uiState.pendingQuestions.firstOrNull()?.id
+        }.collect { if (stickToBottom.value) listState.requestScrollToItem(0) }
     }
 
     // Show permission sheet if any are pending
@@ -210,7 +212,7 @@ fun ChatScreen(
         override val hasDirectory: Boolean get() = sessionDirectory != null
         override val hasVariants: Boolean get() = currentModelVariants.isNotEmpty()
         override fun newSession() = onNewSession()
-        override fun openSessions() = onOpenNavRail()
+        override fun openSessions() = onOpenSessions()
         override fun openModelPicker() { pickerTarget = PickerTarget.MODEL }
         override fun openVariantPicker() { pickerTarget = PickerTarget.VARIANT }
         override fun openAgentPicker() { pickerTarget = PickerTarget.AGENT }
@@ -318,7 +320,7 @@ fun ChatScreen(
                     // drawer on phones, inline rail on wider windows); system back returns
                     // to the home draft. A badge appears when a *background* session
                     // needs the user (pending permission/question).
-                    IconButton(onClick = onOpenNavRail, modifier = Modifier.size(42.dp)) {
+                    IconButton(onClick = onToggleNavRail, modifier = Modifier.size(42.dp)) {
                         BadgedBox(
                             badge = { if (attentionBadge) Badge(containerColor = Secondary) },
                         ) {
@@ -576,6 +578,7 @@ fun ChatScreen(
                                         viewModel.rejectQuestion(pendingQuestion!!.id)
                                     },
                                     isReplying = replyingQuestion == pendingQuestion!!.id,
+                                    modifier = Modifier.testTag("chat-question"),
                                     pendingCount = uiState.pendingQuestions.size,
                                 )
                             }

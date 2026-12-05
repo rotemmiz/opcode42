@@ -256,6 +256,12 @@ fun AdaptiveChatScreen(
             LeftRailMode.InlinePush -> railOpen = !railOpen
         }
     }
+    val showMenu: () -> Unit = {
+        when (layout.leftRailMode) {
+            LeftRailMode.Overlay -> scope.launch { drawerState.open() }
+            LeftRailMode.InlinePush -> railOpen = true
+        }
+    }
 
     // onSelect runs when a session/new-session is chosen (it may keep a persistent rail
     // open); onCollapse runs only for the explicit collapse chevron (it always closes);
@@ -355,7 +361,8 @@ fun AdaptiveChatScreen(
             onOpenTasksBoard = onOpenTasksBoard,
             applySystemInsets = false,
             isMultiPane = !layout.singlePane,
-            onOpenNavRail = toggleMenu,
+            onToggleNavRail = toggleMenu,
+            onOpenSessions = showMenu,
             attentionBadge = needsAttentionElsewhere,
             showInfoToggle = layout.showRightPanel,
             infoPanelOpen = infoPanelOpen,
