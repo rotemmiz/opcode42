@@ -74,11 +74,6 @@ jobs:
             exit 1
           fi
 
-          # Keep the Pixel 7 layout in dp and render fewer pixels in software.
-          avd_config="$ANDROID_AVD_HOME/opcode42_ci.avd/config.ini"
-          sed -i -E '/^hw\.lcd\.(width|height|density)[[:space:]]*=/d' "$avd_config"
-          printf '%s\n' 'hw.lcd.width=720' 'hw.lcd.height=1600' 'hw.lcd.density=280' >> "$avd_config"
-
           xvfb-run --auto-servernum --server-args="-screen 0 1280x1600x24" \
             "$ANDROID_HOME/emulator/emulator" -avd opcode42_ci -port 5554 \
             -accel on -gpu swiftshader -cores 2 -memory 2048 -no-snapshot -no-audio -no-boot-anim \
