@@ -15,7 +15,7 @@ The shell script starts a fresh, loopback-only OpenCode fixture, connects it to 
 
 The fixture scripts responses locally so the suite can exercise user actions and error cases without provider accounts or model variability. A real OpenCode daemon is the reference for protocol compatibility.
 
-GitHub Actions runs the fixture suite for Android changes on an API 35 phone emulator in a virtual display. Open the **Android E2E** workflow run and download the **android-e2e-api35** artifact to replay the Android screen and inspect the test logs. For a local recording, run the suite with `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed output directory.
+GitHub Actions boots an API 35 phone emulator in a virtual display while Gradle builds the APKs. The fixture suite starts when both are ready. Open the **Android E2E** workflow run and download the **android-e2e-api35** artifact to replay the Android screen and inspect the test logs. For a local recording, run the suite with `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed output directory.
 
 | Area | Automated device journeys |
 | --- | --- |

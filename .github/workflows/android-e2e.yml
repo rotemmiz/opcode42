@@ -57,11 +57,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libpulse0 libxcb-cursor0 libxkbcommon-x11-0
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0' emulator platform-tools "$ANDROID_SYSTEM_IMAGE"
 
-      - name: Build the app and instrumentation APKs
-        working-directory: android
-        run: ./gradlew -PandroidE2e=true :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
-
-      - name: Run the Android OpenCode fixture suite
+      - name: Boot the emulator, build APKs, and run the fixture suite
         env:
           ANDROID_E2E_OUTPUT_DIR: ${{ runner.temp }}/android-e2e
           ANDROID_E2E_SKIP_BUILD: "1"
@@ -90,6 +86,9 @@ jobs:
           emulator_job=$!
           trap 'adb emu kill >/dev/null 2>&1 || kill "$emulator_job" 2>/dev/null || true' EXIT
 
+          echo "Building the app and instrumentation APKs while the emulator boots"
+          (cd android && ./gradlew -PandroidE2e=true :app:assembleDebug :app:assembleDebugAndroidTest --console=plain)
+
           for ((i = 0; i < 120; i++)); do
             booted="$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
             [[ "$booted" == 1 ]] && break
@@ -102,6 +101,7 @@ jobs:
             exit 1
           fi
 
+          echo "APK build and emulator boot complete"
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           scripts/android-e2e.sh
