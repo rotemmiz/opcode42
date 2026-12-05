@@ -3,12 +3,12 @@ package dev.opcode42.core.model
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
-/** A provider/model pair — the shape POST /session/{id}/message accepts as `model`. */
+/** A selected model and optional variant. The prompt endpoint sends the variant separately. */
 @Serializable
 data class ModelRef(
     val providerID: String,
     val modelID: String,
-    /** Selected variant id for the model (opencode `model.variant`); null = the model's default. */
+    /** Selected variant id for the model. Null uses the model's default. */
     val variant: String? = null,
 )
 

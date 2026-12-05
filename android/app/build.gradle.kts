@@ -6,6 +6,8 @@ plugins {
     alias(libs.plugins.compose.compiler)
 }
 
+val e2eBuild = providers.gradleProperty("androidE2e").map(String::toBoolean).orElse(false)
+
 android {
     namespace = "dev.opcode42.app"
     compileSdk = 35
@@ -16,6 +18,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -25,7 +28,7 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {
-            applicationIdSuffix = ".debug"
+            applicationIdSuffix = if (e2eBuild.get()) ".e2e" else ".debug"
             versionNameSuffix = "-debug"
         }
     }
@@ -72,4 +75,7 @@ dependencies {
     debugImplementation(libs.compose.ui.test.manifest)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.uiautomator)
 }

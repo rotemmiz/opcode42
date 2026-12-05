@@ -67,8 +67,8 @@ class Opcode42Client @Inject constructor(
                 put("model", buildJsonObject {
                     put("providerID", it.providerID)
                     put("modelID", it.modelID)
-                    it.variant?.let { v -> put("variant", v) }
                 })
+                it.variant?.let { variant -> put("variant", variant) }
             }
             agent?.let { put("agent", it) }
             put("parts", buildJsonArray {
@@ -203,11 +203,12 @@ class Opcode42Client @Inject constructor(
 
     /**
      * Creates a new PTY session on the server.
-     * POST /pty with {"directory": dir} → PtyInfo
+     * POST /pty with {"cwd": dir} → PtyInfo, scoped to the same server instance as the chat.
      */
     suspend fun createPty(directory: String): PtyInfo = transport.post(
         path = "/pty",
-        body = buildJsonObject { put("directory", directory) },
+        body = buildJsonObject { put("cwd", directory) },
+        directory = directory,
     ) { json ->
         val obj = json.jsonObject
         PtyInfo(
@@ -226,7 +227,7 @@ class Opcode42Client @Inject constructor(
      * full replay — the server default); pass the last cursor seen on reconnect to
      * avoid re-replaying the whole buffer (`internal/server/pty_ws.go` parseCursor).
      */
-    fun connectPty(ptyId: String, authToken: String, cursor: Long? = null): PtyClient {
+    fun connectPty(ptyId: String, authToken: String, cursor: Long? = null, directory: String? = null): PtyClient {
         val base = transport.requireBaseUrl()
         // Replace http(s):// with ws(s)://
         val wsBase = base
@@ -235,6 +236,7 @@ class Opcode42Client @Inject constructor(
         val url = buildString {
             append("$wsBase/pty/$ptyId/connect?auth_token=${HttpTransport.enc(authToken)}")
             if (cursor != null) append("&cursor=$cursor")
+            directory?.let { append("&directory=${HttpTransport.enc(it)}") }
         }
         val output = Channel<String>(Channel.UNLIMITED)
         val cursorCh = Channel<Long>(Channel.CONFLATED)
@@ -249,7 +251,7 @@ class Opcode42Client @Inject constructor(
      * (`internal/pty/pty.go` UpdateInput / Size, mirrors opencode `pty/index.ts:80-90`).
      * Best-effort: the keyboard-driven mobile terminal sends this on layout changes.
      */
-    suspend fun resizePty(ptyId: String, rows: Int, cols: Int) = transport.put(
+    suspend fun resizePty(ptyId: String, rows: Int, cols: Int, directory: String? = null) = transport.put(
         path = "/pty/$ptyId",
         body = buildJsonObject {
             put("size", buildJsonObject {
@@ -257,6 +259,7 @@ class Opcode42Client @Inject constructor(
                 put("cols", cols)
             })
         },
+        directory = directory,
     ) { _ -> Unit }
 
     // ─── Diff ─────────────────────────────────────────────────────────────────

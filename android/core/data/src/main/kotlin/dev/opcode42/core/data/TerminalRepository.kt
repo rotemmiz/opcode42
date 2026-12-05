@@ -13,8 +13,8 @@ import javax.inject.Singleton
  */
 interface TerminalRepository {
     suspend fun createPty(directory: String): Result<PtyInfo>
-    fun connectPty(ptyId: String, authToken: String, cursor: Long?): PtyClient
-    suspend fun resizePty(ptyId: String, rows: Int, cols: Int): Result<Unit>
+    fun connectPty(ptyId: String, authToken: String, cursor: Long?, directory: String): PtyClient
+    suspend fun resizePty(ptyId: String, rows: Int, cols: Int, directory: String): Result<Unit>
 }
 
 @Singleton
@@ -25,9 +25,9 @@ class DefaultTerminalRepository @Inject constructor(
     override suspend fun createPty(directory: String): Result<PtyInfo> =
         resultOf { client.createPty(directory) }
 
-    override fun connectPty(ptyId: String, authToken: String, cursor: Long?): PtyClient =
-        client.connectPty(ptyId, authToken, cursor)
+    override fun connectPty(ptyId: String, authToken: String, cursor: Long?, directory: String): PtyClient =
+        client.connectPty(ptyId, authToken, cursor, directory)
 
-    override suspend fun resizePty(ptyId: String, rows: Int, cols: Int): Result<Unit> =
-        resultOf { client.resizePty(ptyId, rows, cols) }
+    override suspend fun resizePty(ptyId: String, rows: Int, cols: Int, directory: String): Result<Unit> =
+        resultOf { client.resizePty(ptyId, rows, cols, directory) }
 }

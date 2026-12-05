@@ -17,9 +17,9 @@ class AuthInterceptor @Inject constructor(
     override fun intercept(chain: Interceptor.Chain): Response {
         val conn = connectionProvider.active ?: return chain.proceed(chain.request())
         val cfg = conn.http
-        val req = if (cfg.username != null && cfg.password != null) {
+        val req = if (!cfg.password.isNullOrEmpty()) {
             chain.request().newBuilder()
-                .header("Authorization", Credentials.basic(cfg.username, cfg.password))
+                .header("Authorization", Credentials.basic(cfg.basicAuthUsername, cfg.password))
                 .build()
         } else {
             chain.request()

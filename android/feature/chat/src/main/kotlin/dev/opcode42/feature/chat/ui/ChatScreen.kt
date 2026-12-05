@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Delete
@@ -38,6 +39,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -73,7 +76,8 @@ fun ChatScreen(
     onOpenTasksBoard: () -> Unit = {},
     applySystemInsets: Boolean = true,
     isMultiPane: Boolean = false,
-    onOpenNavRail: () -> Unit = {},
+    onToggleNavRail: () -> Unit = {},
+    onOpenSessions: () -> Unit = onToggleNavRail,
     attentionBadge: Boolean = false,
     showInfoToggle: Boolean = false,
     infoPanelOpen: Boolean = true,
@@ -191,13 +195,15 @@ fun ChatScreen(
     var showDiffViewer by remember { mutableStateOf(false) }
     var showTimelineSheet by remember { mutableStateOf(false) }
     var showStashSheet by remember { mutableStateOf(false) }
-    // The composer's current text, mirrored from PromptInput so the StashSheet can
-    // stash it ("Add current") without hoisting the field's voice/attachment state.
-    var composerDraft by remember { mutableStateOf("") }
+    // Mirrored from PromptInput for StashSheet "Add current". Held WITHOUT `by`
+    // so typing never invalidates ChatScreen — the provider is only read inside
+    // the sheet's click handler (same pattern as AdaptiveChatScreen's railProgress).
+    val composerDraft = remember { mutableStateOf("") }
     // Outbound channel: a draft loaded from the StashSheet flows back into the
     // composer. Cleared (→ null) by PromptInput once applied.
     var stashLoadDraft by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
 
     // Capability surface for the `/` palette's built-in actions. Recreated each
     // recomposition so it always closes over the current session state/callbacks.
@@ -205,11 +211,14 @@ fun ChatScreen(
         override val hasDirectory: Boolean get() = sessionDirectory != null
         override val hasVariants: Boolean get() = currentModelVariants.isNotEmpty()
         override fun newSession() = onNewSession()
-        override fun openSessions() = onOpenNavRail()
+        override fun openSessions() = onOpenSessions()
         override fun openModelPicker() { pickerTarget = PickerTarget.MODEL }
         override fun openVariantPicker() { pickerTarget = PickerTarget.VARIANT }
         override fun openAgentPicker() { pickerTarget = PickerTarget.AGENT }
-        override fun openStash() { showStashSheet = true }
+        override fun openStash() {
+            focusManager.clearFocus()
+            showStashSheet = true
+        }
         override fun openTerminal() { sessionDirectory?.let { onOpenTerminal(it) } }
         override fun openInfo() { showInfoSheet = true }
         override fun openDiffViewer() { showDiffViewer = true }
@@ -221,9 +230,7 @@ fun ChatScreen(
         override fun archiveSession() { showArchiveConfirm = true }
         override fun deleteSession() { showDeleteConfirm = true }
     }
-    // Rebuilt only when the inputs the list depends on change (daemon commands +
-    // directory availability), not on every streaming recomposition.
-    val paletteEntries = remember(commands, sessionDirectory) {
+    val paletteEntries = remember(commands, sessionDirectory, currentModelVariants.isNotEmpty()) {
         buildPaletteEntries(builtinCommands, commands, commandActions)
     }
 
@@ -289,7 +296,7 @@ fun ChatScreen(
                 },
                 externalDraft = stashLoadDraft,
                 onExternalDraftConsumed = { stashLoadDraft = null },
-                onDraftChanged = { composerDraft = it },
+                onDraftChanged = { composerDraft.value = it },
             )
         }
     }
@@ -312,7 +319,7 @@ fun ChatScreen(
                     // drawer on phones, inline rail on wider windows); system back returns
                     // to the home draft. A badge appears when a *background* session
                     // needs the user (pending permission/question).
-                    IconButton(onClick = onOpenNavRail, modifier = Modifier.size(42.dp)) {
+                    IconButton(onClick = onToggleNavRail, modifier = Modifier.size(42.dp)) {
                         BadgedBox(
                             badge = { if (attentionBadge) Badge(containerColor = Secondary) },
                         ) {
@@ -333,7 +340,7 @@ fun ChatScreen(
                                 color = OnSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier.weight(1f, fill = false).testTag("chat-title"),
                             )
                             Spinner(
                                 visible = uiState.sessionStatus == "busy",
@@ -416,15 +423,19 @@ fun ChatScreen(
                             Icon(Icons.Default.Info, contentDescription = "Session info", tint = OnSurfaceVariant, modifier = Modifier.size(20.dp))
                         }
                     }
-                    // No overflow actions on a draft — there's no session to rename/fork/share/delete yet.
-                    if (!isDraft) Box {
+                    Box {
                         IconButton(onClick = { showOverflow = true }, modifier = Modifier.size(42.dp)) {
                             Icon(Icons.Default.MoreVert, contentDescription = "More", tint = OnSurfaceVariant, modifier = Modifier.size(20.dp))
                         }
                         OverflowMenu(
                             expanded = showOverflow,
                             onDismiss = { showOverflow = false },
+                            isDraft = isDraft,
                             isShared = uiState.session?.share != null,
+                            onStash = {
+                                showOverflow = false
+                                commandActions.openStash()
+                            },
                             onTerminal = sessionDirectory?.let { dir ->
                                 { showOverflow = false; onOpenTerminal(dir) }
                             },
@@ -467,13 +478,13 @@ fun ChatScreen(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                // Apply only top/start/end padding to the Row so the right info panel's
-                // background extends to the screen bottom edge (full-bleed). The bottom
-                // inset is handled per-pane: the stream column hosts the composer (which
-                // already applies ime+navBars padding), and the info panel applies its own
-                // navigationBarsPadding so content clears the gesture bar while the fill
-                // runs edge-to-edge.
-                .padding(top = padding.calculateTopPadding()),
+                // On phones the bottom bar includes the composer and its IME padding.
+                // In multi-pane mode the composer is inside the stream column and the
+                // info pane handles its own bottom inset.
+                .padding(
+                    top = padding.calculateTopPadding(),
+                    bottom = if (isMultiPane) 0.dp else padding.calculateBottomPadding(),
+                ),
         ) {
             // Multi-pane: (stream + composer) · sidebar, UNDER a top bar that spans the
             // chat area only (the rail lives outside, beside the chat, so the bar stops at
@@ -566,6 +577,7 @@ fun ChatScreen(
                                         viewModel.rejectQuestion(pendingQuestion!!.id)
                                     },
                                     isReplying = replyingQuestion == pendingQuestion!!.id,
+                                    modifier = Modifier.testTag("chat-question"),
                                     pendingCount = uiState.pendingQuestions.size,
                                 )
                             }
@@ -784,7 +796,7 @@ fun ChatScreen(
         if (showStashSheet) {
             StashSheet(
                 store = viewModel.stash,
-                composerDraftProvider = { composerDraft },
+                composerDraftProvider = { composerDraft.value },
                 onLoad = { draft -> stashLoadDraft = draft },
                 onDismiss = { showStashSheet = false },
             )
@@ -796,7 +808,9 @@ fun ChatScreen(
 private fun OverflowMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
+    isDraft: Boolean,
     isShared: Boolean,
+    onStash: () -> Unit,
     onTerminal: (() -> Unit)? = null,
     onRename: () -> Unit,
     onFork: () -> Unit,
@@ -811,6 +825,13 @@ private fun OverflowMenu(
         containerColor = SurfaceContainerHigh,
         modifier = Modifier.border(androidx.compose.foundation.BorderStroke(1.dp, Hairline), MaterialTheme.shapes.extraSmall)
     ) {
+        DropdownMenuItem(
+            text = { Text("Stashed drafts", color = OnSurface, fontFamily = Opcode42Mono, fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Default.BookmarkBorder, contentDescription = null, tint = OnSurfaceVariant, modifier = Modifier.size(16.dp)) },
+            onClick = onStash,
+        )
+        if (isDraft) return@DropdownMenu
+        HorizontalDivider(color = Hairline)
         onTerminal?.let { open ->
             DropdownMenuItem(
                 text = { Text("Open terminal", color = OnSurface, fontFamily = Opcode42Mono, fontSize = 13.sp) },

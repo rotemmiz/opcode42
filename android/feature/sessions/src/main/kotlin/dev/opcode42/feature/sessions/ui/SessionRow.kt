@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -420,6 +421,7 @@ private fun CompactRailRow(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = RailRowBand)
+                .testTag("session-row:${session.id}")
                 // Clip the open content (laid out at the full open width) to the live rail width, so
                 // the title resizes off the right edge as the rail narrows instead of overflowing.
                 .clipToBounds()
@@ -587,6 +589,7 @@ private fun CompactRailRow(
                 onReply = onReply,
                 onSkip = onSkip,
                 modifier = Modifier
+                    .testTag("rail-session-interaction")
                     .graphicsLayer { alpha = progress() }
                     .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                 isReplying = isReplying,

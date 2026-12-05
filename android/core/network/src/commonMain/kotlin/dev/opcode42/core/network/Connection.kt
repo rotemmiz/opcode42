@@ -23,4 +23,6 @@ data class HttpConfig(
     val url: String,
     val username: String? = null,
     val password: String? = null,
-)
+) {
+    val basicAuthUsername: String get() = username?.takeIf { it.isNotBlank() } ?: "opencode"
+}

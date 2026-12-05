@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -75,7 +76,7 @@ fun AddServerScreen(
                     placeholder = { Text("http://192.168.1.10:4096") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("server-url"),
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -85,7 +86,7 @@ fun AddServerScreen(
                     onValueChange = { username = it },
                     label = { Text("Username (optional)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("server-username"),
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -97,7 +98,7 @@ fun AddServerScreen(
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("server-password"),
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -107,7 +108,7 @@ fun AddServerScreen(
                     onValueChange = { displayName = it },
                     label = { Text("Display name (optional)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("server-name"),
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -118,7 +119,7 @@ fun AddServerScreen(
                     label = { Text("Working directory (optional)") },
                     placeholder = { Text("Leave blank to see all projects") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("server-directory"),
                 )
 
                 // Nearby servers (mDNS) — M3 ListItems; tap to autofill the URL field.
@@ -185,7 +186,7 @@ fun AddServerScreen(
                             onNavigateBack()
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("add-server-submit"),
                     enabled = url.isNotBlank(),
                 ) {
                     Text("Add Server")

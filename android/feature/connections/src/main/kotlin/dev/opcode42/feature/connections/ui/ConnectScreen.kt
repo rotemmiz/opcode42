@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -76,7 +77,7 @@ fun ConnectScreen(
                     placeholder = { Text("http://192.168.1.10:4096") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("server-url"),
                 )
 
                 ListItem(
@@ -94,7 +95,7 @@ fun ConnectScreen(
                         onValueChange = { username = it },
                         label = { Text("Username (optional)") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag("server-username"),
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -104,7 +105,7 @@ fun ConnectScreen(
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag("server-password"),
                     )
                     Spacer(Modifier.height(8.dp))
                 }

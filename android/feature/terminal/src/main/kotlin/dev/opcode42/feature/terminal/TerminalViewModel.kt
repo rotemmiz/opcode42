@@ -30,6 +30,7 @@ class TerminalViewModel @Inject constructor(
 
     /** PTY session id, kept so we can resize and reconnect to the same shell. */
     private var ptyId: String? = null
+    private var ptyDirectory: String? = null
     /** Last server cursor seen (UTF-16 code units) — used to resume on reconnect. */
     @Volatile private var lastCursor: Long? = null
 
@@ -55,18 +56,23 @@ class TerminalViewModel @Inject constructor(
 
     fun connect(directory: String) {
         if (connectJob?.isActive == true) return // already connected/connecting
+        ptyDirectory = directory
         connectJob = viewModelScope.launch {
             try {
                 // 1. Create the PTY session once; reuse its id across reconnects.
                 val id = ptyId ?: terminalRepo.createPty(directory).getOrThrow().id.also { ptyId = it }
+                sendResize()
 
-                // 2. Build the auth token: base64(user:pass) or base64(:token).
+                // 2. Use the same Basic credentials as the REST and SSE requests.
                 val conn = connectionManager.active
                     ?: run { Log.e("TerminalVM", "No active connection"); return@launch }
-                val authToken = buildAuthToken(conn.http.username, conn.http.password)
+                val authToken = conn.http.password?.takeIf(String::isNotEmpty)?.let { password ->
+                    val credentials = "${conn.http.basicAuthUsername}:$password"
+                    Base64.encodeToString(credentials.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                }.orEmpty()
 
                 // 3. Connect the WebSocket, resuming from the last cursor if any.
-                val pc = terminalRepo.connectPty(id, authToken, lastCursor)
+                val pc = terminalRepo.connectPty(id, authToken, lastCursor, directory)
                 ptyClient = pc
                 _connected.value = true
 
@@ -91,15 +97,6 @@ class TerminalViewModel @Inject constructor(
         }
     }
 
-    private fun buildAuthToken(username: String?, password: String?): String {
-        val raw = when {
-            username != null && password != null -> "$username:$password"
-            password != null -> ":$password"
-            else -> return ""
-        }
-        return Base64.encodeToString(raw.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-    }
-
     private fun bumpRevision() {
         revision += 1
     }
@@ -109,19 +106,30 @@ class TerminalViewModel @Inject constructor(
         ptyClient?.send(text.toByteArray(Charsets.UTF_8))
     }
 
-    /** Last size reported to the daemon — guards against redundant PUT /pty calls. */
-    private var lastSize: Pair<Int, Int>? = null
+    private var viewport: Pair<Int, Int>? = null
+    private var resizeJob: Job? = null
 
     /** Reports the visible terminal size to the daemon so wrapping matches the view. */
     fun resize(rows: Int, cols: Int) {
-        val id = ptyId ?: return
         if (rows <= 0 || cols <= 0) return
         val size = rows to cols
-        if (size == lastSize) return // IME/scroll re-layouts fire identical sizes; skip
-        lastSize = size
-        viewModelScope.launch {
-            terminalRepo.resizePty(id, rows, cols)
-                .onFailure { Log.w("TerminalVM", "resize failed", it) }
+        if (size == viewport) return
+        viewport = size
+        sendResize()
+    }
+
+    private fun sendResize() {
+        val id = ptyId ?: return
+        val directory = ptyDirectory ?: return
+        if (resizeJob?.isActive == true) return
+        resizeJob = viewModelScope.launch {
+            var sentSize: Pair<Int, Int>? = null
+            while (viewport != sentSize) {
+                val size = viewport ?: break
+                terminalRepo.resizePty(id, size.first, size.second, directory)
+                    .onFailure { Log.w("TerminalVM", "resize failed", it) }
+                sentSize = size
+            }
         }
     }
 

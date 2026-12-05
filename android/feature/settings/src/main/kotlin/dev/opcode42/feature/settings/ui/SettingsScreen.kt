@@ -20,8 +20,10 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -104,7 +106,7 @@ private fun TwoPaneSettings(
     onNavigateBack: () -> Unit,
     onAddServer: () -> Unit,
 ) {
-    var selectedSection by remember { mutableStateOf(SettingsSection.Appearance) }
+    var selectedSection by rememberSaveable { mutableStateOf(SettingsSection.Appearance) }
 
     Scaffold(
         topBar = {
@@ -147,7 +149,9 @@ private fun TwoPaneSettings(
                             containerColor = if (selected) MaterialTheme.colorScheme.surfaceContainer
                             else MaterialTheme.colorScheme.surfaceContainerLow,
                         ),
-                        modifier = Modifier.clickable { selectedSection = section },
+                        modifier = Modifier
+                            .testTag("settings-section:${section.name}")
+                            .clickable { selectedSection = section },
                     )
                 }
             }
@@ -377,7 +381,10 @@ private fun ServerRow(
         },
         trailingContent = {
             Box {
-                IconButton(onClick = { showMenu = true }) {
+                IconButton(
+                    onClick = { showMenu = true },
+                    modifier = Modifier.testTag("server-menu:${connection.key()}"),
+                ) {
                     Icon(Icons.Default.MoreVert, contentDescription = "More")
                 }
                 DropdownMenu(
