@@ -26,7 +26,7 @@ import com.google.firebase.FirebaseOptions
 object PushConfig {
     private const val TAG = "PushConfig"
 
-    private fun res(context: Context, name: String): String? {
+    internal fun resource(context: Context, name: String): String? {
         val id = context.resources.getIdentifier(name, "string", context.packageName)
         if (id == 0) return null
         return context.getString(id).takeIf { it.isNotBlank() }
@@ -39,14 +39,14 @@ object PushConfig {
     fun isConfigured(context: Context): Boolean = options(context) != null
 
     private fun options(context: Context): FirebaseOptions? {
-        val appId = res(context, "firebase_application_id") ?: return null
-        val apiKey = res(context, "firebase_api_key") ?: return null
-        val projectId = res(context, "firebase_project_id") ?: return null
+        val appId = resource(context, "firebase_application_id") ?: return null
+        val apiKey = resource(context, "firebase_api_key") ?: return null
+        val projectId = resource(context, "firebase_project_id") ?: return null
         val builder = FirebaseOptions.Builder()
             .setApplicationId(appId)
             .setApiKey(apiKey)
             .setProjectId(projectId)
-        res(context, "firebase_messaging_sender_id")?.let { builder.setGcmSenderId(it) }
+        resource(context, "firebase_messaging_sender_id")?.let { builder.setGcmSenderId(it) }
         return builder.build()
     }
 

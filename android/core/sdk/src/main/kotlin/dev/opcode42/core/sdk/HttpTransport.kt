@@ -140,6 +140,13 @@ class HttpTransport @Inject constructor(
     internal suspend fun postV2NoContent(target: ServerRequestTarget, path: String, body: JsonObject? = null) =
         requireNoContent(v2Request(target, path).post(body.toV2WriteBody()).build())
 
+    internal suspend fun <T> patchV2(
+        target: ServerRequestTarget,
+        path: String,
+        body: JsonObject,
+        parse: (JsonElement) -> T,
+    ): T = jsonV2(v2Request(target, path).patch(body.toV2WriteBody()).build(), parse)
+
     internal suspend fun patchV2(target: ServerRequestTarget, path: String, body: JsonObject) =
         requireNoContent(v2Request(target, path).patch(body.toV2WriteBody()).build())
 

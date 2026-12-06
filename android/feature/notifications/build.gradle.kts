@@ -14,10 +14,14 @@ android {
 
 dependencies {
     implementation(project(":core:sdk"))
+    implementation(project(":core:network"))
+    implementation(project(":feature:connections"))
 
     implementation(libs.android.core.ktx)
+    implementation(libs.android.lifecycle.process)
     implementation(libs.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
 
     // Firebase Cloud Messaging. The google-services Gradle plugin is intentionally
     // NOT applied (it would require a checked-in google-services.json at build
@@ -27,7 +31,6 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation(libs.kotlinx.serialization.json)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.okhttp)
 }

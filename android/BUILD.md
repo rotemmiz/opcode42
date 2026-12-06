@@ -45,21 +45,27 @@ No product flavors. Two build types (`app/build.gradle.kts`):
 
 For full app journeys on a device or visible emulator, run `scripts/android-e2e.sh` from the repository root. See the [Android E2E guide](e2e/README.md) for fixture coverage, live daemon smoke tests, and the Opcode cutover plan.
 
-## Push notifications (opt-in)
+## V2 push notifications
 
-The `com.google.gms:google-services` Gradle plugin is **deliberately not applied** — the
-project does not commit a `google-services.json`. Firebase is initialized at runtime from
-optional string resources (`PushConfig.kt`):
+Add private Android string resources for `firebase_project_id`,
+`firebase_application_id`, `firebase_api_key`, `firebase_messaging_sender_id`,
+and `opcode42_push_relay_provision_url`. Register the exact APK application ID
+with Firebase. The Firebase plugin and private resource file can stay out of
+source control. Builds without a configured Firebase project and HTTPS relay
+leave the messaging service disabled.
 
-```
-firebase_project_id
-firebase_application_id
-firebase_api_key
-firebase_messaging_sender_id
-```
+The HTTPS provisioning service accepts a POST with `deviceID`, `token`, and
+`platform: "android"` and returns `callbackURL` and `expiresAt` (Unix
+milliseconds). Configure the service to authenticate and authorize the clients
+it provisions. It should register the FCM token against an opaque, short-lived
+callback URL. OpenCode POSTs encrypted JSON with `box` plus optional `silent`
+to that URL. The relay forwards `deviceID` and the unchanged `box` as
+FCM data fields. The device authenticates and decrypts the box. The relay does
+not need the device private key or the OpenCode password.
 
-When any are absent the app builds and runs normally with push disabled (the CI path). To
-enable push in a private build, either drop a `google-services.json` into `:app` and apply
-the gms plugin, or add a private `firebase_config.xml` defining the four string resources
-above. The `Opcode42MessagingService` is `enabled="false"` in the manifest and toggled on at
-runtime only when `PushConfig.isConfigured` is true.
+The native daemon registers each scoped Android device and owns its notification
+rules. Android renews callback leases with network-constrained background work.
+A failed native revoke can be retried from Settings before the endpoint is
+removed. Use the notification permission grant and a Google Play Services phone
+to verify FCM delivery. See [Android device verification](e2e/README.md) for
+the released TLS callback and APK replay checks.

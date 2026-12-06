@@ -136,9 +136,10 @@ class ServerConnectionManager @Inject constructor(
         }
     }
 
-    suspend fun remove(key: String, beforeActiveRemoval: suspend () -> Unit) = changes.withLock {
+    suspend fun remove(key: String, beforeRemoval: suspend (ServerConnection) -> Unit) = changes.withLock {
+        val saved = savedConnection(key) ?: return@withLock false
         val wasActive = _active.value?.connection?.key() == key
-        if (wasActive) beforeActiveRemoval()
+        beforeRemoval(saved)
         val wasSelected = selectedKey == key
         val remaining = _connections.value.filter { it.key() != key }
         val replacement = if (wasSelected) remaining.firstOrNull() else null

@@ -2,39 +2,28 @@ package dev.opcode42.feature.notifications
 
 import android.content.Intent
 
-/**
- * Deep-link contract between a push notification and the app's launcher activity.
- *
- * The daemon relay sends an FCM `data` payload of `{event_type, session_id}`
- * (`internal/push/notification.go` Notification.data()). When the user taps the
- * notification we relaunch the app with these values as Intent extras; the
- * activity reads them via [fromIntent] and navigates to the relevant Chat screen.
- */
+/** An authenticated tap retains the receiving device and session scope. */
 object PushDeepLink {
-    const val EXTRA_SESSION_ID = "dev.opcode42.push.SESSION_ID"
-    const val EXTRA_EVENT_TYPE = "dev.opcode42.push.EVENT_TYPE"
+    private const val SESSION = "dev.opcode42.push.SESSION_ID"
+    private const val DEVICE = "dev.opcode42.push.DEVICE_ID"
+    private const val NOTIFICATION = "dev.opcode42.push.NOTIFICATION_ID"
+    private const val PROOF = "dev.opcode42.push.PROOF"
 
-    /** FCM data keys as emitted by the daemon relay (internal/push/notification.go). */
-    const val DATA_SESSION_ID = "session_id"
-    const val DATA_EVENT_TYPE = "event_type"
+    data class Target(val sessionId: String, val deviceId: String, val notificationId: String, val proof: String)
 
-    /**
-     * A deep-link target parsed from a notification tap: the session to open and
-     * the event that triggered the push (so the UI can, e.g., surface the pending
-     * permission/question sheet).
-     */
-    data class Target(val sessionId: String, val eventType: String?)
-
-    /** Stamps the deep-link extras onto [intent]. */
-    fun applyTo(intent: Intent, sessionId: String, eventType: String?) {
-        intent.putExtra(EXTRA_SESSION_ID, sessionId)
-        if (eventType != null) intent.putExtra(EXTRA_EVENT_TYPE, eventType)
+    fun applyTo(intent: Intent, target: Target) {
+        intent.putExtra(SESSION, target.sessionId)
+        intent.putExtra(DEVICE, target.deviceId)
+        intent.putExtra(NOTIFICATION, target.notificationId)
+        intent.putExtra(PROOF, target.proof)
     }
 
-    /** Extracts a [Target] from a launch intent, or null when no session is present. */
     fun fromIntent(intent: Intent?): Target? {
-        val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID) ?: return null
-        if (sessionId.isBlank()) return null
-        return Target(sessionId, intent.getStringExtra(EXTRA_EVENT_TYPE))
+        if (intent == null) return null
+        val session = intent.getStringExtra(SESSION)?.takeIf { it.isNotBlank() && it.length <= 512 } ?: return null
+        val device = intent.getStringExtra(DEVICE)?.takeIf { it.length == 36 } ?: return null
+        val notification = intent.getStringExtra(NOTIFICATION)?.takeIf { it.isNotBlank() && it.length <= 512 } ?: return null
+        val proof = intent.getStringExtra(PROOF)?.takeIf { it.length == 44 } ?: return null
+        return Target(session, device, notification, proof)
     }
 }

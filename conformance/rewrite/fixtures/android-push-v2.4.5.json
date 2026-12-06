@@ -1,0 +1,407 @@
+{
+  "oracle": "v2.4.5",
+  "binarySha256": "946d56e33f6887931a8b4a77169084ac9efe8da5865d3f4f5b71cfb9f38d726d",
+  "http": [
+    {
+      "name": "unauthorized-info",
+      "method": "GET",
+      "path": "/api/experimental/push",
+      "request": null,
+      "status": 401,
+      "body": {
+        "_tag": "UnauthorizedError",
+        "message": "Authentication required"
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "empty-info",
+      "method": "GET",
+      "path": "/api/experimental/push",
+      "request": null,
+      "status": 200,
+      "body": {
+        "data": {
+          "settings": {
+            "paused": false
+          },
+          "devices": [],
+          "sessions": {}
+        }
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "reject-http-callback",
+      "method": "PUT",
+      "path": "/api/experimental/push/device/10000000-0000-4000-8000-000000000045",
+      "request": {
+        "callbackURL": "http://127.0.0.1/fixture-callback",
+        "expiresAt": 1796581988124,
+        "publicKey": "BI5TO2+gv3tGJbswZnwB+2B++fi4qA/vWzAGKHAxh7Kjc+sdveAzGDZtBp+DpvWQAFPHNjPLBBshxV4ahsH0ALQ=",
+        "platform": "android",
+        "name": "Disposable Android push fixture"
+      },
+      "status": 400,
+      "body": {
+        "_tag": "InvalidRequestError",
+        "message": "callbackURL must be an https URL with no username or password"
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "reject-invalid-public-key",
+      "method": "PUT",
+      "path": "/api/experimental/push/device/10000000-0000-4000-8000-000000000045",
+      "request": {
+        "callbackURL": "https://127.0.0.1:443/fixture-callback",
+        "expiresAt": 1796581988124,
+        "publicKey": "AA==",
+        "platform": "android",
+        "name": "Disposable Android push fixture"
+      },
+      "status": 400,
+      "body": {
+        "_tag": "InvalidRequestError",
+        "message": "publicKey must be a base64 uncompressed P-256 public key"
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "register",
+      "method": "PUT",
+      "path": "/api/experimental/push/device/10000000-0000-4000-8000-000000000045",
+      "request": {
+        "callbackURL": "https://127.0.0.1:443/fixture-callback",
+        "expiresAt": 1796581988124,
+        "publicKey": "BI5TO2+gv3tGJbswZnwB+2B++fi4qA/vWzAGKHAxh7Kjc+sdveAzGDZtBp+DpvWQAFPHNjPLBBshxV4ahsH0ALQ=",
+        "platform": "android",
+        "name": "Disposable Android push fixture"
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "publicKey": "BF7tltb7xwZb+DLplX1o6TyAjV1VYFcNMmaPJQxPMrsDh5Qe0m5CjRyL3gs0SBa2szA0Puji6KXsqUdYxIvgQqk="
+        }
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "renew-same-key",
+      "method": "PUT",
+      "path": "/api/experimental/push/device/10000000-0000-4000-8000-000000000045",
+      "request": {
+        "callbackURL": "https://127.0.0.1:443/fixture-callback",
+        "expiresAt": 1796581988124,
+        "publicKey": "BI5TO2+gv3tGJbswZnwB+2B++fi4qA/vWzAGKHAxh7Kjc+sdveAzGDZtBp+DpvWQAFPHNjPLBBshxV4ahsH0ALQ=",
+        "platform": "android",
+        "name": "Disposable Android push fixture"
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "publicKey": "BF7tltb7xwZb+DLplX1o6TyAjV1VYFcNMmaPJQxPMrsDh5Qe0m5CjRyL3gs0SBa2szA0Puji6KXsqUdYxIvgQqk="
+        }
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "patch-device",
+      "method": "PATCH",
+      "path": "/api/experimental/push/device/10000000-0000-4000-8000-000000000045",
+      "request": {
+        "paused": false,
+        "settings": {
+          "default": "attention"
+        }
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "id": "10000000-0000-4000-8000-000000000045",
+          "name": "Disposable Android push fixture",
+          "platform": "android",
+          "expiresAt": 1796581988124,
+          "settings": {
+            "default": "attention"
+          },
+          "paused": false,
+          "sessions": {},
+          "time": {
+            "created": 1796578388128,
+            "updated": 1796578388130
+          }
+        }
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "set-device-bell",
+      "method": "PUT",
+      "path": "/api/experimental/push/device/10000000-0000-4000-8000-000000000045/session/ses_android_push_fixture",
+      "request": {
+        "level": "all"
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "level": "all"
+        }
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "set-shared-bell",
+      "method": "PUT",
+      "path": "/api/experimental/push/session/ses_android_push_fixture",
+      "request": {
+        "level": "none"
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "level": "none"
+        }
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "info-with-bells",
+      "method": "GET",
+      "path": "/api/experimental/push",
+      "request": null,
+      "status": 200,
+      "body": {
+        "data": {
+          "settings": {
+            "paused": false
+          },
+          "devices": [
+            {
+              "id": "10000000-0000-4000-8000-000000000045",
+              "name": "Disposable Android push fixture",
+              "platform": "android",
+              "expiresAt": 1796581988124,
+              "settings": {
+                "default": "attention"
+              },
+              "paused": false,
+              "sessions": {
+                "ses_android_push_fixture": {
+                  "level": "all"
+                }
+              },
+              "time": {
+                "created": 1796578388128,
+                "updated": 1796578388131
+              }
+            }
+          ],
+          "sessions": {
+            "ses_android_push_fixture": {
+              "level": "none"
+            }
+          }
+        }
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "create-session",
+      "method": "POST",
+      "path": "/api/session",
+      "request": {
+        "id": "ses_android_push_fixture",
+        "location": {
+          "directory": "/private/tmp/opcode42-push-oracle.g271e7nd/workspace"
+        },
+        "title": "Push fixture",
+        "permissions": [
+          {
+            "action": "read",
+            "resource": "*",
+            "effect": "ask"
+          }
+        ]
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "id": "ses_android_push_fixture",
+          "projectID": "e9a549c36bdc4f4e88389ec77eed957cb65cb13e",
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1796578388154,
+            "updated": 1796578388154
+          },
+          "title": "Push fixture",
+          "permissions": [
+            {
+              "action": "read",
+              "resource": "*",
+              "effect": "ask"
+            }
+          ],
+          "location": {
+            "directory": "/private/tmp/opcode42-push-oracle.g271e7nd/workspace"
+          }
+        }
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "raise-permission",
+      "method": "POST",
+      "path": "/api/session/ses_android_push_fixture/permission",
+      "request": {
+        "id": "per_android_push_fixture",
+        "action": "read",
+        "resources": [
+          "/private/tmp/opcode42-push-oracle.g271e7nd/workspace/fixture.txt"
+        ],
+        "save": [
+          "/private/tmp/opcode42-push-oracle.g271e7nd/workspace/fixture.txt"
+        ]
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "id": "per_android_push_fixture",
+          "effect": "ask"
+        }
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "settle-permission",
+      "method": "POST",
+      "path": "/api/session/ses_android_push_fixture/permission/per_android_push_fixture/reply",
+      "request": {
+        "decision": "once"
+      },
+      "status": 204,
+      "body": null,
+      "mediaType": null
+    },
+    {
+      "name": "clear-device-bell",
+      "method": "DELETE",
+      "path": "/api/experimental/push/device/10000000-0000-4000-8000-000000000045/session/ses_android_push_fixture",
+      "request": null,
+      "status": 204,
+      "body": null,
+      "mediaType": null
+    },
+    {
+      "name": "clear-shared-bell",
+      "method": "DELETE",
+      "path": "/api/experimental/push/session/ses_android_push_fixture",
+      "request": null,
+      "status": 204,
+      "body": null,
+      "mediaType": null
+    },
+    {
+      "name": "pause-every-device",
+      "method": "PUT",
+      "path": "/api/experimental/push/settings",
+      "request": {
+        "paused": true
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "paused": true
+        }
+      },
+      "mediaType": "application/json"
+    },
+    {
+      "name": "revoke",
+      "method": "DELETE",
+      "path": "/api/experimental/push/device/10000000-0000-4000-8000-000000000045",
+      "request": null,
+      "status": 204,
+      "body": null,
+      "mediaType": null
+    },
+    {
+      "name": "info-after-revoke",
+      "method": "GET",
+      "path": "/api/experimental/push",
+      "request": null,
+      "status": 200,
+      "body": {
+        "data": {
+          "settings": {
+            "paused": true
+          },
+          "devices": [],
+          "sessions": {}
+        }
+      },
+      "mediaType": "application/json"
+    }
+  ],
+  "relay": {
+    "phoneTestPrivateScalar": 7,
+    "serverPublicKey": "BF7tltb7xwZb+DLplX1o6TyAjV1VYFcNMmaPJQxPMrsDh5Qe0m5CjRyL3gs0SBa2szA0Puji6KXsqUdYxIvgQqk=",
+    "deviceID": "10000000-0000-4000-8000-000000000045",
+    "callbackPath": "/fixture-callback",
+    "notification": {
+      "body": {
+        "box": "CkNeNnXlYArgn7FfXkGb3fPztCSpCZkTdrmWQ4FBhtFn+73D2ow/kl8jnwtVaxCI3xTMix357SYAodtfHRDEBA7zKs8iniiEPoxjYxQyQ94tZcWwbgjmqOCX2e1K6tUVu3V+PEX7qYxkjp8lpqvNBl9fXZfk0FzWd/YsScpjpcnhTsD37qG7yKbcxDgObvC497dk/bACWEf3fyNR2GGHPasys65GyaPjrRr4FDFBRe5UD6PesGep3dLKapHNQluiEX9LHeMl2ZniQS02LhZs1liARTt6uMZ7ZRpxzE5mLImcsZSzkV4PTlF/tqpnJyR8mfDNuCnB/Kk+hx7HVIgHVZ6o9TDtMWwHOHEytEZZCQ9AN8m8YqOeonyGn4kYJBRj8ZJ/AyJvmnqxyp4s2WMOprHpiIh90exPxOX+p+K2384uyH0bI/oeJEQD2VF6TX4UK8nlmWHqcInLKlpUZZ7gwtxZ6JheXc6vM46ptfoKYzaIuITzuVkQl5Zt7DalQd1lfkw53igAhQFGzbamza2wiZbl0u7WjEKTdTc43THBWp+OHUunyE/x3/PGufiiNCcdBaxD5e8GJ58TmH1ROqGZcsSBDjydIQBr90z4q1KR1wHXvYvok/P7F/LN5VyYfSWDPDNWgm5mCLTGRvpCdy3UejbwJFjym3+3UBfhm7+cH4AOTke2SFqzlXiDvw5UIivBvJ6VPfIvsvK0J//dn0icK9fPwqRf7P96FMIxkDObUVefNWILBWqpEbA063DlTDSTs4AALMPJxgx5M2UifT0="
+      },
+      "decrypted": {
+        "v": 1,
+        "type": "permission",
+        "id": "per_android_push_fixture",
+        "time": 1796578388176,
+        "sessionID": "ses_android_push_fixture",
+        "directory": "/private/tmp/opcode42-push-oracle.g271e7nd/workspace",
+        "attention": true,
+        "title": "Push fixture",
+        "body": "Needs permission: read",
+        "data": {
+          "requestID": "per_android_push_fixture",
+          "replySessionID": "ses_android_push_fixture",
+          "action": "read",
+          "resources": [
+            "/private/tmp/opcode42-push-oracle.g271e7nd/workspace/fixture.txt"
+          ],
+          "save": [
+            "/private/tmp/opcode42-push-oracle.g271e7nd/workspace/fixture.txt"
+          ],
+          "decisions": [
+            "once",
+            "always",
+            "reject"
+          ]
+        }
+      }
+    },
+    "clear": {
+      "body": {
+        "box": "OMAxWVAdAhMxdSuiJ+16X/Lcxba8QTLZo2gQ2hWV6nOZLsqW4Ucws5x5ZK6onhOKTDXMZPCJnHkCDJoeqZPLhEFEm7y1kVm18xnYbM+/pXcnzDumbH7+nr57OWVWiul4BdZGbGQVYPtBFg==",
+        "silent": true
+      },
+      "decrypted": {
+        "v": 1,
+        "type": "clear",
+        "ids": [
+          "per_android_push_fixture"
+        ],
+        "time": 1796578388245
+      }
+    }
+  }
+}
