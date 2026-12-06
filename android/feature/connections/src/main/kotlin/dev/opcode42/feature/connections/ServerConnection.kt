@@ -27,6 +27,7 @@ sealed class ServerConnection {
         override val displayName: String? = null,
         val directory: String? = null,
         override val verifiedVersion: String? = null,
+        val persistentPty: Boolean? = null,
     ) : ServerConnection() {
         override fun toString(): String = "ServerConnection.Http(${http.url})"
     }

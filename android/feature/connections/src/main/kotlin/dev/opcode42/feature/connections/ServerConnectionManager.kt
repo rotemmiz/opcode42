@@ -66,6 +66,7 @@ class ServerConnectionManager @Inject constructor(
             http = connection.http,
             directory = connection.directory,
             generation = generation,
+            persistentPty = connection.persistentPty,
         )
     }
 
@@ -165,7 +166,7 @@ class ServerConnectionManager @Inject constructor(
 
     private suspend fun verify(connection: ServerConnection.Http): ServerConnection.Http {
         val info = client.get().discover(normalizeServerUrl(connection.http.url), connection.http.password)
-        return connection.copy(verifiedVersion = info.version)
+        return connection.copy(verifiedVersion = info.version, persistentPty = info.persistentPty)
     }
 
     private suspend fun verifyAndActivate(saved: ServerConnection.Http): Boolean {
@@ -178,7 +179,7 @@ class ServerConnectionManager @Inject constructor(
         } catch (e: Exception) {
             val problem = e.toConnectionProblem()
             if (saved.verifiedVersion != null && problem in setOf(ConnectionProblem.Authentication, ConnectionProblem.Incompatible)) {
-                save(saved.copy(verifiedVersion = null))
+                save(saved.copy(verifiedVersion = null, persistentPty = null))
                 persist()
             }
             _savedConnectionCheck.value = SavedConnectionCheck.Failed(saved.key(), problem)

@@ -85,7 +85,9 @@ class V2ReadClientTest {
             server.enqueue(response(fallback).setBody("<!doctype html><title>OpenCode</title>"))
             server.enqueue(response(discovery).setBody("""{"version":"2.4.5"}"""))
 
-            assertEquals("V2 · 2.4.5", client.discover(base, "fixture").label)
+            val info = client.discover(base, "fixture")
+            assertEquals("V2 · 2.4.5", info.label)
+            assertEquals(true, info.persistentPty)
             assertEquals("/api/info", server.takeRequest().path)
             val rejected = runCatching { client.discover(base, null) }.exceptionOrNull()
             assertEquals(401, (rejected as HttpException).code)

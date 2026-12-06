@@ -28,6 +28,8 @@ data class V2Location(val directory: String, val projectId: String)
 data class WorkspaceOption(val directory: String, val name: String)
 
 class V2Client internal constructor(private val transport: HttpTransport) {
+    val pty = V2PtyClient(transport)
+
     fun target(): ServerRequestTarget = transport.requestTarget()
 
     suspend fun discover(url: String, password: String?): ServerInfo = try {
@@ -349,7 +351,8 @@ private fun decodeServerInfo(json: JsonElement): ServerInfo {
     if (pid == null || pid.isString || pid.longOrNull?.let { it in 0L..9_007_199_254_740_991L } != true ||
         urls == null || urls.any { it !is JsonPrimitive || !it.isString } || paths?.optionalString("tmp") == null
     ) throw IncompatibleServerException()
-    return ServerInfo(version)
+    val persistentPty = (info["capabilities"] as? JsonObject)?.get("persistentPty") as? JsonPrimitive
+    return ServerInfo(version, persistentPty?.takeUnless { it.isString }?.booleanOrNull)
 }
 
 internal fun JsonObject.optionalString(key: String): String? =

@@ -162,6 +162,11 @@ abstract class AndroidJourney {
         if (!device.hasObject(By.desc("Settings"))) icon("Navigation menu")
     }
 
+    protected fun pauseAndResumeActivity() {
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+    }
+
     protected fun back() {
         device.pressBack()
     }

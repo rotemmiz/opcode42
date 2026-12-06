@@ -80,6 +80,7 @@ fun ChatScreen(
     onRestoreSession: () -> Unit,
     onDeleteSession: () -> Unit,
     onOpenTerminal: (directory: String) -> Unit = {},
+    onOpenPersistentTerminal: (() -> Unit)? = null,
     onNavigateToSession: (sessionId: String) -> Unit = {},
     onNewSession: () -> Unit = {},
     onOpenTasksBoard: () -> Unit = {},
@@ -504,6 +505,9 @@ fun ChatScreen(
                             onTerminal = sessionDirectory?.let { dir ->
                                 { showOverflow = false; onOpenTerminal(dir) }
                             },
+                            onPersistentTerminal = onOpenPersistentTerminal?.takeIf { uiState.session != null }?.let { open ->
+                                { showOverflow = false; open() }
+                            },
                             onRename = {
                                 showOverflow = false
                                 showRenameDialog = true
@@ -911,6 +915,7 @@ private fun OverflowMenu(
     canManageSession: Boolean,
     onStash: () -> Unit,
     onTerminal: (() -> Unit)? = null,
+    onPersistentTerminal: (() -> Unit)? = null,
     onRename: () -> Unit,
     onFork: () -> Unit,
     onSummarize: () -> Unit,
@@ -937,8 +942,15 @@ private fun OverflowMenu(
                 leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null, tint = OnSurfaceVariant, modifier = Modifier.size(16.dp)) },
                 onClick = open,
             )
-            HorizontalDivider(color = Hairline)
         }
+        onPersistentTerminal?.let { open ->
+            DropdownMenuItem(
+                text = { Text("Open persistent terminal", color = OnSurface, fontFamily = Opcode42Mono, fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null, tint = OnSurfaceVariant, modifier = Modifier.size(16.dp)) },
+                onClick = open,
+            )
+        }
+        if (onTerminal != null || onPersistentTerminal != null) HorizontalDivider(color = Hairline)
         DropdownMenuItem(
             text = { Text("Rename session", color = OnSurface, fontFamily = Opcode42Mono, fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = OnSurfaceVariant, modifier = Modifier.size(16.dp)) },

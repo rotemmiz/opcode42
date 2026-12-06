@@ -25,6 +25,7 @@ import dev.opcode42.app.ui.AdaptiveChatScreen
 import dev.opcode42.feature.chat.DRAFT_SESSION_ID
 import dev.opcode42.feature.connections.ConnectionsViewModel
 import dev.opcode42.feature.connections.SavedConnectionCheck
+import dev.opcode42.feature.connections.ServerConnection
 import dev.opcode42.feature.connections.ui.AddServerScreen
 import dev.opcode42.feature.connections.ui.ConnectScreen
 import dev.opcode42.feature.chat.ui.TasksScreen
@@ -32,6 +33,7 @@ import dev.opcode42.feature.settings.AppPreferences
 import dev.opcode42.feature.sessions.SessionListViewModel
 import dev.opcode42.feature.settings.ui.SettingsScreen
 import dev.opcode42.feature.terminal.ui.TerminalScreen
+import dev.opcode42.feature.terminal.ui.PersistentTerminalScreen
 
 sealed class Screen(val route: String) {
     data object AddServer : Screen("add_server")
@@ -50,6 +52,9 @@ sealed class Screen(val route: String) {
     data object Terminal : Screen("terminal/{directory}") {
         fun route(directory: String) =
             "terminal/${Uri.encode(directory)}"
+    }
+    data object PersistentTerminal : Screen("persistent_terminal/{sessionId}") {
+        fun route(sessionId: String) = "persistent_terminal/${Uri.encode(sessionId)}"
     }
     data object Tasks : Screen("tasks/{sessionId}") {
         fun route(sessionId: String) = "tasks/$sessionId"
@@ -79,6 +84,7 @@ fun Opcode42NavGraph(
     val sessionListViewModel: SessionListViewModel = hiltViewModel()
     val connections by connectionsViewModel.connections.collectAsStateWithLifecycle()
     val active by connectionsViewModel.active.collectAsStateWithLifecycle()
+    val persistentTerminalAvailable = (active as? ServerConnection.Http)?.persistentPty == true
     val savedCheck by connectionsViewModel.savedConnectionCheck.collectAsStateWithLifecycle()
     val startDestination = remember {
         if (connections.isEmpty()) Screen.Connect.route else Screen.NewChat.route
@@ -184,6 +190,9 @@ fun Opcode42NavGraph(
                 onOpenTerminal = { directory ->
                     navController.navigate(Screen.Terminal.route(directory))
                 },
+                onOpenPersistentTerminal = if (persistentTerminalAvailable) {
+                    { navController.navigate(Screen.PersistentTerminal.route(sessionId)) }
+                } else null,
                 onNavigateToSession = navigate@{ newSessionId ->
                     if (navController.currentBackStackEntry?.id != backStackEntry.id) return@navigate
                     // Switch sessions in place: replace the current chat rather than stacking,
@@ -294,6 +303,13 @@ fun Opcode42NavGraph(
                 directory = directory,
                 onBack = { navController.popBackStack() },
             )
+        }
+
+        composable(
+            route = Screen.PersistentTerminal.route,
+            arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
+        ) {
+            PersistentTerminalScreen(onBack = { navController.popBackStack() })
         }
     }
 }

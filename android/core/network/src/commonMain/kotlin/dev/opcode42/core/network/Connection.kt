@@ -18,6 +18,7 @@ data class ServerConnectionConfig(
     val http: HttpConfig,
     val directory: String? = null,
     val generation: Any? = null,
+    val persistentPty: Boolean? = null,
 )
 
 data class HttpConfig(

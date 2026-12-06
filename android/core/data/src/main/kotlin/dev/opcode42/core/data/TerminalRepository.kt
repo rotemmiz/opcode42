@@ -1,33 +1,69 @@
 package dev.opcode42.core.data
 
+import dev.opcode42.core.sdk.HttpException
 import dev.opcode42.core.sdk.Opcode42Client
-import dev.opcode42.core.sdk.PtyClient
-import dev.opcode42.core.sdk.PtyInfo
+import dev.opcode42.core.sdk.ServerRequestTarget
+import dev.opcode42.core.sdk.V2PtyConnection
+import dev.opcode42.core.sdk.V2PtyInfo
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import javax.inject.Singleton
 
-/**
- * Data-layer wrapper over the daemon's PTY endpoints so [dev.opcode42.feature.terminal] does not
- * depend on the REST client directly. The websocket lifecycle (cursor tracking, emulator feed)
- * stays in the ViewModel — it is terminal-specific UI state, not a data concern.
- */
+/** Remote shell and its captured endpoint. A server switch cannot retarget its ID. */
+class TerminalSession internal constructor(
+    internal val target: ServerRequestTarget,
+    val info: V2PtyInfo,
+)
+
 interface TerminalRepository {
-    suspend fun createPty(directory: String): Result<PtyInfo>
-    fun connectPty(ptyId: String, authToken: String, cursor: Long?, directory: String): PtyClient
-    suspend fun resizePty(ptyId: String, rows: Int, cols: Int, directory: String): Result<Unit>
+    suspend fun create(directory: String, connectionIdentity: Any): Result<TerminalSession>
+    suspend fun connect(terminal: TerminalSession, cursor: Long?): Result<V2PtyConnection>
+    suspend fun details(terminal: TerminalSession): Result<V2PtyInfo?>
+    suspend fun resize(terminal: TerminalSession, rows: Int, cols: Int): Result<Unit>
+    suspend fun close(terminal: TerminalSession): Result<Unit>
+    fun closeWhenUnused(terminal: TerminalSession)
 }
 
 @Singleton
 class DefaultTerminalRepository @Inject constructor(
     private val client: Opcode42Client,
 ) : TerminalRepository {
+    private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    override suspend fun createPty(directory: String): Result<PtyInfo> =
-        resultOf { client.createPty(directory) }
+    override suspend fun create(directory: String, connectionIdentity: Any): Result<TerminalSession> = resultOf {
+        val target = client.v2.target()
+        check(target.identity === connectionIdentity) { "The terminal's server changed." }
+        TerminalSession(target, client.v2.pty.create(target, directory))
+    }
 
-    override fun connectPty(ptyId: String, authToken: String, cursor: Long?, directory: String): PtyClient =
-        client.connectPty(ptyId, authToken, cursor, directory)
+    override suspend fun connect(terminal: TerminalSession, cursor: Long?): Result<V2PtyConnection> =
+        resultOf { client.v2.pty.connect(terminal.target, terminal.info.id, terminal.info.directory, cursor) }
 
-    override suspend fun resizePty(ptyId: String, rows: Int, cols: Int, directory: String): Result<Unit> =
-        resultOf { client.resizePty(ptyId, rows, cols, directory) }
+    override suspend fun details(terminal: TerminalSession): Result<V2PtyInfo?> = resultOf {
+        try {
+            client.v2.pty.get(terminal.target, terminal.info.id, terminal.info.directory)
+        } catch (error: HttpException) {
+            if (error.code == 404) null else throw error
+        }
+    }
+
+    override suspend fun resize(terminal: TerminalSession, rows: Int, cols: Int): Result<Unit> = resultOf {
+        client.v2.pty.resize(terminal.target, terminal.info.id, rows, cols, terminal.info.directory)
+        Unit
+    }
+
+    override suspend fun close(terminal: TerminalSession): Result<Unit> = resultOf {
+        try {
+            client.v2.pty.remove(terminal.target, terminal.info.id, terminal.info.directory)
+        } catch (error: HttpException) {
+            if (error.code != 404) throw error
+        }
+    }
+    override fun closeWhenUnused(terminal: TerminalSession) {
+        cleanup.launch { close(terminal) }
+    }
+
 }

@@ -173,6 +173,7 @@ fun AdaptiveChatScreen(
     onSessionsDeleted: (Set<String>) -> Unit,
     onOpenTerminal: (String) -> Unit,
     onNavigateToSession: (String) -> Unit,
+    onOpenPersistentTerminal: (() -> Unit)? = null,
     onNewSession: () -> Unit = {},
     onOpenTasksBoard: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
@@ -393,6 +394,7 @@ fun AdaptiveChatScreen(
         ChatScreen(
             sessionId = sessionId,
             onOpenTerminal = onOpenTerminal,
+            onOpenPersistentTerminal = onOpenPersistentTerminal,
             onNavigateToSession = { id ->
                 if (isDraftSession) sessionListViewModel.loadSessions()
                 onNavigateToSession(id)
