@@ -24,7 +24,71 @@ fun reduce(state: AppState, event: AppEvent): AppState = when (event) {
     is AppEvent.SessionStatus -> state.copy(
         sessionStatus = state.sessionStatus + (event.sessionId to event.status),
         retryAttempts = state.retryAttempts + (event.sessionId to event.retryAttempt),
+        turnErrors = if (event.status == "running") state.turnErrors - event.sessionId else state.turnErrors,
     )
+
+    is AppEvent.V2InboxEnqueued -> {
+        val sessionId = event.item.sessionId
+        val previous = state.inbox[sessionId].orEmpty()
+        val items = (previous.filterNot { it.id == event.item.id } + event.item).sortedBy { it.created }
+        state.withV2Inbox(sessionId, items)
+    }
+    is AppEvent.V2InboxResolved -> {
+        val items = state.inbox[event.sessionId].orEmpty()
+        val item = items.firstOrNull { it.id == event.inboxId }
+        val optimistic = state.optimisticMessages[event.sessionId].orEmpty()
+        val current = state.withV2Inbox(event.sessionId, items.filterNot { it.id == event.inboxId })
+            .copy(optimisticMessages =
+                state.optimisticMessages + (event.sessionId to optimistic.filterNot { it.id == event.inboxId }),
+            )
+        val text = item?.text
+        if (!event.delivered || item == null || item.type != "user" || text.isNullOrEmpty()) current
+        else {
+            val messages = current.messages[event.sessionId].orEmpty()
+            val message = Message(
+                event.inboxId, event.sessionId, "user", MessageTime(item.created),
+                listOf(TextPart("${event.inboxId}:text", event.sessionId, event.inboxId, text = text)),
+            )
+            current.copy(messages = current.messages + (event.sessionId to
+                mergeV2Messages(messages, listOf(message))))
+        }
+    }
+    is AppEvent.V2InboxDeliveryChanged -> state.withV2Inbox(event.sessionId,
+        state.inbox[event.sessionId].orEmpty().map {
+            if (it.id == event.inboxId) it.copy(delivery = event.delivery) else it
+        },
+    )
+
+    is AppEvent.V2AssistantStarted -> {
+        val sessionId = event.message.sessionID
+        val messages = mergeV2Messages(state.messages[sessionId].orEmpty(), listOf(event.message))
+        state.copy(messages = state.messages + (sessionId to messages))
+    }
+
+    is AppEvent.V2TurnFinished -> state.copy(
+        sessionStatus = state.sessionStatus + (event.sessionId to "idle"),
+        retryAttempts = state.retryAttempts - event.sessionId,
+        completedTurns = state.completedTurns + (event.sessionId to ((state.completedTurns[event.sessionId] ?: 0L) + 1L)),
+        turnErrors = event.error?.let { state.turnErrors + (event.sessionId to it) }
+            ?: (state.turnErrors - event.sessionId),
+    )
+
+    is AppEvent.V2TranscriptText -> {
+        val partId = v2ContentPartId(event.messageId, event.ordinal)
+        val parts = state.parts[event.messageId].orEmpty()
+        val live = parts.firstOrNull { it.id == partId }.v2Text()
+        val stored = state.messages[event.sessionId].orEmpty()
+            .firstOrNull { it.id == event.messageId }?.parts
+            ?.firstOrNull { it.id == partId }.v2Text()
+        val prefix = if (stored.startsWith(live)) stored else live
+        val text = if (event.append) prefix + event.text else event.text
+        val part = if (event.reasoning) {
+            ReasoningPart(partId, event.sessionId, event.messageId, text = text)
+        } else {
+            TextPart(partId, event.sessionId, event.messageId, text = text)
+        }
+        state.copy(parts = state.parts + (event.messageId to parts.upsertById(part) { it.id }))
+    }
 
     is AppEvent.MessageUpdated -> {
         val sessionMessages = state.messages[event.message.sessionID] ?: emptyList()
@@ -149,4 +213,15 @@ private fun <T> List<T>.upsertById(item: T, key: (T) -> String): List<T> {
     }
     // lo is the sorted insertion point
     return toMutableList().also { it.add(lo, item) }
+}
+
+
+private fun AppState.withV2Inbox(sessionId: String, items: List<SessionInboxItem>): AppState =
+    copy(inbox = inbox + (sessionId to items))
+
+
+private fun Part?.v2Text(): String = when (this) {
+    is TextPart -> text
+    is ReasoningPart -> text
+    else -> ""
 }

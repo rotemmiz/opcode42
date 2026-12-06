@@ -23,43 +23,6 @@ class Opcode42Client @Inject constructor(
 
     // ─── Session ──────────────────────────────────────────────────────────────
 
-    suspend fun sendPrompt(
-        sessionId: String,
-        text: String,
-        directory: String? = null,
-        attachments: List<FilePartInput> = emptyList(),
-        model: ModelRef? = null,
-        agent: String? = null,
-    ) = transport.post(
-        path = "/session/$sessionId/message",
-        body = buildJsonObject {
-            model?.let {
-                put("model", buildJsonObject {
-                    put("providerID", it.providerID)
-                    put("modelID", it.modelID)
-                })
-                it.variant?.let { variant -> put("variant", variant) }
-            }
-            agent?.let { put("agent", it) }
-            put("parts", buildJsonArray {
-                if (text.isNotBlank()) {
-                    add(buildJsonObject {
-                        put("type", "text")
-                        put("text", text)
-                    })
-                }
-                attachments.forEach { att ->
-                    add(buildJsonObject {
-                        put("type", "file")
-                        put("mime", att.mime)
-                        put("url", att.url)
-                    })
-                }
-            })
-        },
-        directory = directory,
-    ) { _ -> Unit }
-
     // ─── Commands / file search ─────────────────────────────────────────────────
 
     /** GET /command — available slash commands for the directory. */
@@ -276,13 +239,6 @@ class Opcode42Client @Inject constructor(
         ) { _ -> Unit }
 
     // ─── Session fork / delete ────────────────────────────────────────────────
-
-    /** POST /session/{id}/abort — interrupt a running agent turn. Returns true if it was aborted. */
-    suspend fun abortSession(sessionId: String, directory: String? = null): Boolean = transport.post(
-        path = "/session/$sessionId/abort",
-        body = JsonObject(emptyMap()),
-        directory = directory,
-    ) { json -> (json as? JsonPrimitive)?.booleanOrNull ?: false }
 
     /** POST /session/{id}/summarize — compact the context using the given model. */
     suspend fun summarizeSession(sessionId: String, model: ModelRef, directory: String? = null): Boolean = transport.post(

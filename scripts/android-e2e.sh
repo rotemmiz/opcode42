@@ -14,6 +14,7 @@ if [[ "$("${device[@]}" get-state)" != device ]]; then
     exit 1
 fi
 
+fixture_profile=read
 case "${1:-mock}" in
     mock) mode=mock; test_class=OpenCodeFixtureTest ;;
     live)
@@ -21,13 +22,16 @@ case "${1:-mock}" in
         test_class=DaemonSmokeTest
         : "${ANDROID_E2E_PORT:?Set ANDROID_E2E_PORT to the port of a disposable local daemon}"
         ;;
-    v2|v2-write)
+    v2|v2-write|v2-stream)
         mode=v2
         test_class=OpenCodeV2SmokeTest
-        if [[ "$1" == v2-write ]]; then test_class=OpenCodeV2SessionWriteTest; fi
+        case "$1" in
+            v2-write) test_class=OpenCodeV2SessionWriteTest ;;
+            v2-stream) test_class=OpenCodeV2StreamingTest; fixture_profile=stream ;;
+        esac
         : "${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
         ;;
-    *) echo "Usage: $0 [mock|live|v2|v2-write] [test_method]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [mock|live|v2|v2-write|v2-stream] [test_method]" >&2; exit 2 ;;
 esac
 
 output_dir="${ANDROID_E2E_OUTPUT_DIR:-${TMPDIR:-/tmp}}"
@@ -96,7 +100,7 @@ if [[ "$mode" == mock ]]; then
     username=
     password=fixture
 elif [[ "$mode" == v2 ]]; then
-    python3 "$ROOT/android/e2e/v2_fixture.py" "$ANDROID_E2E_V2_ORACLE" "$results" >"$results/backend.log" 2>&1 &
+    python3 "$ROOT/android/e2e/v2_fixture.py" "$ANDROID_E2E_V2_ORACLE" "$results" --profile "$fixture_profile" >"$results/backend.log" 2>&1 &
     fixture_pid=$!
     wait_for_fixture "$results/connections" 300
     {
@@ -121,15 +125,15 @@ reverse_port() {
     printf '%s\n' "$port"
 }
 
+second_url=
 if [[ "$mode" == v2 && "$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
     # The Android emulator exposes the host's loopback through this address.
     base_url="http://10.0.2.2:$host_port"
-    second_url="http://10.0.2.2:$second_host_port"
+    if [[ -n "$second_host_port" ]]; then second_url="http://10.0.2.2:$second_host_port"; fi
 else
     device_port="$(reverse_port "$host_port")"
     base_url="http://127.0.0.1:$device_port"
-    second_url=
-    if [[ "$mode" == v2 ]]; then
+    if [[ -n "${second_host_port:-}" ]]; then
         second_device_port="$(reverse_port "$second_host_port")"
         second_url="http://127.0.0.1:$second_device_port"
     fi

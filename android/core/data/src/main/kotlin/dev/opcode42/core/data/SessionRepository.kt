@@ -209,7 +209,7 @@ class DefaultSessionRepository @Inject constructor(
     }
 
     override suspend fun abort(sessionId: String, directory: String?): Result<Unit> = resultOf {
-        client.abortSession(sessionId, directory)
+        client.v2.interrupt(client.v2.target(), sessionId)
         Unit
     }
 

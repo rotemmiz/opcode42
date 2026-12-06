@@ -1,6 +1,10 @@
 package dev.opcode42.core.sdk
 
+import dev.opcode42.core.model.FilePartInput
+import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.Opcode42Json
+import dev.opcode42.core.model.PromptDelivery
+import dev.opcode42.core.model.SessionInboxItem
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.Project
 import dev.opcode42.core.model.ProjectTime
@@ -115,6 +119,60 @@ class V2Client internal constructor(private val transport: HttpTransport) {
 
     suspend fun deleteSession(target: ServerRequestTarget, sessionId: String) =
         transport.deleteV2(target, "/api/session/$sessionId")
+
+    suspend fun admitPrompt(
+        target: ServerRequestTarget,
+        sessionId: String,
+        requestId: String,
+        text: String,
+        attachments: List<FilePartInput> = emptyList(),
+        delivery: PromptDelivery = PromptDelivery.Steer,
+        resume: Boolean = true,
+    ): SessionInboxItem = transport.postV2(
+        target, "/api/session/$sessionId/prompt",
+        encodeV2Prompt(requestId, text, attachments, delivery, resume),
+    ) {
+        decodeV2InboxItem(it.jsonObject.getValue("data")).also { item ->
+            if (item.sessionId != sessionId || item.id != requestId || item.type != "user") {
+                throw SerializationException("V2 returned an unrelated prompt admission")
+            }
+        }
+    }
+
+    suspend fun inbox(target: ServerRequestTarget, sessionId: String): List<SessionInboxItem> =
+        transport.readV2(target, "/api/session/$sessionId/inbox") {
+            it.jsonObject.getValue("data").jsonArray.map(::decodeV2InboxItem)
+        }
+
+    suspend fun updateInboxDelivery(
+        target: ServerRequestTarget,
+        sessionId: String,
+        inboxId: String,
+        delivery: PromptDelivery,
+    ) = transport.patchV2(target, "/api/session/$sessionId/inbox/$inboxId", buildJsonObject {
+        put("delivery", delivery.wire)
+    })
+
+    suspend fun cancelInboxItem(target: ServerRequestTarget, sessionId: String, inboxId: String) =
+        transport.deleteV2(target, "/api/session/$sessionId/inbox/$inboxId")
+
+    suspend fun switchAgent(target: ServerRequestTarget, sessionId: String, agent: String) =
+        transport.postV2NoContent(target, "/api/session/$sessionId/agent", buildJsonObject { put("agent", agent) })
+
+    suspend fun switchModel(target: ServerRequestTarget, sessionId: String, model: ModelRef) =
+        transport.postV2NoContent(target, "/api/session/$sessionId/model", buildJsonObject {
+            put("model", buildJsonObject {
+                put("providerID", model.providerID)
+                put("id", model.modelID)
+                model.variant?.let { put("variant", it) }
+            })
+        })
+
+    suspend fun interrupt(target: ServerRequestTarget, sessionId: String, resume: Boolean = false): Boolean =
+        transport.postV2(
+            target, "/api/session/$sessionId/interrupt", body = null,
+            query = if (resume) mapOf("resume" to "true") else emptyMap(),
+        ) { it.jsonObject.getValue("interrupted").jsonPrimitive.boolean }
 
     suspend fun sessionStatus(target: ServerRequestTarget, sessionId: String): AppEvent.SessionStatus =
         transport.readV2(target, "/api/session/active") { json ->

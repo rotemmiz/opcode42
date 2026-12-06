@@ -72,6 +72,8 @@ data class ChatUiState(
     val contextLimit: Int? = null,
     val isLoading: Boolean = false,
     val hasOlderMessages: Boolean = false,
+    val turnError: String? = null,
+    val inbox: List<SessionInboxItem> = emptyList(),
     val isSending: Boolean = false,
 )
 
@@ -199,6 +201,8 @@ class ChatViewModel @Inject constructor(
                 contextLimit = stickyLimit,
                 isLoading = loading,
                 hasOlderMessages = snap.hasOlderMessages,
+                turnError = snap.turnError,
+                inbox = snap.inbox,
                 isSending = sending,
             )
         }
@@ -309,6 +313,13 @@ class ChatViewModel @Inject constructor(
                         sessionRepo.reconcilePending()
                     }
             }
+            viewModelScope.launch {
+                chatRepo.observe(sessionId)
+                    .map { it.completedTurns }
+                    .distinctUntilChanged()
+                    .drop(1)
+                    .collect { loadMessages() }
+            }
             // C4 — Watch for new PatchParts and load diff content for each one not yet fetched.
             // Parts are keyed by messageID (live SSE parts supersede REST-loaded parts). The repo's
             // loadDiff is idempotent and fire-and-forget; we still pre-filter already-loaded diffs
@@ -385,7 +396,10 @@ class ChatViewModel @Inject constructor(
             } finally {
                 _isLoading.value = false
             }
-            if (!older) chatRepo.refreshSessionStatus(sessionId, directory)
+            if (!older) {
+                chatRepo.refreshSessionStatus(sessionId, directory)
+                chatRepo.refreshInbox(sessionId)
+            }
         }
     }
 
@@ -395,37 +409,88 @@ class ChatViewModel @Inject constructor(
         _events.trySend(ChatEvent.ShowError(cause.toUserMessage()))
     }
 
+    private data class PromptAttempt(
+        val sessionId: String,
+        val text: String,
+        val attachments: List<FilePartInput>,
+        val model: ModelRef?,
+        val agent: String?,
+        val delivery: PromptDelivery,
+    )
+
+    private var pendingAttempt: Pair<PromptAttempt, String>? = null
+
     /**
-     * A7/C5 — Optimistic prompt submit with optional file attachments. On a draft this is the
-     * lazy-creation point: create the session first, post the prompt to it, then signal
-     * navigation to the real session — so an abandoned draft never persists an empty session.
+     * Open a server session on the first draft prompt. Keep the create and prompt IDs
+     * stable so resubmitting an ambiguous failure does not create a second turn.
      */
-    fun sendPrompt(text: String, attachments: List<FilePartInput> = emptyList(), draftDirectory: String? = null) {
+    fun sendPrompt(
+        text: String,
+        attachments: List<FilePartInput> = emptyList(),
+        draftDirectory: String? = null,
+        onAccepted: () -> Unit = {},
+    ) {
         viewModelScope.launch {
-            // Idempotency: ignore a second send while one is in flight, so a double-tap on a
-            // draft can't create two sessions (the second would be an orphaned empty one).
             if (_isSending.value) return@launch
             _isSending.value = true
             try {
-                if (isDraft) {
-                    val requestId = draftCreateIds.getOrPut(draftDirectory) {
+                val targetSession = if (isDraft) {
+                    val createId = draftCreateIds.getOrPut(draftDirectory) {
                         "ses_${UUID.randomUUID().toString().replace("-", "")}"
                     }
-                    val created = sessionRepo.create(directory = draftDirectory, requestId = requestId).getOrElse {
+                    sessionRepo.create(directory = draftDirectory, requestId = createId).getOrElse {
                         emitError("create session", it)
                         return@launch
                     }
-                    chatRepo.send(created.id, text, created.directory, attachments, effectiveModelForSend(), _selectedAgent.value)
-                        .onFailure { emitError("send", it) }
-                    draftCreateIds.remove(draftDirectory)
-                    _navigateToSession.trySend(created.id)
                 } else {
-                    chatRepo.send(sessionId, text, directory, attachments, effectiveModelForSend(), _selectedAgent.value)
-                        .onFailure { emitError("send", it) }
+                    null
                 }
+                val targetId = targetSession?.id ?: sessionId
+                val delivery = if (!isDraft && uiState.value.sessionStatus in activeTurnStatuses) {
+                    PromptDelivery.Queue
+                } else {
+                    PromptDelivery.Steer
+                }
+                val explicitModel = if (_selectedModel.value != null || _selectedVariant.value != null) {
+                    effectiveModelForSend()
+                } else {
+                    null
+                }
+                val candidate = PromptAttempt(
+                    targetId, text, attachments, explicitModel, _selectedAgent.value, delivery,
+                )
+                val previous = pendingAttempt?.takeIf { it.first.copy(delivery = delivery) == candidate }
+                val attempt = previous?.first ?: candidate
+                val requestId = previous?.second ?: "msg_${UUID.randomUUID().toString().replace("-", "")}"
+                pendingAttempt = attempt to requestId
+                val result = chatRepo.send(
+                    targetId, text, targetSession?.directory ?: directory, attachments, attempt.model,
+                    attempt.agent, requestId = requestId, delivery = attempt.delivery,
+                )
+                result.onSuccess {
+                    pendingAttempt = null
+                    onAccepted()
+                    if (targetSession != null) {
+                        draftCreateIds.remove(draftDirectory)
+                        _navigateToSession.trySend(targetSession.id)
+                    }
+                }.onFailure { emitError("send", it) }
             } finally {
                 _isSending.value = false
             }
+        }
+    }
+
+    fun prioritizeInboxItem(inboxId: String) {
+        viewModelScope.launch {
+            chatRepo.updateInboxDelivery(sessionId, inboxId, PromptDelivery.Steer)
+                .onFailure { emitError("Prioritize prompt", it) }
+        }
+    }
+
+    fun cancelInboxItem(inboxId: String) {
+        viewModelScope.launch {
+            chatRepo.cancelInboxItem(sessionId, inboxId).onFailure { emitError("Cancel prompt", it) }
         }
     }
 
@@ -533,6 +598,7 @@ class ChatViewModel @Inject constructor(
         if (isDraft) return
         viewModelScope.launch {
             sessionRepo.abort(sessionId, directory)
+                .onSuccess { loadMessages() }
                 .onFailure { emitError("abort", it) }
         }
     }

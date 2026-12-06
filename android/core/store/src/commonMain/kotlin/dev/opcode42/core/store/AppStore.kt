@@ -1,6 +1,7 @@
 package dev.opcode42.core.store
 
 import dev.opcode42.core.model.AppEvent
+import dev.opcode42.core.model.SessionInboxItem
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,11 +23,13 @@ class AppStore {
 
     private val mutex = Mutex()
     private val statusRefreshes = mutableMapOf<String, Any>()
+    private val inboxRefreshes = mutableMapOf<String, Any>()
 
     /** Discard the previous endpoint's data before the new endpoint is exposed to screens. */
     suspend fun activateConnection(identity: Any?) = mutex.withLock {
         if (_state.value.connectionIdentity !== identity) {
             statusRefreshes.clear()
+            inboxRefreshes.clear()
             _state.value = AppState(connectionIdentity = identity)
         }
     }
@@ -54,7 +57,10 @@ class AppStore {
         val deletedMessages = deleted.flatMapTo(mutableSetOf()) { id ->
             current.messages[id].orEmpty().map { it.id }
         }
-        for (id in deleted) statusRefreshes.remove(id)
+        for (id in deleted) {
+            statusRefreshes.remove(id)
+            inboxRefreshes.remove(id)
+        }
         _state.value = current.copy(
             sessions = current.sessions.filterNot { it.id in deleted },
             listedSessionIds = current.listedSessionIds - deleted,
@@ -65,21 +71,35 @@ class AppStore {
             historyCursors = current.historyCursors - deleted,
             sessionStatus = current.sessionStatus - deleted,
             retryAttempts = current.retryAttempts - deleted,
+            completedTurns = current.completedTurns - deleted,
+            turnErrors = current.turnErrors - deleted,
+            inbox = current.inbox - deleted,
             optimisticMessages = current.optimisticMessages - deleted,
             diffs = current.diffs - deletedMessages,
         )
         deleted
     }
 
-    suspend fun dispatchForConnection(identity: Any?, event: AppEvent) = updateForConnection(identity) {
-        reduce(it, event)
+    suspend fun dispatchForConnection(identity: Any?, event: AppEvent) = mutex.withLock {
+        if (_state.value.connectionIdentity === identity) applyEvent(event)
     }
 
     suspend fun dispatch(event: AppEvent) = mutex.withLock {
+        applyEvent(event)
+    }
+
+    private fun applyEvent(event: AppEvent) {
         when (event) {
             is AppEvent.SessionStatus -> statusRefreshes.remove(event.sessionId)
+            is AppEvent.V2TurnFinished -> statusRefreshes.remove(event.sessionId)
             is AppEvent.SessionRemoved -> statusRefreshes.remove(event.sessionId)
-            is AppEvent.GlobalDisposed -> statusRefreshes.clear()
+            is AppEvent.V2InboxEnqueued -> inboxRefreshes.remove(event.item.sessionId)
+            is AppEvent.V2InboxResolved -> inboxRefreshes.remove(event.sessionId)
+            is AppEvent.V2InboxDeliveryChanged -> inboxRefreshes.remove(event.sessionId)
+            is AppEvent.GlobalDisposed -> {
+                statusRefreshes.clear()
+                inboxRefreshes.clear()
+            }
             else -> Unit
         }
         _state.value = reduce(_state.value, event)
@@ -105,6 +125,35 @@ class AppStore {
                     if (statusRefreshes[sessionId] === refresh) {
                         statusRefreshes.remove(sessionId)
                         status?.let { _state.value = reduce(_state.value, it) }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Keep the latest inbox read and let subsequent stream events take precedence. */
+    suspend fun refreshInbox(
+        sessionId: String,
+        identity: Any?,
+        fetch: suspend () -> List<SessionInboxItem>,
+    ) {
+        val read = Any()
+        mutex.withLock {
+            if (_state.value.connectionIdentity !== identity) return
+            inboxRefreshes[sessionId] = read
+        }
+        var items: List<SessionInboxItem>? = null
+        try {
+            items = fetch()
+        } finally {
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    if (inboxRefreshes[sessionId] === read) {
+                        inboxRefreshes.remove(sessionId)
+                        items?.let { latest ->
+                            val current = _state.value
+                            _state.value = current.copy(inbox = current.inbox + (sessionId to latest))
+                        }
                     }
                 }
             }

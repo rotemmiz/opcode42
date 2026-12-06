@@ -54,12 +54,16 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.opcode42.core.model.Message
 import dev.opcode42.core.model.ModelRef
+import dev.opcode42.core.model.PromptDelivery
+import dev.opcode42.core.model.ReasoningPart
+import dev.opcode42.core.model.TextPart
 import dev.opcode42.core.model.Part
 import dev.opcode42.core.model.PatchPart
 import dev.opcode42.core.model.SnapshotFileDiff
 import dev.opcode42.core.store.OptimisticMessage
 import dev.opcode42.feature.chat.ChatEvent
 import dev.opcode42.feature.chat.ChatViewModel
+import dev.opcode42.feature.chat.activeTurnStatuses
 import dev.opcode42.feature.chat.commands.ChatCommandActions
 import dev.opcode42.feature.chat.commands.PaletteEntry
 import dev.opcode42.feature.chat.commands.buildPaletteEntries
@@ -133,6 +137,10 @@ fun ChatScreen(
                 is ChatEvent.ShowError -> snackbarHostState.showSnackbar(event.message)
             }
         }
+    }
+
+    LaunchedEffect(uiState.turnError) {
+        uiState.turnError?.let { snackbarHostState.showSnackbar(it) }
     }
 
     // ── Sticky-bottom auto-scroll ──────────────────────────────────────────────
@@ -292,11 +300,28 @@ fun ChatScreen(
                 )
             }
             HorizontalDivider(color = Hairline)
+            uiState.inbox.filter { it.type == "user" && it.delivery == PromptDelivery.Queue }.forEach { item ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        item.text?.takeIf { it.isNotBlank() } ?: "Queued attachment",
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = { viewModel.prioritizeInboxItem(item.id) }) { Text("Send next") }
+                    TextButton(onClick = { viewModel.cancelInboxItem(item.id) }) { Text("Cancel") }
+                }
+            }
             PromptInput(
-                onSend = { text, attachments -> viewModel.sendPrompt(text, attachments, draftDirectory) },
-                enabled = pendingPermission == null && pendingQuestion == null && !(isDraft && draftLocationPending),
-                // isSending bridges the gap before the server flips status to "busy".
-                busy = uiState.sessionStatus == "busy" || uiState.isSending,
+                onSend = { text, attachments, accepted ->
+                    viewModel.sendPrompt(text, attachments, draftDirectory, onAccepted = accepted)
+                },
+                enabled = !uiState.isSending && pendingPermission == null && pendingQuestion == null &&
+                    !(isDraft && draftLocationPending),
+                busy = uiState.sessionStatus in activeTurnStatuses,
                 onStop = { viewModel.abort() },
                 paletteEntries = paletteEntries,
                 onSearchFiles = { query -> viewModel.searchFiles(query) },
@@ -613,19 +638,20 @@ fun ChatScreen(
                             // role band instead of across the optimistic/user/assistant boundary.
                             contentType = { it.role },
                         ) { message ->
-                            // SSE live parts supersede REST-loaded parts when present, but
-                            // PatchParts from SSE may lack the `files` list that the REST
-                            // endpoint includes — fall back to the REST-loaded part in that case.
                             val liveParts = uiState.parts[message.id]
                             val effectiveParts: List<Part> = remember(liveParts, message.parts) {
-                                if (liveParts == null) {
-                                    message.parts
-                                } else {
-                                    val byId = message.parts.associateBy { it.id }
-                                    liveParts.map { lp ->
-                                        if (lp is PatchPart && lp.files.isEmpty()) byId[lp.id] ?: lp
-                                        else lp
-                                    }
+                                if (liveParts == null) message.parts else {
+                                    val liveById = liveParts.associateBy { it.id }
+                                    val storedIds = message.parts.mapTo(mutableSetOf()) { it.id }
+                                    message.parts.map { stored ->
+                                        when (val live = liveById[stored.id]) {
+                                            is PatchPart -> if (live.files.isEmpty()) stored else live
+                                            is TextPart -> if (stored is TextPart && stored.text.startsWith(live.text)) stored else live
+                                            is ReasoningPart -> if (stored is ReasoningPart && stored.text.startsWith(live.text)) stored else live
+                                            null -> stored
+                                            else -> live
+                                        }
+                                    } + liveParts.filterNot { it.id in storedIds }
                                 }
                             }
                             MessageBlock(

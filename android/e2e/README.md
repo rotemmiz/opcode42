@@ -16,7 +16,9 @@ The runner verifies the release checksum and starts two authenticated loopback s
 
 The same run exercises session creation, rename, archive, restore, fork, and delete from fresh app data against the same seeded servers. It creates through the installed app's session repository using the alternate project, then drives the remaining actions from the UI. Fresh server reads verify each durable change and confirm that the fork preserved history. Use `scripts/android-e2e.sh v2-write` with the same environment to run only this journey.
 
-The API 35 Android E2E workflow gates the V2 connection, read, and session-management journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
+Use `scripts/android-e2e.sh v2-stream` with the same environment and Go installed to exercise streaming. The fixture starts one clean release server and the local scripted benchmark provider. The APK sends its first prompt from the draft, renders partial and completed text, queues and cancels a follow-up, and stops a later turn. Server reads verify the inbox, stored transcript, and turn outcomes. The results include the provider log and the workload digest and chunk delays in `v2-fixture.json`.
+
+The API 35 Android E2E workflow gates the V2 connection, read, session-management, and streaming journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
 
 ## Historical V1 fixture suite
 

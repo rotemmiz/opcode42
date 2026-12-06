@@ -1,0 +1,670 @@
+{
+  "oracle": "v2.4.5",
+  "provenance": {
+    "binarySHA256": "946d56e33f6887931a8b4a77169084ac9efe8da5865d3f4f5b71cfb9f38d726d",
+    "workload": "bench/workloads/streamed-text.v1.json",
+    "providerChunkDelayMs": [
+      350,
+      700,
+      700
+    ],
+    "sourceSSESHA256": "3a46c15f0e6aac6223d1a728779c8f91690232ae37edb21a8ad06f3cef2d62ed",
+    "sourceHTTPSHA256": "83b8ce1923ab3d1d4ed67fe2df3d7c27ef0fb78d84af36c04da632fccf0ecdc5",
+    "notes": "Loopback capture on the released darwin-arm64 binary. IDs, paths, slug, cursors and timestamps are normalized. Unrelated events are omitted and durable sequence gaps are preserved. HTTP observations and SSE frames each keep their own capture order."
+  },
+  "events": [
+    {
+      "id": "evt_android_01",
+      "type": "server.connected",
+      "data": {
+        "stream": "stream_android_fixture"
+      }
+    },
+    {
+      "id": "evt_android_02",
+      "created": 1730000000000,
+      "type": "session.created",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "sessionID": "ses_android_stream",
+        "slug": "android-scripted-turn",
+        "version": "2.4.5",
+        "projectID": "project_android_stream",
+        "location": {
+          "directory": "/fixture/workspace"
+        },
+        "subpath": "",
+        "title": "Opcode42 scripted turn",
+        "model": {
+          "id": "scripted",
+          "providerID": "fixture"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 0,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_03",
+      "created": 1730000000100,
+      "type": "session.inbox.enqueued",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "inboxID": "msg_android_queued",
+        "sessionID": "ses_android_stream",
+        "item": {
+          "type": "user",
+          "payload": {
+            "text": "Intentionally cancelled queue probe."
+          },
+          "delivery": "queue"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 1,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_04",
+      "created": 1730000000200,
+      "type": "session.inbox.cancelled",
+      "data": {
+        "sessionID": "ses_android_stream",
+        "inboxID": "msg_android_queued"
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 2,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_05",
+      "created": 1730000000300,
+      "type": "session.inbox.enqueued",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "inboxID": "msg_android_prompt",
+        "sessionID": "ses_android_stream",
+        "item": {
+          "type": "user",
+          "payload": {
+            "text": "Opcode42 scripted fixture: confirm streaming."
+          },
+          "delivery": "steer"
+        }
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 3,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_06",
+      "created": 1730000000400,
+      "type": "session.execution.started",
+      "data": {
+        "sessionID": "ses_android_stream"
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 4,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_07",
+      "created": 1730000000500,
+      "type": "session.inbox.delivered",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "sessionID": "ses_android_stream",
+        "inboxID": "msg_android_prompt"
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 6,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_08",
+      "created": 1730000000700,
+      "type": "session.step.started",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "sessionID": "ses_android_stream",
+        "agent": "build",
+        "model": {
+          "id": "scripted",
+          "providerID": "fixture",
+          "variant": "default"
+        },
+        "assistantMessageID": "msg_android_assistant",
+        "started": 1730000000600
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 7,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_09",
+      "created": 1730000000800,
+      "type": "session.step.first-token",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "sessionID": "ses_android_stream",
+        "assistantMessageID": "msg_android_assistant"
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 8,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_10",
+      "created": 1730000000900,
+      "type": "session.text.started",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "sessionID": "ses_android_stream",
+        "assistantMessageID": "msg_android_assistant",
+        "ordinal": 0
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 9,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_11",
+      "created": 1730000001000,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "sessionID": "ses_android_stream",
+        "assistantMessageID": "msg_android_assistant",
+        "ordinal": 0,
+        "delta": "scripted "
+      }
+    },
+    {
+      "id": "evt_android_12",
+      "created": 1730000001100,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "sessionID": "ses_android_stream",
+        "assistantMessageID": "msg_android_assistant",
+        "ordinal": 0,
+        "delta": "turn "
+      }
+    },
+    {
+      "id": "evt_android_13",
+      "created": 1730000001200,
+      "type": "session.text.delta",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "sessionID": "ses_android_stream",
+        "assistantMessageID": "msg_android_assistant",
+        "ordinal": 0,
+        "delta": "complete"
+      }
+    },
+    {
+      "id": "evt_android_14",
+      "created": 1730000001300,
+      "type": "session.text.ended",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "sessionID": "ses_android_stream",
+        "assistantMessageID": "msg_android_assistant",
+        "ordinal": 0,
+        "text": "scripted turn complete"
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 10,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_15",
+      "created": 1730000001400,
+      "type": "session.step.streamed",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "sessionID": "ses_android_stream",
+        "assistantMessageID": "msg_android_assistant"
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 11,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_16",
+      "created": 1730000001500,
+      "type": "session.step.ended",
+      "location": {
+        "directory": "/fixture/workspace"
+      },
+      "data": {
+        "sessionID": "ses_android_stream",
+        "assistantMessageID": "msg_android_assistant",
+        "finish": "stop",
+        "rawFinish": "stop",
+        "tokens": {
+          "input": 100,
+          "output": 8,
+          "reasoning": 0,
+          "cache": {
+            "read": 0,
+            "write": 0
+          }
+        },
+        "cost": 0
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 12,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_idle",
+      "created": 1730000001600,
+      "type": "session.execution.succeeded",
+      "data": {
+        "sessionID": "ses_android_stream"
+      },
+      "durable": {
+        "aggregateID": "ses_android_stream",
+        "seq": 13,
+        "version": 1
+      }
+    }
+  ],
+  "http": [
+    {
+      "name": "create",
+      "method": "POST",
+      "path": "/api/session",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": {
+        "id": "ses_android_stream",
+        "title": "Opcode42 scripted turn",
+        "model": {
+          "providerID": "fixture",
+          "id": "scripted"
+        }
+      },
+      "body": {
+        "data": {
+          "id": "ses_android_stream",
+          "projectID": "project_android_stream",
+          "model": {
+            "id": "scripted",
+            "providerID": "fixture",
+            "variant": "default"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1730000000000,
+            "updated": 1730000000000
+          },
+          "title": "Opcode42 scripted turn",
+          "location": {
+            "directory": "/fixture/workspace"
+          }
+        }
+      }
+    },
+    {
+      "name": "active-before",
+      "method": "GET",
+      "path": "/api/session/active",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {}
+      }
+    },
+    {
+      "name": "queue",
+      "method": "POST",
+      "path": "/api/session/ses_android_stream/prompt",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": {
+        "id": "msg_android_queued",
+        "text": "Intentionally cancelled queue probe.",
+        "resume": false,
+        "delivery": "queue"
+      },
+      "body": {
+        "data": {
+          "id": "msg_android_queued",
+          "sessionID": "ses_android_stream",
+          "time": {
+            "created": 1730000000100
+          },
+          "type": "user",
+          "payload": {
+            "text": "Intentionally cancelled queue probe."
+          },
+          "delivery": "queue"
+        }
+      }
+    },
+    {
+      "name": "queue-retry",
+      "method": "POST",
+      "path": "/api/session/ses_android_stream/prompt",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": {
+        "id": "msg_android_queued",
+        "text": "Intentionally cancelled queue probe.",
+        "resume": false,
+        "delivery": "queue"
+      },
+      "body": {
+        "data": {
+          "id": "msg_android_queued",
+          "sessionID": "ses_android_stream",
+          "time": {
+            "created": 1730000000100
+          },
+          "type": "user",
+          "payload": {
+            "text": "Intentionally cancelled queue probe."
+          },
+          "delivery": "queue"
+        }
+      }
+    },
+    {
+      "name": "inbox-pending",
+      "method": "GET",
+      "path": "/api/session/ses_android_stream/inbox",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": [
+          {
+            "id": "msg_android_queued",
+            "sessionID": "ses_android_stream",
+            "time": {
+              "created": 1730000000100
+            },
+            "type": "user",
+            "payload": {
+              "text": "Intentionally cancelled queue probe."
+            },
+            "delivery": "queue"
+          }
+        ]
+      }
+    },
+    {
+      "name": "history-before",
+      "method": "GET",
+      "path": "/api/session/ses_android_stream/message",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": [],
+        "cursor": {
+          "previous": null,
+          "next": null
+        }
+      }
+    },
+    {
+      "name": "queue-cancel",
+      "method": "DELETE",
+      "path": "/api/session/ses_android_stream/inbox/msg_android_queued",
+      "status": 204,
+      "mediaType": null,
+      "request": null,
+      "body": null
+    },
+    {
+      "name": "inbox-after-cancel",
+      "method": "GET",
+      "path": "/api/session/ses_android_stream/inbox",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": []
+      }
+    },
+    {
+      "name": "admit",
+      "method": "POST",
+      "path": "/api/session/ses_android_stream/prompt",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": {
+        "id": "msg_android_prompt",
+        "text": "Opcode42 scripted fixture: confirm streaming."
+      },
+      "body": {
+        "data": {
+          "id": "msg_android_prompt",
+          "sessionID": "ses_android_stream",
+          "time": {
+            "created": 1730000000300
+          },
+          "type": "user",
+          "payload": {
+            "text": "Opcode42 scripted fixture: confirm streaming."
+          },
+          "delivery": "steer"
+        }
+      }
+    },
+    {
+      "name": "active-during",
+      "method": "GET",
+      "path": "/api/session/active",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {
+          "ses_android_stream": {
+            "type": "running"
+          }
+        }
+      }
+    },
+    {
+      "name": "inbox-after-delivery",
+      "method": "GET",
+      "path": "/api/session/ses_android_stream/inbox",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": []
+      }
+    },
+    {
+      "name": "wait",
+      "method": "POST",
+      "path": "/api/experimental/session/ses_android_stream/wait",
+      "status": 204,
+      "mediaType": null,
+      "request": null,
+      "body": null
+    },
+    {
+      "name": "history",
+      "method": "GET",
+      "path": "/api/session/ses_android_stream/message",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": [
+          {
+            "id": "msg_android_idle",
+            "time": {
+              "created": 1730000001600
+            },
+            "type": "idle",
+            "outcome": "succeeded"
+          },
+          {
+            "id": "msg_android_assistant",
+            "time": {
+              "created": 1730000000600,
+              "firstToken": 1730000000800,
+              "streamed": 1730000001400,
+              "completed": 1730000001500
+            },
+            "type": "assistant",
+            "agent": "build",
+            "model": {
+              "id": "scripted",
+              "providerID": "fixture",
+              "variant": "default"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "scripted turn complete"
+              }
+            ],
+            "finish": "stop",
+            "rawFinish": "stop",
+            "cost": 0,
+            "tokens": {
+              "input": 100,
+              "output": 8,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          {
+            "id": "msg_android_prompt",
+            "time": {
+              "created": 1730000000500
+            },
+            "text": "Opcode42 scripted fixture: confirm streaming.",
+            "type": "user"
+          }
+        ],
+        "cursor": {
+          "previous": "eyJpZCI6Im1zZ19hbmRyb2lkX2lkbGUiLCJvcmRlciI6ImRlc2MiLCJkaXJlY3Rpb24iOiJwcmV2aW91cyJ9",
+          "next": "eyJpZCI6Im1zZ19hbmRyb2lkX3Byb21wdCIsIm9yZGVyIjoiZGVzYyIsImRpcmVjdGlvbiI6Im5leHQifQ"
+        }
+      }
+    },
+    {
+      "name": "active-after",
+      "method": "GET",
+      "path": "/api/session/active",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {}
+      }
+    },
+    {
+      "name": "session-after",
+      "method": "GET",
+      "path": "/api/session/ses_android_stream",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {
+          "id": "ses_android_stream",
+          "projectID": "project_android_stream",
+          "model": {
+            "id": "scripted",
+            "providerID": "fixture",
+            "variant": "default"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 100,
+            "output": 8,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "outcome": "succeeded",
+          "time": {
+            "created": 1730000000000,
+            "updated": 1730000001500,
+            "busy": 1730000000400,
+            "idle": 1730000001600
+          },
+          "title": "Opcode42 scripted turn",
+          "location": {
+            "directory": "/fixture/workspace"
+          }
+        }
+      }
+    }
+  ]
+}

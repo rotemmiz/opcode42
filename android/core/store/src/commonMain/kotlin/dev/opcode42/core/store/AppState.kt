@@ -7,6 +7,7 @@ import dev.opcode42.core.model.Project
 import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.model.SessionBrowseFilter
+import dev.opcode42.core.model.SessionInboxItem
 import dev.opcode42.core.model.SnapshotFileDiff
 
 /** Top-level immutable application state — mirrors GlobalStore + TUI sync store. */
@@ -33,6 +34,9 @@ data class AppState(
     /** sessionID → retry attempt count when the status is "retry" (null otherwise or when the
      *  server omits it). Carried from the `session.status` event's nested `status.attempt` field. */
     val retryAttempts: Map<String, Int?> = emptyMap(),
+    val completedTurns: Map<String, Long> = emptyMap(),
+    val turnErrors: Map<String, String> = emptyMap(),
+    val inbox: Map<String, List<SessionInboxItem>> = emptyMap(),
 
     /** sessionID → list of optimistic (un-confirmed) messages awaiting server echo */
     val optimisticMessages: Map<String, List<OptimisticMessage>> = emptyMap(),

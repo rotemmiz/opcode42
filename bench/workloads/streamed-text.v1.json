@@ -1,0 +1,18 @@
+{
+  "id": "streamed-text.v1",
+  "provider_id": "fixture",
+  "session_title": "Opcode42 scripted turn",
+  "prompt_template": "Opcode42 workload marker %04d: confirm streaming.",
+  "expected_reply": "scripted turn complete",
+  "script": {
+    "model": "scripted",
+    "chunks": [
+      {"delay_ms": 20, "delta": {"content": "scripted "}},
+      {"delay_ms": 20, "delta": {"content": "turn "}},
+      {"delay_ms": 20, "delta": {"content": "complete"}}
+    ],
+    "finish_reason": "stop",
+    "input_tokens": 100,
+    "output_tokens": 8
+  }
+}

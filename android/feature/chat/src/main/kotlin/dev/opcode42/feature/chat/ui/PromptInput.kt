@@ -107,7 +107,7 @@ internal fun mergeTranscript(base: String, spoken: String): String =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PromptInput(
-    onSend: (String, List<FilePartInput>) -> Unit,
+    onSend: (String, List<FilePartInput>, () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     busy: Boolean = false,
@@ -392,8 +392,18 @@ fun PromptInput(
             }
 
             // Send — solid circular button, anchored to the far right inside the container.
-            val active = busy || canSend
-            val actionLabel = if (busy) "Stop" else "Send"
+            val stopOnly = busy && !canSend
+            if (busy && canSend) {
+                IconButton(onClick = onStop, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Default.Stop, contentDescription = "Stop", tint = Error)
+                }
+            }
+            val active = stopOnly || canSend
+            val actionLabel = when {
+                stopOnly -> "Stop"
+                busy -> "Queue follow-up"
+                else -> "Send"
+            }
             Box(
                 modifier = Modifier
                     .padding(end = 6.dp, top = 6.dp, bottom = 6.dp)
@@ -401,27 +411,29 @@ fun PromptInput(
                     .clip(CircleShape)
                     .background(
                         when {
-                            busy -> Error
+                            stopOnly -> Error
                             canSend -> Primary
                             else -> Hairline
                         },
                     )
                     .semantics { contentDescription = actionLabel }
                     .clickable(enabled = active, role = Role.Button) {
-                        if (busy) {
+                        if (stopOnly) {
                             onStop()
                         } else {
                             voice.cancel()
-                            val trimmed = text.trim()
-                            onSend(trimmed, pendingAttachments.map { it.part })
-                            text = ""
-                            pendingAttachments = emptyList()
+                            val sentText = text
+                            val sentFiles = pendingAttachments
+                            onSend(sentText.trim(), sentFiles.map { it.part }) {
+                                if (text == sentText) text = ""
+                                pendingAttachments = pendingAttachments - sentFiles.toSet()
+                            }
                         }
                     },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    if (busy) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
+                    if (stopOnly) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
                     contentDescription = null,
                     tint = if (active) OnPrimary else OnSurfaceFaint,
                     modifier = Modifier.size(20.dp),
