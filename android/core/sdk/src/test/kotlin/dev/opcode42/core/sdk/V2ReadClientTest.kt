@@ -26,7 +26,7 @@ class V2ReadClientTest {
         .setResponseCode(probe.getValue("status").jsonPrimitive.int)
         .setHeader("Content-Type", probe.getValue("media_type").jsonPrimitive.content)
 
-    private fun MockWebServer.client(): V2ReadClient {
+    private fun MockWebServer.client(): V2Client {
         // Credentials supplied by a mutable active-server interceptor must not reach the
         // candidate or any request made with an explicit captured target.
         val http = OkHttpClient.Builder().addInterceptor { chain ->

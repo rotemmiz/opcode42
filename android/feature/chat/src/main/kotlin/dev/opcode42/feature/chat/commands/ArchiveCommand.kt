@@ -4,5 +4,6 @@ package dev.opcode42.feature.chat.commands
 object ArchiveCommand : BuiltinCommand {
     override val name = "archive"
     override val description = "Archive session"
+    override fun isAvailable(actions: ChatCommandActions) = actions.canArchiveSession
     override fun execute(actions: ChatCommandActions) = actions.archiveSession()
 }

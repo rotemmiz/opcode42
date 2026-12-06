@@ -46,7 +46,10 @@ data class SessionLocationChoice(
     val workspace: WorkspaceOption? = null,
     val resolvedDirectory: String? = null,
     val workspaces: List<WorkspaceOption> = emptyList(),
-)
+) {
+    val directoryToResolve: String? get() = workspace?.directory ?: project?.worktree
+    val needsResolution: Boolean get() = directoryToResolve != null && resolvedDirectory == null
+}
 
 internal fun Project.displayName(): String =
     name?.takeIf { it.isNotBlank() }
@@ -89,6 +92,7 @@ data class SessionListUiState(
     val projects: List<Project> = emptyList(),
     val hasMore: Boolean = false,
     val location: SessionLocationChoice = SessionLocationChoice(),
+    val mutatingSessions: Set<String> = emptySet(),
     /** Active server host:port (scheme stripped) for the rail footer, e.g. "10.0.2.2:4096". */
     val serverLabel: String? = null,
     /** SSE connection state for the rail-footer status dot (grey/red/green). */
@@ -224,9 +228,8 @@ class SessionListViewModel @Inject constructor(
     private val connectionProvider: ActiveConnectionProvider,
 ) : ViewModel() {
 
-    // Local view toggle: active list vs. archived list. opencode's session list returns
-    // both; filtering is client-side (the daemon does not drop archived sessions).
     private val _showArchived = MutableStateFlow(false)
+    private val _mutatingSessions = MutableStateFlow(emptySet<String>())
     private val _query = MutableStateFlow("")
     private val _filter = MutableStateFlow(SessionFilter.All)
 
@@ -261,6 +264,8 @@ class SessionListViewModel @Inject constructor(
             projected.copy(isLoading = status.isLoading, error = status.error)
         }.combine(connectionProvider.activeFlow) { projected, active ->
             projected.copy(serverLabel = active?.url?.let(::serverLabelFrom))
+        }.combine(_mutatingSessions) { projected, mutating ->
+            projected.copy(mutatingSessions = mutating)
         }.combine(sessionRepo.connectionState) { projected, conn ->
             projected.copy(connectionState = conn)
         }.flowOn(Dispatchers.Default)
@@ -279,6 +284,8 @@ class SessionListViewModel @Inject constructor(
                 _status.value = ListStatus()
                 _query.value = ""
                 _filter.value = SessionFilter.All
+                _showArchived.value = false
+                _mutatingSessions.value = emptySet()
                 location.value = SessionLocationChoice(
                     workspace = active?.directory?.let { WorkspaceOption(it, it.substringAfterLast('/')) },
                 )
@@ -304,6 +311,12 @@ class SessionListViewModel @Inject constructor(
 
     fun setFilter(filter: SessionFilter) {
         _filter.value = filter
+    }
+
+    fun setShowArchived(show: Boolean) {
+        if (_showArchived.value == show) return
+        _showArchived.value = show
+        loadSessions(changeScope = true)
     }
 
     fun selectLocation(project: Project?, workspace: WorkspaceOption? = null) {
@@ -341,7 +354,7 @@ class SessionListViewModel @Inject constructor(
             if (changeScope) sessionRepo.clearSessionList()
             if (debounce) delay(250)
             val selection = location.value
-            val directory = selection.workspace?.directory ?: selection.project?.worktree
+            val directory = selection.directoryToResolve
             val result = if (!append && directory != null && selection.resolvedDirectory == null) {
                 val resolved = sessionRepo.resolveLocation(directory)
                 if (resolved.isFailure) {
@@ -364,45 +377,61 @@ class SessionListViewModel @Inject constructor(
                 projectId = selection.project?.id,
                 directory = selection.resolvedDirectory.takeIf { selection.workspace != null },
                 search = _query.value.trim(),
+                archived = _showArchived.value,
             ),
             append = append,
         )
     }
 
-    fun forkSession(sessionId: String, onForked: (Session) -> Unit) {
-        viewModelScope.launch {
-            sessionRepo.fork(sessionId)
-                .onSuccess { onForked(it) }
-                .onFailure { emitError("fork", it) }
-        }
-    }
+    fun forkSession(sessionId: String, onForked: (Session) -> Unit) =
+        mutateSession(sessionId, "Fork session", { sessionRepo.fork(sessionId) }, onSuccess = onForked)
 
-    /** PATCH /session/{id} title; the returned session updates the store (and SSE echoes it). */
     fun renameSession(sessionId: String, title: String) {
         val trimmed = title.trim()
-        if (trimmed.isEmpty()) return
-        viewModelScope.launch {
-            sessionRepo.rename(sessionId, trimmed)
-                .onFailure { emitError("rename", it) }
+        if (trimmed.isNotEmpty()) {
+            mutateSession(sessionId, "Rename session", { sessionRepo.rename(sessionId, trimmed) })
         }
     }
 
-    /**
-     * Archive the session via PATCH /session/{id} `time.archived`. The returned session
-     * (now archived) updates the store, so it drops out of the active list. There is no
-     * un-archive path — opencode treats archived as set-only.
-     */
-    fun archiveSession(sessionId: String) {
-        viewModelScope.launch {
-            sessionRepo.archive(sessionId)
-                .onFailure { emitError("archive", it) }
-        }
-    }
+    fun archiveSession(sessionId: String, onArchived: () -> Unit) =
+        mutateSession(sessionId, "Archive session", { sessionRepo.archive(sessionId) }) { onArchived() }
 
-    fun deleteSession(sessionId: String) {
+    fun restoreSession(sessionId: String) =
+        mutateSession(sessionId, "Restore session", { sessionRepo.restore(sessionId) })
+
+    fun deleteSession(sessionId: String, onDeleted: (Set<String>) -> Unit) =
+        mutateSession(
+            sessionId, "Delete session", { sessionRepo.delete(sessionId) },
+            requireSameLocation = false, onSuccess = onDeleted,
+        )
+
+    private fun <T> mutateSession(
+        sessionId: String,
+        action: String,
+        request: suspend () -> Result<T>,
+        requireSameLocation: Boolean = true,
+        onSuccess: (T) -> Unit = {},
+    ) {
+        val generation = connectionProvider.active?.generation ?: return
+        if (sessionId in _mutatingSessions.value) return
+        val selection = location.value
+        _mutatingSessions.value += sessionId
         viewModelScope.launch {
-            sessionRepo.delete(sessionId)
-                .onFailure { emitError("delete", it) }
+            try {
+                val result = request()
+                if (connectionProvider.active?.generation !== generation) return@launch
+                loadSessions()
+                val current = location.value
+                result.onSuccess {
+                    val sameLocation = current.project?.id == selection.project?.id &&
+                        current.workspace?.directory == selection.workspace?.directory
+                    if (!requireSameLocation || sameLocation) onSuccess(it)
+                }.onFailure { emitError(action, it) }
+            } finally {
+                if (connectionProvider.active?.generation === generation) {
+                    _mutatingSessions.value -= sessionId
+                }
+            }
         }
     }
 

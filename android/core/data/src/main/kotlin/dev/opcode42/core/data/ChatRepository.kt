@@ -131,10 +131,14 @@ class DefaultChatRepository @Inject constructor(
         val target = client.v2.target()
         val state = store.state.value
         if (state.connectionIdentity !== target.identity) return@resultOf
+        val sessionBefore = state.sessions.firstOrNull { it.id == sessionId }
         val cursor = if (older) state.historyCursors[sessionId] ?: return@resultOf else null
         val session = if (older) null else client.v2.session(target, sessionId)
         val page = client.v2.messages(target, sessionId, cursor)
         store.updateForConnection(target.identity) { current ->
+            val currentSession = current.sessions.firstOrNull { it.id == sessionId }
+            if (sessionBefore != null && currentSession == null) return@updateForConnection current
+            val updatedSession = if (currentSession != sessionBefore) currentSession else session
             val existing = current.messages[sessionId].orEmpty()
             val oldestLoaded = existing.firstOrNull()
             val incomingIds = page.items.mapTo(HashSet()) { it.id }
@@ -151,8 +155,8 @@ class DefaultChatRepository @Inject constructor(
             val messages = (page.items + cached).distinctBy { it.id }
                 .sortedWith(compareBy({ it.time.created }, { it.id }))
             current.copy(
-                sessions = if (session == null) current.sessions else
-                    (listOf(session) + current.sessions).distinctBy { it.id }.sortedBy { it.id },
+                sessions = if (updatedSession == null) current.sessions else
+                    (listOf(updatedSession) + current.sessions).distinctBy { it.id }.sortedBy { it.id },
                 messages = current.messages + (sessionId to messages),
                 historyCursors = current.historyCursors + (sessionId to next),
             )

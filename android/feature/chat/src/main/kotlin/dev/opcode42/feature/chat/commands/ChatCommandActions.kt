@@ -16,6 +16,9 @@ interface ChatCommandActions {
     /** Whether the current model exposes selectable variants (runtime gate for `/variant`). */
     val hasVariants: Boolean
 
+    /** Whether the current session is active and ready to archive. */
+    val canArchiveSession: Boolean get() = true
+
     fun newSession()
     /** Multi-pane: open the nav rail; compact: navigate back to the session list. */
     fun openSessions()

@@ -91,6 +91,8 @@ fun SessionBrowser(
     onFilterChange: (SessionFilter) -> Unit,
     onRename: (String, String) -> Unit,
     onArchive: (String) -> Unit,
+    onRestore: (String) -> Unit,
+    onShowArchived: (Boolean) -> Unit,
     onFork: (String) -> Unit,
     onDelete: (String) -> Unit,
     onReplyPermission: (String, String) -> Unit,
@@ -125,9 +127,11 @@ fun SessionBrowser(
             pendingPermission = permission,
             pendingQuestion = question,
             showArchived = uiState.showArchived,
+            mutationInProgress = session.id in uiState.mutatingSessions,
             onClick = { onOpen(session) },
             onRename = { renameTarget = session },
             onArchive = { onArchive(session.id) },
+            onRestore = { onRestore(session.id) },
             onFork = { onFork(session.id) },
             onDelete = { onDelete(session.id) },
             onApprove = { permission?.let { onReplyPermission(it.id, "once") } },
@@ -185,6 +189,16 @@ fun SessionBrowser(
             }
         }
 
+        if (railOpen) {
+            TextButton(
+                onClick = { onShowArchived(!uiState.showArchived) },
+                enabled = railVisible,
+                modifier = Modifier.padding(horizontal = hPad).testTag("session-archive-toggle"),
+            ) {
+                Text(if (uiState.showArchived) "Show active" else "Show archived")
+            }
+        }
+
         // Filter tabs are a full-list affordance; the rail lists sessions flat (design).
         if (!compact && !uiState.showArchived) {
             FilterTabs(uiState, onFilterChange, compact, Modifier.padding(horizontal = hPad))
@@ -202,10 +216,10 @@ fun SessionBrowser(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (uiState.query.isNotBlank() || uiState.filter != SessionFilter.All) {
+                    text = if (uiState.query.isNotBlank() || (!uiState.showArchived && uiState.filter != SessionFilter.All)) {
                         "No matching sessions"
                     } else {
-                        "No sessions"
+                        if (uiState.showArchived) "No archived sessions" else "No sessions"
                     },
                     color = OnSurfaceVariant,
                     fontSize = 13.sp,

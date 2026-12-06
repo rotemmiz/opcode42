@@ -19,7 +19,7 @@ data class V2Location(val directory: String, val projectId: String)
 
 data class WorkspaceOption(val directory: String, val name: String)
 
-class V2ReadClient internal constructor(private val transport: HttpTransport) {
+class V2Client internal constructor(private val transport: HttpTransport) {
     fun target(): ServerRequestTarget = transport.requestTarget()
 
     suspend fun discover(url: String, password: String?): ServerInfo = try {
@@ -86,6 +86,35 @@ class V2ReadClient internal constructor(private val transport: HttpTransport) {
 
     suspend fun session(target: ServerRequestTarget, sessionId: String): Session =
         transport.readV2(target, "/api/session/$sessionId") { decodeV2Session(it.jsonObject.getValue("data")) }
+
+    suspend fun createSession(
+        target: ServerRequestTarget,
+        directory: String? = null,
+        title: String? = null,
+        id: String? = null,
+    ): Session = transport.postV2(target, "/api/session", buildJsonObject {
+        directory?.let { put("location", buildJsonObject { put("directory", it) }) }
+        title?.let { put("title", it) }
+        id?.let { put("id", it) }
+    }) { decodeV2Session(it.jsonObject.getValue("data")) }
+
+    suspend fun forkSession(target: ServerRequestTarget, sessionId: String, before: String? = null): Session =
+        transport.postV2(target, "/api/session/$sessionId/fork", buildJsonObject {
+            before?.let { put("before", it) }
+        }) { decodeV2Session(it.jsonObject.getValue("data")) }
+
+    suspend fun renameSession(target: ServerRequestTarget, sessionId: String, title: String): Session {
+        transport.patchV2(target, "/api/session/$sessionId", buildJsonObject { put("title", title) })
+        return session(target, sessionId)
+    }
+
+    suspend fun archiveSession(target: ServerRequestTarget, sessionId: String, archived: Boolean): Session {
+        transport.patchV2(target, "/api/session/$sessionId", buildJsonObject { put("archived", archived) })
+        return session(target, sessionId)
+    }
+
+    suspend fun deleteSession(target: ServerRequestTarget, sessionId: String) =
+        transport.deleteV2(target, "/api/session/$sessionId")
 
     suspend fun sessionStatus(target: ServerRequestTarget, sessionId: String): AppEvent.SessionStatus =
         transport.readV2(target, "/api/session/active") { json ->

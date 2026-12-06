@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.UUID
 import javax.inject.Inject
 
 /** One todo as emitted by the `todowrite` tool (status: pending|in_progress|completed|cancelled). */
@@ -76,7 +77,7 @@ data class ChatUiState(
 
 /**
  * Sentinel session id for the lazy "new session" draft. A draft holds no server session:
- * we defer `POST /session` until the user actually sends the first prompt, so abandoned
+ * we defer creating it until the user actually sends the first prompt, so abandoned
  * drafts never leave empty "New session" rows in the list. On first send the session is
  * created, the prompt is posted to it, and navigation swaps the draft route for the real
  * session (see [ChatViewModel.sendPrompt] and the nav graph's NewChat route).
@@ -98,6 +99,7 @@ class ChatViewModel @Inject constructor(
 
     /** True for the lazy "new session" draft — no server session exists yet. */
     private val isDraft: Boolean = sessionId == DRAFT_SESSION_ID
+    private val draftCreateIds = mutableMapOf<String?, String>()
 
     // Transient UI flags not derived from the store — combined into uiState below.
     private val _isSending = MutableStateFlow(false)
@@ -398,7 +400,7 @@ class ChatViewModel @Inject constructor(
      * lazy-creation point: create the session first, post the prompt to it, then signal
      * navigation to the real session — so an abandoned draft never persists an empty session.
      */
-    fun sendPrompt(text: String, attachments: List<FilePartInput> = emptyList()) {
+    fun sendPrompt(text: String, attachments: List<FilePartInput> = emptyList(), draftDirectory: String? = null) {
         viewModelScope.launch {
             // Idempotency: ignore a second send while one is in flight, so a double-tap on a
             // draft can't create two sessions (the second would be an orphaned empty one).
@@ -406,12 +408,16 @@ class ChatViewModel @Inject constructor(
             _isSending.value = true
             try {
                 if (isDraft) {
-                    val created = sessionRepo.create(directory = null).getOrElse {
+                    val requestId = draftCreateIds.getOrPut(draftDirectory) {
+                        "ses_${UUID.randomUUID().toString().replace("-", "")}"
+                    }
+                    val created = sessionRepo.create(directory = draftDirectory, requestId = requestId).getOrElse {
                         emitError("create session", it)
                         return@launch
                     }
                     chatRepo.send(created.id, text, created.directory, attachments, effectiveModelForSend(), _selectedAgent.value)
                         .onFailure { emitError("send", it) }
+                    draftCreateIds.remove(draftDirectory)
                     _navigateToSession.trySend(created.id)
                 } else {
                     chatRepo.send(sessionId, text, directory, attachments, effectiveModelForSend(), _selectedAgent.value)
@@ -457,24 +463,6 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    /** Overflow → Fork: branch this session; [onForked] receives the new session id. */
-    fun forkSession(onForked: (String) -> Unit) {
-        viewModelScope.launch {
-            sessionRepo.fork(sessionId)
-                .onSuccess { onForked(it.id) }
-                .onFailure { emitError("fork", it) }
-        }
-    }
-
-    /** Overflow → Delete: remove this session; [onDeleted] runs on success (navigate back). */
-    fun deleteSession(onDeleted: () -> Unit) {
-        viewModelScope.launch {
-            sessionRepo.delete(sessionId)
-                .onSuccess { onDeleted() }
-                .onFailure { emitError("delete", it) }
-        }
-    }
-
     /** Effective model for ops that require one (summarize): explicit pick, else the last-run model. */
     private fun effectiveModel(): ModelRef? =
         _selectedModel.value ?: run {
@@ -493,29 +481,6 @@ class ChatViewModel @Inject constructor(
             .find { it.id == ref.providerID }?.models?.get(ref.modelID) ?: return ref
         if (model.variantIds.isEmpty() || variant !in model.variantIds) return ref
         return ref.copy(variant = variant)
-    }
-
-    /** Overflow → Rename: set the session title; the returned session updates the store. */
-    fun renameSession(title: String) {
-        val trimmed = title.trim()
-        if (trimmed.isEmpty()) return
-        viewModelScope.launch {
-            sessionRepo.rename(sessionId, trimmed, directory)
-                .onFailure { emitError("rename", it) }
-        }
-    }
-
-    /**
-     * Overflow → Archive: set `time.archived`; the returned (archived) session updates the
-     * store, dropping it from the active list. opencode has no un-archive path, so on success
-     * we navigate back. [onArchived] runs only after the PATCH succeeds.
-     */
-    fun archiveSession(onArchived: () -> Unit) {
-        viewModelScope.launch {
-            sessionRepo.archive(sessionId, directory)
-                .onSuccess { onArchived() }
-                .onFailure { emitError("archive", it) }
-        }
     }
 
     /** Overflow → Summarize: compact the context. No-op (logged) if no model is known yet. */

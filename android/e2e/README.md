@@ -1,6 +1,6 @@
 # Android end-to-end tests
 
-## Connect and read against released OpenCode V2
+## Run against released OpenCode V2
 
 Run from the repository root with JDK 17, Android SDK 35, current Android platform-tools, Python 3, and Git. Start an Android emulator or connect an unlocked device with USB debugging. Select its serial from `adb devices -l` and use the OpenCode 2.4.5 archive for your host from the [oracle manifest](../../conformance/rewrite/oracles.json). An extracted executable also works on hosts where the manifest pins its binary checksum.
 
@@ -14,7 +14,9 @@ On macOS, set `JAVA_HOME=$(/usr/libexec/java_home -v 17)` if your shell selects 
 
 The runner verifies the release checksum and starts two authenticated loopback servers in temporary Git workspaces with separate data directories. Android emulators reach the servers through `10.0.2.2`, and physical devices use `adb reverse`. The app rejects a wrong password, displays `V2 · 2.4.5`, switches between projects on one endpoint, and reads both ends of a paginated transcript. It switches between saved endpoints that reuse a session ID for different content. The test runner then force-stops the app and launches it again without supplying credentials to verify that the selected endpoint and credentials survive process restart.
 
-The API 35 Android E2E workflow gates the V2 connection and read journey for this PR. Download its `android-e2e-api35` artifact for both instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
+The same run exercises session creation, rename, archive, restore, fork, and delete from fresh app data against the same seeded servers. It creates through the installed app's session repository using the alternate project, then drives the remaining actions from the UI. Fresh server reads verify each durable change and confirm that the fork preserved history. Use `scripts/android-e2e.sh v2-write` with the same environment to run only this journey.
+
+The API 35 Android E2E workflow gates the V2 connection, read, and session-management journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
 
 ## Historical V1 fixture suite
 

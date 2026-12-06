@@ -169,7 +169,7 @@ internal fun chatLayoutFor(
 @Composable
 fun AdaptiveChatScreen(
     sessionId: String,
-    onNavigateBack: () -> Unit,
+    onSessionsDeleted: (Set<String>) -> Unit,
     onOpenTerminal: (String) -> Unit,
     onNavigateToSession: (String) -> Unit,
     onNewSession: () -> Unit = {},
@@ -265,6 +265,16 @@ fun AdaptiveChatScreen(
         }
     }
 
+    val archiveSession: (String) -> Unit = { id ->
+        sessionListViewModel.archiveSession(id) { if (id == sessionId) onNewSession() }
+    }
+    val deleteSession: (String) -> Unit = { id ->
+        sessionListViewModel.deleteSession(id, onSessionsDeleted)
+    }
+    val forkSession: (String) -> Unit = { id ->
+        sessionListViewModel.forkSession(id) { onNavigateToSession(it.id) }
+    }
+
     // onSelect runs when a session/new-session is chosen (it may keep a persistent rail
     // open); onCollapse runs only for the explicit collapse chevron (it always closes);
     // onExpand re-opens from the collapsed band; progress drives the open⇄collapsed morph.
@@ -288,9 +298,11 @@ fun AdaptiveChatScreen(
                 onLoadMore = sessionListViewModel::loadMoreSessions,
                 onRetrySessions = sessionListViewModel::loadSessions,
                 onRename = sessionListViewModel::renameSession,
-                onArchive = sessionListViewModel::archiveSession,
-                onFork = { id -> sessionListViewModel.forkSession(id) { onNavigateToSession(it.id) } },
-                onDelete = sessionListViewModel::deleteSession,
+                onArchive = archiveSession,
+                onRestore = sessionListViewModel::restoreSession,
+                onShowArchived = sessionListViewModel::setShowArchived,
+                onFork = forkSession,
+                onDelete = deleteSession,
                 onReplyPermission = { id, reply -> sessionListViewModel.replyPermission(id, reply) },
                 onReplyQuestion = { id, answers ->
                     sessionListViewModel.replyQuestion(id, answers)
@@ -362,9 +374,19 @@ fun AdaptiveChatScreen(
     val chat: @Composable (infoContent: (@Composable () -> Unit)?) -> Unit = { infoContent ->
         ChatScreen(
             sessionId = sessionId,
-            onNavigateBack = onNavigateBack,
             onOpenTerminal = onOpenTerminal,
-            onNavigateToSession = onNavigateToSession,
+            onNavigateToSession = { id ->
+                if (isDraftSession) sessionListViewModel.loadSessions()
+                onNavigateToSession(id)
+            },
+            onRenameSession = { sessionListViewModel.renameSession(sessionId, it) },
+            onForkSession = { forkSession(sessionId) },
+            onArchiveSession = { archiveSession(sessionId) },
+            onRestoreSession = { sessionListViewModel.restoreSession(sessionId) },
+            onDeleteSession = { deleteSession(sessionId) },
+            sessionMutationInProgress = sessionId in sessionListState.mutatingSessions,
+            draftDirectory = sessionListState.location.resolvedDirectory,
+            draftLocationPending = sessionListState.location.needsResolution,
             onNewSession = onNewSession,
             onOpenTasksBoard = onOpenTasksBoard,
             applySystemInsets = false,
@@ -529,6 +551,8 @@ internal fun NavRailPane(
     onRetrySessions: () -> Unit,
     onRename: (String, String) -> Unit,
     onArchive: (String) -> Unit,
+    onRestore: (String) -> Unit,
+    onShowArchived: (Boolean) -> Unit,
     onFork: (String) -> Unit,
     onDelete: (String) -> Unit,
     onReplyPermission: (String, String) -> Unit,
@@ -639,6 +663,8 @@ internal fun NavRailPane(
             onRetry = onRetrySessions,
             onRename = onRename,
             onArchive = onArchive,
+            onRestore = onRestore,
+            onShowArchived = onShowArchived,
             onFork = onFork,
             onDelete = onDelete,
             onReplyPermission = onReplyPermission,

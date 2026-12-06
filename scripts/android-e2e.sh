@@ -21,12 +21,13 @@ case "${1:-mock}" in
         test_class=DaemonSmokeTest
         : "${ANDROID_E2E_PORT:?Set ANDROID_E2E_PORT to the port of a disposable local daemon}"
         ;;
-    v2)
+    v2|v2-write)
         mode=v2
         test_class=OpenCodeV2SmokeTest
+        if [[ "$1" == v2-write ]]; then test_class=OpenCodeV2SessionWriteTest; fi
         : "${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
         ;;
-    *) echo "Usage: $0 [mock|live|v2] [test_method]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [mock|live|v2|v2-write] [test_method]" >&2; exit 2 ;;
 esac
 
 output_dir="${ANDROID_E2E_OUTPUT_DIR:-${TMPDIR:-/tmp}}"
@@ -180,8 +181,11 @@ connection_args="-e username $(shell_arg "$username") -e password $(shell_arg "$
 if [[ -n "$second_url" ]]; then connection_args+=" -e secondUrl $(shell_arg "$second_url")"; fi
 run_instrumentation "$selector" "$results/instrumentation.log" "$connection_args"
 
-if [[ "$mode" == v2 && -z "${2:-}" ]]; then
+if [[ "$test_class" == OpenCodeV2SmokeTest && -z "${2:-}" ]]; then
     # Exercise a fresh app process against the settings saved by the first phase.
     "${device[@]}" shell am force-stop "$PACKAGE"
     run_instrumentation "$TEST_NAMESPACE.OpenCodeV2SavedConnectionTest" "$results/instrumentation-reopen.log"
+    # Give the independent mutation journey a clean app install while keeping the seeded servers.
+    "${device[@]}" shell pm clear "$PACKAGE" | grep -qx Success
+    run_instrumentation "$TEST_NAMESPACE.OpenCodeV2SessionWriteTest" "$results/instrumentation-write.log" "$connection_args"
 fi

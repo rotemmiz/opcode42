@@ -67,7 +67,7 @@ jobs:
           curl --fail --location --silent --show-error --retry 3 \
             --output "$RUNNER_TEMP/opencode-linux-x64.tar.gz" "$archive_url"
 
-      - name: Boot the emulator, build APKs, and run the V2 read journey
+      - name: Boot the emulator, build APKs, and run the V2 device journeys
         env:
           ANDROID_E2E_OUTPUT_DIR: ${{ runner.temp }}/android-e2e
           ANDROID_E2E_SKIP_BUILD: "1"
