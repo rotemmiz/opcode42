@@ -70,7 +70,6 @@ import dev.opcode42.core.design.theme.SecondaryContainer
 import dev.opcode42.core.design.theme.SurfaceContainerLow
 import dev.opcode42.core.design.theme.focalRow
 import dev.opcode42.core.model.PermissionRequest
-import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
 import dev.opcode42.feature.sessions.relativeTime
 import kotlin.math.roundToInt
@@ -142,7 +141,6 @@ internal fun SessionRow(
     isActive: Boolean,
     status: String?,
     pendingPermission: PermissionRequest?,
-    pendingQuestion: QuestionRequest?,
     showArchived: Boolean,
     mutationInProgress: Boolean,
     onClick: () -> Unit,
@@ -153,8 +151,6 @@ internal fun SessionRow(
     onDelete: () -> Unit,
     onApprove: () -> Unit,
     onDeny: () -> Unit,
-    onReply: (List<List<String>>) -> Unit,
-    onSkip: () -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     progress: () -> Float = { 1f },
@@ -172,7 +168,7 @@ internal fun SessionRow(
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var expanded by remember(session.id) { mutableStateOf(false) }
-    val needsInput = pendingPermission != null || pendingQuestion != null
+    val needsInput = pendingPermission != null
     val busy = isSessionBusy(status)
     val accent = Secondary // hoisted: a @Composable token can't be read inside a draw/offset lambda
     val hasChildren = children.isNotEmpty()
@@ -184,15 +180,9 @@ internal fun SessionRow(
     // was already resolved server-side. Tracked per-row inside the LazyColumn so each session
     // owns its own in-flight id without a shared hoisted state object.
     var replyingPermissionId by remember { mutableStateOf<String?>(null) }
-    var replyingQuestionId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(pendingPermission) {
         if (replyingPermissionId != null && pendingPermission?.id != replyingPermissionId) {
             replyingPermissionId = null
-        }
-    }
-    LaunchedEffect(pendingQuestion) {
-        if (replyingQuestionId != null && pendingQuestion?.id != replyingQuestionId) {
-            replyingQuestionId = null
         }
     }
     val guardedOnApprove = {
@@ -203,15 +193,7 @@ internal fun SessionRow(
         pendingPermission?.let { replyingPermissionId = it.id }
         onDeny()
     }
-    val guardedOnReply = { answers: List<List<String>> ->
-        pendingQuestion?.let { replyingQuestionId = it.id }
-        onReply(answers)
-    }
-    val guardedOnSkip = {
-        pendingQuestion?.let { replyingQuestionId = it.id }
-        onSkip()
-    }
-    val isReplying = replyingPermissionId != null || replyingQuestionId != null
+    val isReplying = replyingPermissionId != null
 
     val open by remember { derivedStateOf { progress() > 0.5f } }
     // Only create the dismiss state when the row is actually swipeable: the full list (not the
@@ -267,11 +249,8 @@ internal fun SessionRow(
                         expanded = expanded,
                         onToggleExpand = { expanded = !expanded },
                         pendingPermission = pendingPermission,
-                        pendingQuestion = pendingQuestion,
                         onApprove = guardedOnApprove,
                         onDeny = guardedOnDeny,
-                        onReply = guardedOnReply,
-                        onSkip = guardedOnSkip,
                         isReplying = isReplying,
                     )
                 } else {
@@ -286,11 +265,8 @@ internal fun SessionRow(
                         expanded = expanded,
                         onToggleExpand = { expanded = !expanded },
                         pendingPermission = pendingPermission,
-                        pendingQuestion = pendingQuestion,
                         onApprove = guardedOnApprove,
                         onDeny = guardedOnDeny,
-                        onReply = guardedOnReply,
-                        onSkip = guardedOnSkip,
                         isReplying = isReplying,
                     )
                 }
@@ -418,11 +394,8 @@ private fun CompactRailRow(
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     pendingPermission: PermissionRequest?,
-    pendingQuestion: QuestionRequest?,
     onApprove: () -> Unit,
     onDeny: () -> Unit,
-    onReply: (List<List<String>>) -> Unit,
-    onSkip: () -> Unit,
     isReplying: Boolean,
 ) {
     // Flip the structural bits (drop the inline actions) once, at the midpoint — not per frame.
@@ -596,11 +569,8 @@ private fun CompactRailRow(
         if (needsInput && open) {
             SessionPendingActions(
                 permission = pendingPermission,
-                question = pendingQuestion,
                 onApprove = onApprove,
                 onDeny = onDeny,
-                onReply = onReply,
-                onSkip = onSkip,
                 modifier = Modifier
                     .testTag("rail-session-interaction")
                     .graphicsLayer { alpha = progress() }
@@ -626,11 +596,8 @@ private fun FullListRow(
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     pendingPermission: PermissionRequest?,
-    pendingQuestion: QuestionRequest?,
     onApprove: () -> Unit,
     onDeny: () -> Unit,
-    onReply: (List<List<String>>) -> Unit,
-    onSkip: () -> Unit,
     isReplying: Boolean,
 ) {
     Column(
@@ -699,11 +666,8 @@ private fun FullListRow(
         if (needsInput) {
             SessionPendingActions(
                 permission = pendingPermission,
-                question = pendingQuestion,
                 onApprove = onApprove,
                 onDeny = onDeny,
-                onReply = onReply,
-                onSkip = onSkip,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                 isReplying = isReplying,
             )

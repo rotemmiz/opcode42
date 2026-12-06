@@ -6,11 +6,9 @@ import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.Part
 import dev.opcode42.core.model.PermissionRequest
 import dev.opcode42.core.model.Project
-import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.model.SessionBrowseFilter
 import dev.opcode42.core.model.SessionInboxItem
-import dev.opcode42.core.model.SnapshotFileDiff
 
 /** Top-level immutable application state — mirrors GlobalStore + TUI sync store. */
 data class AppState(
@@ -29,7 +27,6 @@ data class AppState(
     val forms: Map<String, List<FormInfo>> = emptyMap(),
 
     /** sessionID → pending question requests */
-    val questions: Map<String, List<QuestionRequest>> = emptyMap(),
 
     /** sessionID → status string ("running" | "idle" | etc.) */
     val sessionStatus: Map<String, String> = emptyMap(),
@@ -47,7 +44,6 @@ data class AppState(
     val connectionState: ConnectionState = ConnectionState.Disconnected,
 
     /** messageID → diff file list loaded from /session/{id}/diff */
-    val diffs: Map<String, List<SnapshotFileDiff>> = emptyMap(),
 
     val projects: List<Project> = emptyList(),
     val catalogRevision: Long = 0L,

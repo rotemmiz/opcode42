@@ -10,6 +10,8 @@ ANDROID_SERIAL=emulator-5554 \
   scripts/android-e2e.sh v2
 ```
 
+Pass a test selector such as `v2` each time you run the script.
+
 On macOS, set `JAVA_HOME=$(/usr/libexec/java_home -v 17)` if your shell selects a different JDK.
 
 The runner verifies the release checksum and starts two authenticated loopback servers in temporary Git workspaces with separate data directories. Android emulators reach the servers through `10.0.2.2`, and physical devices use `adb reverse`. Set `ANDROID_E2E_ADB_REVERSE=1` if the emulator's host loopback route is unavailable. The app rejects a wrong password, displays `V2 · 2.4.5`, switches between projects on one endpoint, and reads both ends of a paginated transcript. It switches between saved endpoints that reuse a session ID for different content. The test runner then force-stops the app and launches it again without supplying credentials to verify that the selected endpoint and credentials survive process restart.

@@ -69,9 +69,6 @@ class AppStore {
                 if (deleted.add(child.id)) pending.add(child.id)
             }
         }
-        val deletedMessages = deleted.flatMapTo(mutableSetOf()) { id ->
-            current.messages[id].orEmpty().map { it.id }
-        }
         for (id in deleted) {
             statusRefreshes.remove(id)
             inboxRefreshes.remove(id)
@@ -86,7 +83,6 @@ class AppStore {
             parts = current.parts.filterValues { entries -> entries.none { it.sessionID in deleted } },
             permissions = current.permissions - deleted,
             forms = current.forms - deleted,
-            questions = current.questions - deleted,
             revertRevisions = current.revertRevisions - deleted,
             historyEpochs = current.historyEpochs - deleted,
             historyCursors = current.historyCursors - deleted,
@@ -97,7 +93,6 @@ class AppStore {
             turnErrors = current.turnErrors - deleted,
             inbox = current.inbox - deleted,
             optimisticMessages = current.optimisticMessages - deleted,
-            diffs = current.diffs - deletedMessages,
         )
         deleted
     }
@@ -114,12 +109,6 @@ class AppStore {
         when (event) {
             is AppEvent.SessionStatus -> statusRefreshes.remove(event.sessionId)
             is AppEvent.V2TurnFinished -> statusRefreshes.remove(event.sessionId)
-            is AppEvent.SessionRemoved -> {
-                statusRefreshes.remove(event.sessionId)
-                formRefreshes.remove(event.sessionId)
-                permissionRefreshes.remove(event.sessionId)
-                permissionReadVersions.remove(event.sessionId)
-            }
             is AppEvent.V2InboxEnqueued -> inboxRefreshes.remove(event.item.sessionId)
             is AppEvent.V2InboxResolved -> inboxRefreshes.remove(event.sessionId)
             is AppEvent.V2InboxDeliveryChanged -> inboxRefreshes.remove(event.sessionId)
@@ -133,14 +122,6 @@ class AppStore {
             }
             is AppEvent.V2FormCreated -> formRefreshes[event.form.sessionID]?.events?.add(event)
             is AppEvent.V2FormSettled -> formRefreshes[event.sessionId]?.events?.add(event)
-            is AppEvent.GlobalDisposed -> {
-                formRefreshes.clear()
-                permissionRefreshes.clear()
-                permissionLocationRefreshes.clear()
-                permissionReadVersions.clear()
-                statusRefreshes.clear()
-                inboxRefreshes.clear()
-            }
             else -> Unit
         }
         _state.value = reduce(_state.value, event)

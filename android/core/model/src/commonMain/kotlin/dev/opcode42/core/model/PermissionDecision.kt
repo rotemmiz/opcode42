@@ -31,6 +31,6 @@ fun V2PermissionRequest.toPermissionRequest(): PermissionRequest = PermissionReq
     patterns = resources,
     metadata = metadata,
     always = save,
-    tool = source?.takeIf { it.type == "tool" }?.let { QuestionTool(it.messageID, it.id) },
+    tool = source?.takeIf { it.type == "tool" }?.let { PermissionTool(it.messageID, it.id) },
     message = message,
 )

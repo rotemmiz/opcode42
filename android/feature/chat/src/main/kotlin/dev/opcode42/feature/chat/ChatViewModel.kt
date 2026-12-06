@@ -53,7 +53,6 @@ data class ChatUiState(
     val session: Session? = null,
     val messages: List<Message> = emptyList(),
     val parts: Map<String, List<Part>> = emptyMap(),
-    val diffs: Map<String, List<SnapshotFileDiff>> = emptyMap(),
     /** Working-tree changes (the daemon's `git status`) for the session's directory — the
      *  net changed-files the CHANGES pane shows, refreshed when the session goes idle. */
     val changedFiles: List<SnapshotFileDiff> = emptyList(),
@@ -61,7 +60,6 @@ data class ChatUiState(
     val pendingPermissions: List<PermissionRequest> = emptyList(),
     val pendingForms: List<FormInfo> = emptyList(),
     val decisionConnection: Any? = null,
-    val pendingQuestions: List<QuestionRequest> = emptyList(),
     /** D1 — Child session transcripts keyed by child session id, loaded on demand when a
      *  subagent card is expanded. Lets the SubAgentBlock show the child's message stream
      *  inline without navigating away from the parent chat. */
@@ -218,13 +216,11 @@ class ChatViewModel @Inject constructor(
                 session = snap.session,
                 messages = messages,
                 parts = snap.parts,
-                diffs = snap.diffs,
                 changedFiles = changedFiles,
                 optimisticMessages = snap.optimistic,
                 pendingPermissions = snap.permissions,
                 pendingForms = snap.forms,
                 decisionConnection = snap.connectionIdentity,
-                pendingQuestions = snap.questions,
                 childSessionMessages = childMessages,
                 sessionStatus = snap.status,
                 retryAttempt = snap.retryAttempt,
@@ -728,23 +724,8 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    /** D3 — Question reply: sends `{ answers: string[][] }` per the wire contract. */
-    fun replyQuestion(requestId: String, answers: List<List<String>>) {
-        viewModelScope.launch {
-            sessionRepo.replyQuestion(requestId, answers)
-                .onFailure { if (!it.isNotFound()) emitError("reply", it) }
-        }
-    }
-
-    fun rejectQuestion(requestId: String) {
-        viewModelScope.launch {
-            sessionRepo.rejectQuestion(requestId)
-                .onFailure { if (!it.isNotFound()) emitError("reject", it) }
-        }
-    }
-
     /** D1 — Load a subagent (child) session's message transcript for inline display.
-     *  Fetches `GET /session/{childId}/message` once and caches it in [childSessionMessages];
+     *  Fetches `GET /api/session/{childId}/message` once and caches it in [childSessionMessages];
      *  subsequent expansions of the same card reuse the cached transcript. */
     fun loadChildSession(childId: String) {
         if (_childSessionMessages.value.containsKey(childId)) return

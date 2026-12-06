@@ -117,7 +117,7 @@ private fun ToolRowView(row: ToolRow) {
 private val EDIT_TOOL_NAMES = setOf("edit", "patch")
 private val GLOB_TOOL_NAMES = setOf("grep", "glob", "list", "ls")
 
-/** Tools that are surfaced elsewhere (todos sheet, QuestionCard) and skipped from tool rows. */
+/** Todo and question tools have dedicated UI outside the tool rows. */
 internal fun ToolPart.isHiddenFromRows(): Boolean =
     tool == "todowrite" || tool == "todoread" || tool.lowercase() == "question"
 

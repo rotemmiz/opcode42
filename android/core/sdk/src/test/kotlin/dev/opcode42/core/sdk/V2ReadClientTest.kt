@@ -55,19 +55,23 @@ class V2ReadClientTest {
             }
             val http = OkHttpClient()
             val transport = HttpTransport(http, http, provider)
-            val olderRequest = transport.request("/provider").build()
+            val olderTarget = transport.requestTarget()
             target = ServerRequestTarget(server.url("/").toString(), "new-endpoint", Any())
-            server.enqueue(MockResponse().setBody("{}"))
-            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/nested/provider"))
+            val payload = buildJsonObject { put("target", "old") }
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(payload.toString()))
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/nested/api/provider"))
 
-            assertEquals(200, transport.call(olderRequest) { it.code })
+            assertEquals(payload, transport.readV2(olderTarget, "/api/provider") { it })
             val old = server.takeRequest()
-            assertEquals("/nested/provider", old.path)
+            assertEquals("/nested/api/provider", old.path)
             assertNull(old.getHeader("Authorization"))
 
-            assertEquals(302, transport.call(transport.request("/provider").build()) { it.code })
+            val redirect = runCatching {
+                transport.readV2(transport.requestTarget(), "/api/provider") { it }
+            }.exceptionOrNull()
+            assertEquals(302, (redirect as? HttpException)?.code)
             val active = server.takeRequest()
-            assertEquals("/provider", active.path)
+            assertEquals("/api/provider", active.path)
             assertEquals(Credentials.basic("opencode", "new-endpoint"), active.getHeader("Authorization"))
             assertEquals(2, server.requestCount)
         }

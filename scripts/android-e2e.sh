@@ -9,13 +9,8 @@ TEST_NAMESPACE=dev.opcode42.app.e2e
 ADB_BIN="${ADB:-adb}"
 device=("$ADB_BIN")
 if [[ -n "${ANDROID_SERIAL:-}" ]]; then device+=(-s "$ANDROID_SERIAL"); fi
-if [[ "$("${device[@]}" get-state)" != device ]]; then
-    echo "Open an Android emulator or connect a device and set ANDROID_SERIAL if needed." >&2
-    exit 1
-fi
-
 fixture_profile=read
-case "${1:-mock}" in
+case "${1:-}" in
     mock) mode=mock; test_class=OpenCodeFixtureTest ;;
     live)
         mode=live
@@ -38,8 +33,13 @@ case "${1:-mock}" in
         esac
         : "${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
         ;;
-    *) echo "Usage: $0 [mock|live|v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media] [test_method]" >&2; exit 2 ;;
+    *) echo "Usage: $0 {v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|mock|live} [test_method]" >&2; exit 2 ;;
 esac
+
+if [[ "$("${device[@]}" get-state)" != device ]]; then
+    echo "Open an Android emulator or connect a device and set ANDROID_SERIAL if needed." >&2
+    exit 1
+fi
 
 output_dir="${ANDROID_E2E_OUTPUT_DIR:-${TMPDIR:-/tmp}}"
 mkdir -p "$output_dir"

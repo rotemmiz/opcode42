@@ -21,7 +21,6 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.BufferedSink
 import java.io.IOException
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Named
@@ -51,15 +50,6 @@ interface BaseUrlProvider {
 /** URL and credentials captured together before a request or a cursor sequence starts. */
 class ServerRequestTarget(val url: String, val password: String?, val identity: Any?)
 
-/**
- * The transport seam: owns OkHttp, URL building, the `X-Opencode-Directory` routing header,
- * IO dispatch, and non-2xx → [HttpException] mapping. Endpoint definitions live in
- * [Opcode42Client]; JSON→domain mapping lives in `Mappers.kt`.
- *
- * GET requests carry the directory in BOTH the `?directory=` query and the header; writes
- * carry it in the header only — this asymmetry mirrors the prior hand-rolled client and the
- * daemon's routing (plan 06), so it is preserved deliberately.
- */
 @Singleton
 class HttpTransport @Inject constructor(
     private val httpClient: OkHttpClient,
@@ -237,126 +227,6 @@ class HttpTransport @Inject constructor(
                 header("Authorization", Credentials.basic("opencode", it))
             }
         }
-
-    internal fun request(
-        path: String,
-        directory: String? = null,
-        query: Map<String, String> = emptyMap(),
-        includeDirectoryQuery: Boolean = true,
-    ): Request.Builder {
-        val target = requestTarget()
-        val url = "${target.url.trimEnd('/')}$path".toHttpUrl().newBuilder().apply {
-            query.forEach { (name, value) -> addQueryParameter(name, value) }
-            if (includeDirectoryQuery && directory != null) addQueryParameter("directory", directory)
-        }.build()
-        return requestFor(target, url).withDirectory(directory)
-    }
-
-    internal fun webSocket(request: Request, listener: WebSocketListener): WebSocket =
-        scopedStreamingClient.newWebSocket(request, listener)
-
-    /** Runs [request] and hands the raw [Response] to [block] (no status check). */
-    internal suspend fun <T> call(request: Request, block: (Response) -> T): T =
-        callScoped(request, parse = block)
-
-    /**
-     * Runs [request], throws [HttpException] on non-2xx, then parses the body via [parse].
-     * [tolerant] (write responses) falls back to an empty object when the body is absent or
-     * not valid JSON; strict (reads) lets a parse failure propagate.
-     */
-    suspend fun <T> execute(
-        request: Request,
-        tolerant: Boolean = false,
-        parse: (JsonElement) -> T,
-    ): T = call(request) { resp ->
-        val body = resp.body?.string() ?: "{}"
-        if (!resp.isSuccessful) throw HttpException(resp.code, body)
-        val elem = if (tolerant) {
-            runCatching { Opcode42Json.parseToJsonElement(body) }.getOrDefault(JsonObject(emptyMap()))
-        } else {
-            Opcode42Json.parseToJsonElement(body)
-        }
-        parse(elem)
-    }
-
-    // ─── Verb helpers ─────────────────────────────────────────────────────────────
-
-    suspend fun <T> get(path: String, directory: String? = null, parse: (JsonElement) -> T): T =
-        execute(getRequest(path, directory), parse = parse)
-
-    internal fun getRequest(path: String, directory: String?): Request =
-        request(path, directory).build()
-
-    suspend fun <T> post(
-        path: String,
-        body: JsonObject,
-        directory: String? = null,
-        parse: (JsonElement) -> T,
-    ): T = execute(
-        request(path, directory, includeDirectoryQuery = false)
-            .post(body.toString().toRequestBody(JSON_MEDIA))
-            .build(),
-        tolerant = true,
-        parse = parse,
-    )
-
-    suspend fun <T> patch(
-        path: String,
-        body: JsonObject,
-        directory: String? = null,
-        parse: (JsonElement) -> T,
-    ): T = execute(
-        request(path, directory, includeDirectoryQuery = false)
-            .patch(body.toString().toRequestBody(JSON_MEDIA))
-            .build(),
-        tolerant = true,
-        parse = parse,
-    )
-
-    suspend fun <T> put(
-        path: String,
-        body: JsonObject,
-        directory: String? = null,
-        parse: (JsonElement) -> T,
-    ): T = execute(
-        request(path, directory, includeDirectoryQuery = false)
-            .put(body.toString().toRequestBody(JSON_MEDIA))
-            .build(),
-        tolerant = true,
-        parse = parse,
-    )
-
-    /** DELETE that parses a response body (e.g. `/share` returns the updated session). */
-    suspend fun <T> delete(path: String, directory: String? = null, parse: (JsonElement) -> T): T =
-        execute(
-            request(path, directory, includeDirectoryQuery = false).delete()
-                .build(),
-            tolerant = true,
-            parse = parse,
-        )
-
-    /** DELETE with no response body; throws [HttpException] on non-2xx. */
-    suspend fun delete(path: String) {
-        val req = request(path).delete().build()
-        call(req) { resp -> if (!resp.isSuccessful) throw HttpException(resp.code, resp.body?.string()) }
-    }
-
-    private fun Request.Builder.withDirectory(directory: String?): Request.Builder = also {
-        directory?.let { d -> it.header("X-Opencode-Directory", enc(d)) }
-    }
-
-    companion object {
-        /**
-         * Encodes a path/query/header component with `encodeURIComponent` semantics (UTF-8).
-         *
-         * `URLEncoder.encode` emits space as `+`, but the daemon decodes the
-         * `X-Opencode-Directory` header with Go's `url.PathUnescape`, which decodes `%xx` yet
-         * leaves `+` literal (server/directory.go) — so a directory path containing a space would
-         * route to the wrong instance (`/a b` → `/a+b`). Emitting `%20` instead round-trips
-         * through both `PathUnescape` (the header) and `QueryUnescape` (the `?directory=` query).
-         */
-        fun enc(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
-    }
 }
 
 /** Stop OkHttp response follow-ups as well as connection-failure retries for V2 writes. */

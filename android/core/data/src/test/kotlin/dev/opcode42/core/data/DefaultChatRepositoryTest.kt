@@ -211,8 +211,8 @@ class DefaultChatRepositoryTest {
 
     @Test fun observe_projectsPartsToThisSessionOnly() = runTest {
         // Parts for two sessions live in the same store; observe(ses1) must expose only ses1's.
-        store.dispatch(AppEvent.PartUpdated(TextPart(id = "p1", sessionID = "ses1", messageID = "m1", text = "a")))
-        store.dispatch(AppEvent.PartUpdated(TextPart(id = "p2", sessionID = "ses2", messageID = "m2", text = "b")))
+        store.dispatch(AppEvent.V2TranscriptText("ses1", "m1", 0, reasoning = false, text = "a", append = false))
+        store.dispatch(AppEvent.V2TranscriptText("ses2", "m2", 0, reasoning = false, text = "b", append = false))
 
         val snap = repo.observe("ses1").first()
 

@@ -9,9 +9,20 @@ import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class V2DecisionStreamTest {
+    @Test
+    fun ignoresLegacyDecisionEnvelopes() {
+        assertNull(parseV2StreamFrame(
+            """{"id":"evt_old","type":"question.asked","properties":{"id":"qst_old","sessionID":"ses_old"}}""",
+        ))
+        assertNull(parseV2StreamFrame(
+            """{"payload":{"id":"evt_old","type":"permission.asked","properties":{"id":"per_old","sessionID":"ses_old"}}}""",
+        ))
+    }
+
     @Test
     fun releasedEventsOpenAndSettleDecisionsForTheirOwner() = runBlocking {
         val fixture = generateSequence(File(requireNotNull(System.getProperty("user.dir")))) { it.parentFile }

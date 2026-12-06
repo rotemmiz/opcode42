@@ -3,7 +3,6 @@ package dev.opcode42.core.data
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.PermissionRequest
-import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.SessionRevert
 import dev.opcode42.core.model.SessionBrowseFilter
 import dev.opcode42.core.model.Session
