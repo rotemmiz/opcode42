@@ -31,13 +31,13 @@ class OpenCodeV2ActiveFoldTest : AndroidJourney() {
         val resolver = instrumentation.targetContext.contentResolver
         val file = "v2-active-fold-${System.nanoTime()}.png"
         val image = instrumentation.context.assets.open("v2-media-fixture.png").use { it.readBytes() }
+        val restoreSize = Regex("Override size: (\\d+x\\d+)").find(device.executeShellCommand("wm size"))
+            ?.groupValues?.get(1) ?: "reset"
+        var simulatedCover = false
         val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, file)
             put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
         }))
-        val restoreSize = Regex("Override size: (\\d+x\\d+)").find(device.executeShellCommand("wm size"))
-            ?.groupValues?.get(1) ?: "reset"
-        var simulatedCover = false
         try {
             checkNotNull(resolver.openOutputStream(uri)).use { it.write(image) }
             connect()
