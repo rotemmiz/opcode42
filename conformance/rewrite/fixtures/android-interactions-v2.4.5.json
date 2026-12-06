@@ -1,0 +1,1525 @@
+{
+  "oracle": "v2.4.5",
+  "provenance": {
+    "binarySHA256": "946d56e33f6887931a8b4a77169084ac9efe8da5865d3f4f5b71cfb9f38d726d",
+    "archiveSHA256": "97077ee772f5ec5f6a5ab9c8365b1022c3fe83368f4aec83d38eb544dfb3400e",
+    "sourceSSESHA256": "f2cd437f8a9bcc55f7397223b79d1cf0a73c9a3985b67457efac46dcb0403891",
+    "sourceHTTPSHA256": "f2685dac1f074d5f3d0ff43e17d533bab9c423ae3715114b51ad310f906d87b9",
+    "notes": "Captured on the released darwin-arm64 binary with a disposable loopback Git workspace and native form and permission APIs. Runtime IDs, paths and timestamps are normalized. Request IDs and form answers are synthetic. HTTP exchanges and SSE events preserve their respective observation order. Restart checks reused the same server state directories and Git workspace."
+  },
+  "events": [
+    {
+      "id": "evt_android_interactions_01",
+      "type": "server.connected",
+      "data": {
+        "stream": "stream_android_interactions"
+      }
+    },
+    {
+      "id": "evt_android_interactions_02",
+      "created": 1730000000013,
+      "type": "form.created",
+      "location": {
+        "directory": "/fixture/android-interactions"
+      },
+      "data": {
+        "form": {
+          "id": "frm_android_conditional",
+          "sessionID": "ses_android_interactions_owner",
+          "title": "Review preferences",
+          "metadata": {
+            "fixture": "android-interactions"
+          },
+          "fields": [
+            {
+              "key": "mode",
+              "title": "Mode",
+              "required": true,
+              "type": "string",
+              "options": [
+                {
+                  "value": "quick",
+                  "label": "Quick"
+                },
+                {
+                  "value": "custom",
+                  "label": "Custom"
+                }
+              ]
+            },
+            {
+              "key": "note",
+              "title": "Review note",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "string",
+              "minLength": 3,
+              "placeholder": "A short note"
+            },
+            {
+              "key": "count",
+              "title": "Review passes",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            {
+              "key": "notify",
+              "title": "Notify reviewers",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "boolean"
+            },
+            {
+              "key": "surfaces",
+              "title": "Surfaces",
+              "required": true,
+              "type": "multiselect",
+              "options": [
+                {
+                  "value": "android",
+                  "label": "Android"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 3,
+              "custom": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "evt_android_interactions_03",
+      "created": 1730000000287,
+      "type": "form.replied",
+      "location": {
+        "directory": "/fixture/android-interactions"
+      },
+      "data": {
+        "id": "frm_android_conditional",
+        "sessionID": "ses_android_interactions_owner",
+        "answer": {
+          "mode": "custom",
+          "note": "Local review",
+          "count": 2,
+          "notify": false,
+          "surfaces": [
+            "android",
+            "desktop"
+          ]
+        }
+      }
+    },
+    {
+      "id": "evt_android_interactions_04",
+      "created": 1730000000296,
+      "type": "form.created",
+      "location": {
+        "directory": "/fixture/android-interactions"
+      },
+      "data": {
+        "form": {
+          "id": "frm_android_cancelled",
+          "sessionID": "ses_android_interactions_owner",
+          "title": "Follow-up approval",
+          "fields": [
+            {
+              "key": "approved",
+              "required": true,
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "evt_android_interactions_05",
+      "created": 1730000000300,
+      "type": "form.cancelled",
+      "location": {
+        "directory": "/fixture/android-interactions"
+      },
+      "data": {
+        "id": "frm_android_cancelled",
+        "sessionID": "ses_android_interactions_owner"
+      }
+    },
+    {
+      "id": "evt_android_interactions_06",
+      "created": 1730000000351,
+      "type": "permission.asked",
+      "location": {
+        "directory": "/fixture/android-interactions"
+      },
+      "data": {
+        "id": "per_android_fixture_read",
+        "sessionID": "ses_android_interactions_owner",
+        "action": "read",
+        "resources": [
+          "/fixture/android-interactions/README.md"
+        ],
+        "save": [
+          "/fixture/android-interactions/README.md"
+        ],
+        "metadata": {
+          "title": "Read fixture document"
+        }
+      }
+    },
+    {
+      "id": "evt_android_interactions_07",
+      "created": 1730000000381,
+      "type": "permission.replied",
+      "location": {
+        "directory": "/fixture/android-interactions"
+      },
+      "data": {
+        "sessionID": "ses_android_interactions_owner",
+        "requestID": "per_android_fixture_read",
+        "reply": "always"
+      }
+    }
+  ],
+  "http": [
+    {
+      "name": "owner-session-create",
+      "method": "POST",
+      "path": "/api/session",
+      "operationID": "session.create",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": {
+        "id": "ses_android_interactions_owner",
+        "title": "Interaction owner",
+        "permissions": [
+          {
+            "action": "read",
+            "resource": "*",
+            "effect": "ask"
+          }
+        ]
+      },
+      "body": {
+        "data": {
+          "id": "ses_android_interactions_owner",
+          "projectID": "project_android_interactions",
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1730000000000,
+            "updated": 1730000000000
+          },
+          "title": "Interaction owner",
+          "permissions": [
+            {
+              "action": "read",
+              "resource": "*",
+              "effect": "ask"
+            }
+          ],
+          "location": {
+            "directory": "/fixture/android-interactions"
+          }
+        }
+      }
+    },
+    {
+      "name": "other-session-create",
+      "method": "POST",
+      "path": "/api/session",
+      "operationID": "session.create",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": {
+        "id": "ses_android_interactions_other",
+        "title": "Other session"
+      },
+      "body": {
+        "data": {
+          "id": "ses_android_interactions_other",
+          "projectID": "project_android_interactions",
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1730000000005,
+            "updated": 1730000000005
+          },
+          "title": "Other session",
+          "location": {
+            "directory": "/fixture/android-interactions"
+          }
+        }
+      }
+    },
+    {
+      "name": "forms-before-create",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/form",
+      "operationID": "session.form.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": []
+      }
+    },
+    {
+      "name": "form-create-conditional",
+      "method": "POST",
+      "path": "/api/session/ses_android_interactions_owner/form",
+      "operationID": "session.form.create",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": {
+        "id": "frm_android_conditional",
+        "title": "Review preferences",
+        "metadata": {
+          "fixture": "android-interactions"
+        },
+        "fields": [
+          {
+            "key": "mode",
+            "title": "Mode",
+            "type": "string",
+            "required": true,
+            "options": [
+              {
+                "value": "quick",
+                "label": "Quick"
+              },
+              {
+                "value": "custom",
+                "label": "Custom"
+              }
+            ]
+          },
+          {
+            "key": "note",
+            "title": "Review note",
+            "type": "string",
+            "minLength": 3,
+            "required": true,
+            "when": [
+              {
+                "key": "mode",
+                "op": "eq",
+                "value": "custom"
+              }
+            ],
+            "placeholder": "A short note"
+          },
+          {
+            "key": "count",
+            "title": "Review passes",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5,
+            "required": true,
+            "when": [
+              {
+                "key": "mode",
+                "op": "eq",
+                "value": "custom"
+              }
+            ]
+          },
+          {
+            "key": "notify",
+            "title": "Notify reviewers",
+            "type": "boolean",
+            "required": true,
+            "when": [
+              {
+                "key": "mode",
+                "op": "eq",
+                "value": "custom"
+              }
+            ]
+          },
+          {
+            "key": "surfaces",
+            "title": "Surfaces",
+            "type": "multiselect",
+            "required": true,
+            "custom": true,
+            "minItems": 1,
+            "maxItems": 3,
+            "options": [
+              {
+                "value": "android",
+                "label": "Android"
+              }
+            ]
+          }
+        ]
+      },
+      "body": {
+        "data": {
+          "id": "frm_android_conditional",
+          "sessionID": "ses_android_interactions_owner",
+          "title": "Review preferences",
+          "metadata": {
+            "fixture": "android-interactions"
+          },
+          "fields": [
+            {
+              "key": "mode",
+              "title": "Mode",
+              "required": true,
+              "type": "string",
+              "options": [
+                {
+                  "value": "quick",
+                  "label": "Quick"
+                },
+                {
+                  "value": "custom",
+                  "label": "Custom"
+                }
+              ]
+            },
+            {
+              "key": "note",
+              "title": "Review note",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "string",
+              "minLength": 3,
+              "placeholder": "A short note"
+            },
+            {
+              "key": "count",
+              "title": "Review passes",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            {
+              "key": "notify",
+              "title": "Notify reviewers",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "boolean"
+            },
+            {
+              "key": "surfaces",
+              "title": "Surfaces",
+              "required": true,
+              "type": "multiselect",
+              "options": [
+                {
+                  "value": "android",
+                  "label": "Android"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 3,
+              "custom": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "conditional-form-pending",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/form/frm_android_conditional",
+      "operationID": "session.form.get",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {
+          "id": "frm_android_conditional",
+          "sessionID": "ses_android_interactions_owner",
+          "title": "Review preferences",
+          "metadata": {
+            "fixture": "android-interactions"
+          },
+          "fields": [
+            {
+              "key": "mode",
+              "title": "Mode",
+              "required": true,
+              "type": "string",
+              "options": [
+                {
+                  "value": "quick",
+                  "label": "Quick"
+                },
+                {
+                  "value": "custom",
+                  "label": "Custom"
+                }
+              ]
+            },
+            {
+              "key": "note",
+              "title": "Review note",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "string",
+              "minLength": 3,
+              "placeholder": "A short note"
+            },
+            {
+              "key": "count",
+              "title": "Review passes",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            {
+              "key": "notify",
+              "title": "Notify reviewers",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "boolean"
+            },
+            {
+              "key": "surfaces",
+              "title": "Surfaces",
+              "required": true,
+              "type": "multiselect",
+              "options": [
+                {
+                  "value": "android",
+                  "label": "Android"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 3,
+              "custom": true
+            }
+          ],
+          "state": {
+            "status": "pending"
+          }
+        }
+      }
+    },
+    {
+      "name": "pending-forms-with-conditional",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/form",
+      "operationID": "session.form.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": [
+          {
+            "id": "frm_android_conditional",
+            "sessionID": "ses_android_interactions_owner",
+            "title": "Review preferences",
+            "metadata": {
+              "fixture": "android-interactions"
+            },
+            "fields": [
+              {
+                "key": "mode",
+                "title": "Mode",
+                "required": true,
+                "type": "string",
+                "options": [
+                  {
+                    "value": "quick",
+                    "label": "Quick"
+                  },
+                  {
+                    "value": "custom",
+                    "label": "Custom"
+                  }
+                ]
+              },
+              {
+                "key": "note",
+                "title": "Review note",
+                "required": true,
+                "when": [
+                  {
+                    "key": "mode",
+                    "op": "eq",
+                    "value": "custom"
+                  }
+                ],
+                "type": "string",
+                "minLength": 3,
+                "placeholder": "A short note"
+              },
+              {
+                "key": "count",
+                "title": "Review passes",
+                "required": true,
+                "when": [
+                  {
+                    "key": "mode",
+                    "op": "eq",
+                    "value": "custom"
+                  }
+                ],
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5
+              },
+              {
+                "key": "notify",
+                "title": "Notify reviewers",
+                "required": true,
+                "when": [
+                  {
+                    "key": "mode",
+                    "op": "eq",
+                    "value": "custom"
+                  }
+                ],
+                "type": "boolean"
+              },
+              {
+                "key": "surfaces",
+                "title": "Surfaces",
+                "required": true,
+                "type": "multiselect",
+                "options": [
+                  {
+                    "value": "android",
+                    "label": "Android"
+                  }
+                ],
+                "minItems": 1,
+                "maxItems": 3,
+                "custom": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "pending-location-forms",
+      "method": "GET",
+      "path": "/api/form",
+      "operationID": "form.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "location": {
+          "directory": "/fixture/android-interactions"
+        },
+        "data": [
+          {
+            "id": "frm_android_conditional",
+            "sessionID": "ses_android_interactions_owner",
+            "title": "Review preferences",
+            "metadata": {
+              "fixture": "android-interactions"
+            },
+            "fields": [
+              {
+                "key": "mode",
+                "title": "Mode",
+                "required": true,
+                "type": "string",
+                "options": [
+                  {
+                    "value": "quick",
+                    "label": "Quick"
+                  },
+                  {
+                    "value": "custom",
+                    "label": "Custom"
+                  }
+                ]
+              },
+              {
+                "key": "note",
+                "title": "Review note",
+                "required": true,
+                "when": [
+                  {
+                    "key": "mode",
+                    "op": "eq",
+                    "value": "custom"
+                  }
+                ],
+                "type": "string",
+                "minLength": 3,
+                "placeholder": "A short note"
+              },
+              {
+                "key": "count",
+                "title": "Review passes",
+                "required": true,
+                "when": [
+                  {
+                    "key": "mode",
+                    "op": "eq",
+                    "value": "custom"
+                  }
+                ],
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5
+              },
+              {
+                "key": "notify",
+                "title": "Notify reviewers",
+                "required": true,
+                "when": [
+                  {
+                    "key": "mode",
+                    "op": "eq",
+                    "value": "custom"
+                  }
+                ],
+                "type": "boolean"
+              },
+              {
+                "key": "surfaces",
+                "title": "Surfaces",
+                "required": true,
+                "type": "multiselect",
+                "options": [
+                  {
+                    "value": "android",
+                    "label": "Android"
+                  }
+                ],
+                "minItems": 1,
+                "maxItems": 3,
+                "custom": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "form-rejects-string-for-integer",
+      "method": "POST",
+      "path": "/api/session/ses_android_interactions_owner/form/frm_android_conditional/reply",
+      "operationID": "session.form.reply",
+      "status": 400,
+      "mediaType": "application/json",
+      "request": {
+        "answer": {
+          "mode": "custom",
+          "note": "Local review",
+          "count": "2",
+          "notify": false,
+          "surfaces": [
+            "android"
+          ]
+        }
+      },
+      "body": {
+        "_tag": "FormInvalidAnswerError",
+        "id": "frm_android_conditional",
+        "message": "Expected number for form field: count"
+      }
+    },
+    {
+      "name": "form-rejects-missing-conditional-field",
+      "method": "POST",
+      "path": "/api/session/ses_android_interactions_owner/form/frm_android_conditional/reply",
+      "operationID": "session.form.reply",
+      "status": 400,
+      "mediaType": "application/json",
+      "request": {
+        "answer": {
+          "mode": "custom",
+          "count": 2,
+          "notify": false,
+          "surfaces": [
+            "android"
+          ]
+        }
+      },
+      "body": {
+        "_tag": "FormInvalidAnswerError",
+        "id": "frm_android_conditional",
+        "message": "Missing required form field: note"
+      }
+    },
+    {
+      "name": "conditional-form-still-pending-after-invalid-replies",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/form/frm_android_conditional",
+      "operationID": "session.form.get",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {
+          "id": "frm_android_conditional",
+          "sessionID": "ses_android_interactions_owner",
+          "title": "Review preferences",
+          "metadata": {
+            "fixture": "android-interactions"
+          },
+          "fields": [
+            {
+              "key": "mode",
+              "title": "Mode",
+              "required": true,
+              "type": "string",
+              "options": [
+                {
+                  "value": "quick",
+                  "label": "Quick"
+                },
+                {
+                  "value": "custom",
+                  "label": "Custom"
+                }
+              ]
+            },
+            {
+              "key": "note",
+              "title": "Review note",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "string",
+              "minLength": 3,
+              "placeholder": "A short note"
+            },
+            {
+              "key": "count",
+              "title": "Review passes",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            {
+              "key": "notify",
+              "title": "Notify reviewers",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "boolean"
+            },
+            {
+              "key": "surfaces",
+              "title": "Surfaces",
+              "required": true,
+              "type": "multiselect",
+              "options": [
+                {
+                  "value": "android",
+                  "label": "Android"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 3,
+              "custom": true
+            }
+          ],
+          "state": {
+            "status": "pending"
+          }
+        }
+      }
+    },
+    {
+      "name": "form-accepts-typed-answer",
+      "method": "POST",
+      "path": "/api/session/ses_android_interactions_owner/form/frm_android_conditional/reply",
+      "operationID": "session.form.reply",
+      "status": 204,
+      "mediaType": null,
+      "request": {
+        "answer": {
+          "mode": "custom",
+          "note": "Local review",
+          "count": 2,
+          "notify": false,
+          "surfaces": [
+            "android",
+            "desktop"
+          ]
+        }
+      },
+      "body": null
+    },
+    {
+      "name": "answered-form-detail",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/form/frm_android_conditional",
+      "operationID": "session.form.get",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {
+          "id": "frm_android_conditional",
+          "sessionID": "ses_android_interactions_owner",
+          "title": "Review preferences",
+          "metadata": {
+            "fixture": "android-interactions"
+          },
+          "fields": [
+            {
+              "key": "mode",
+              "title": "Mode",
+              "required": true,
+              "type": "string",
+              "options": [
+                {
+                  "value": "quick",
+                  "label": "Quick"
+                },
+                {
+                  "value": "custom",
+                  "label": "Custom"
+                }
+              ]
+            },
+            {
+              "key": "note",
+              "title": "Review note",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "string",
+              "minLength": 3,
+              "placeholder": "A short note"
+            },
+            {
+              "key": "count",
+              "title": "Review passes",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            {
+              "key": "notify",
+              "title": "Notify reviewers",
+              "required": true,
+              "when": [
+                {
+                  "key": "mode",
+                  "op": "eq",
+                  "value": "custom"
+                }
+              ],
+              "type": "boolean"
+            },
+            {
+              "key": "surfaces",
+              "title": "Surfaces",
+              "required": true,
+              "type": "multiselect",
+              "options": [
+                {
+                  "value": "android",
+                  "label": "Android"
+                }
+              ],
+              "minItems": 1,
+              "maxItems": 3,
+              "custom": true
+            }
+          ],
+          "state": {
+            "status": "answered",
+            "answer": {
+              "mode": "custom",
+              "note": "Local review",
+              "count": 2,
+              "notify": false,
+              "surfaces": [
+                "android",
+                "desktop"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "pending-list-after-answer",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/form",
+      "operationID": "session.form.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": []
+      }
+    },
+    {
+      "name": "form-create-for-cancellation",
+      "method": "POST",
+      "path": "/api/session/ses_android_interactions_owner/form",
+      "operationID": "session.form.create",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": {
+        "id": "frm_android_cancelled",
+        "title": "Follow-up approval",
+        "fields": [
+          {
+            "key": "approved",
+            "type": "boolean",
+            "required": true
+          }
+        ]
+      },
+      "body": {
+        "data": {
+          "id": "frm_android_cancelled",
+          "sessionID": "ses_android_interactions_owner",
+          "title": "Follow-up approval",
+          "fields": [
+            {
+              "key": "approved",
+              "required": true,
+              "type": "boolean"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "second-form-pending",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/form/frm_android_cancelled",
+      "operationID": "session.form.get",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {
+          "id": "frm_android_cancelled",
+          "sessionID": "ses_android_interactions_owner",
+          "title": "Follow-up approval",
+          "fields": [
+            {
+              "key": "approved",
+              "required": true,
+              "type": "boolean"
+            }
+          ],
+          "state": {
+            "status": "pending"
+          }
+        }
+      }
+    },
+    {
+      "name": "form-cancel",
+      "method": "DELETE",
+      "path": "/api/session/ses_android_interactions_owner/form/frm_android_cancelled?message=Cancelled+by+fixture",
+      "operationID": "session.form.cancel",
+      "status": 204,
+      "mediaType": null,
+      "request": null,
+      "body": null
+    },
+    {
+      "name": "cancelled-form-detail",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/form/frm_android_cancelled",
+      "operationID": "session.form.get",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {
+          "id": "frm_android_cancelled",
+          "sessionID": "ses_android_interactions_owner",
+          "title": "Follow-up approval",
+          "fields": [
+            {
+              "key": "approved",
+              "required": true,
+              "type": "boolean"
+            }
+          ],
+          "state": {
+            "status": "cancelled",
+            "message": "Cancelled by fixture"
+          }
+        }
+      }
+    },
+    {
+      "name": "pending-list-after-cancellation",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/form",
+      "operationID": "session.form.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": []
+      }
+    },
+    {
+      "name": "permissions-before-create",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/permission",
+      "operationID": "session.permission.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": []
+      }
+    },
+    {
+      "name": "saved-permissions-before-decision",
+      "method": "GET",
+      "path": "/api/permission/saved?projectID=project_android_interactions",
+      "operationID": "permission.saved.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": []
+      }
+    },
+    {
+      "name": "permission-create",
+      "method": "POST",
+      "path": "/api/session/ses_android_interactions_owner/permission",
+      "operationID": "session.permission.create",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": {
+        "id": "per_android_fixture_read",
+        "action": "read",
+        "resources": [
+          "/fixture/android-interactions/README.md"
+        ],
+        "save": [
+          "/fixture/android-interactions/README.md"
+        ],
+        "metadata": {
+          "title": "Read fixture document"
+        }
+      },
+      "body": {
+        "data": {
+          "id": "per_android_fixture_read",
+          "effect": "ask"
+        }
+      }
+    },
+    {
+      "name": "owner-permission-detail",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/permission/per_android_fixture_read",
+      "operationID": "session.permission.get",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {
+          "id": "per_android_fixture_read",
+          "sessionID": "ses_android_interactions_owner",
+          "action": "read",
+          "resources": [
+            "/fixture/android-interactions/README.md"
+          ],
+          "save": [
+            "/fixture/android-interactions/README.md"
+          ],
+          "metadata": {
+            "title": "Read fixture document"
+          }
+        }
+      }
+    },
+    {
+      "name": "owner-pending-permissions",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/permission",
+      "operationID": "session.permission.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": [
+          {
+            "id": "per_android_fixture_read",
+            "sessionID": "ses_android_interactions_owner",
+            "action": "read",
+            "resources": [
+              "/fixture/android-interactions/README.md"
+            ],
+            "save": [
+              "/fixture/android-interactions/README.md"
+            ],
+            "metadata": {
+              "title": "Read fixture document"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "location-pending-permissions",
+      "method": "GET",
+      "path": "/api/permission/request",
+      "operationID": "permission.request.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "location": {
+          "directory": "/fixture/android-interactions"
+        },
+        "data": [
+          {
+            "id": "per_android_fixture_read",
+            "sessionID": "ses_android_interactions_owner",
+            "action": "read",
+            "resources": [
+              "/fixture/android-interactions/README.md"
+            ],
+            "save": [
+              "/fixture/android-interactions/README.md"
+            ],
+            "metadata": {
+              "title": "Read fixture document"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "wrong-session-cannot-read-permission",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_other/permission/per_android_fixture_read",
+      "operationID": "session.permission.get",
+      "status": 404,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "_tag": "PermissionNotFoundError",
+        "requestID": "per_android_fixture_read",
+        "message": "Permission request not found: per_android_fixture_read"
+      }
+    },
+    {
+      "name": "wrong-session-cannot-reply-to-permission",
+      "method": "POST",
+      "path": "/api/session/ses_android_interactions_other/permission/per_android_fixture_read/reply",
+      "operationID": "session.permission.reply",
+      "status": 404,
+      "mediaType": "application/json",
+      "request": {
+        "decision": "always"
+      },
+      "body": {
+        "_tag": "PermissionNotFoundError",
+        "requestID": "per_android_fixture_read",
+        "message": "Permission request not found: per_android_fixture_read"
+      }
+    },
+    {
+      "name": "permission-remains-pending-after-wrong-session",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/permission/per_android_fixture_read",
+      "operationID": "session.permission.get",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {
+          "id": "per_android_fixture_read",
+          "sessionID": "ses_android_interactions_owner",
+          "action": "read",
+          "resources": [
+            "/fixture/android-interactions/README.md"
+          ],
+          "save": [
+            "/fixture/android-interactions/README.md"
+          ],
+          "metadata": {
+            "title": "Read fixture document"
+          }
+        }
+      }
+    },
+    {
+      "name": "owner-approves-and-saves-permission",
+      "method": "POST",
+      "path": "/api/session/ses_android_interactions_owner/permission/per_android_fixture_read/reply",
+      "operationID": "session.permission.reply",
+      "status": 204,
+      "mediaType": null,
+      "request": {
+        "decision": "always"
+      },
+      "body": null
+    },
+    {
+      "name": "settled-permission-no-longer-addressable",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/permission/per_android_fixture_read",
+      "operationID": "session.permission.get",
+      "status": 404,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "_tag": "PermissionNotFoundError",
+        "requestID": "per_android_fixture_read",
+        "message": "Permission request not found: per_android_fixture_read"
+      }
+    },
+    {
+      "name": "owner-pending-after-reply",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/permission",
+      "operationID": "session.permission.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": []
+      }
+    },
+    {
+      "name": "location-pending-after-reply",
+      "method": "GET",
+      "path": "/api/permission/request",
+      "operationID": "permission.request.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "location": {
+          "directory": "/fixture/android-interactions"
+        },
+        "data": []
+      }
+    },
+    {
+      "name": "saved-permission-after-reply",
+      "method": "GET",
+      "path": "/api/permission/saved?projectID=project_android_interactions",
+      "operationID": "permission.saved.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": [
+          {
+            "id": "psv_android_interactions",
+            "projectID": "project_android_interactions",
+            "action": "read",
+            "resource": "/fixture/android-interactions/README.md",
+            "time": {
+              "created": 1730000000382,
+              "updated": 1730000000382
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "owner-session-after-server-restart",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner",
+      "operationID": "session.get",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": {
+          "id": "ses_android_interactions_owner",
+          "projectID": "project_android_interactions",
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1730000000000,
+            "updated": 1730000000000
+          },
+          "title": "Interaction owner",
+          "permissions": [
+            {
+              "action": "read",
+              "resource": "*",
+              "effect": "ask"
+            }
+          ],
+          "location": {
+            "directory": "/fixture/android-interactions"
+          }
+        }
+      }
+    },
+    {
+      "name": "answered-form-after-server-restart",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/form/frm_android_conditional",
+      "operationID": "session.form.get",
+      "status": 404,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "_tag": "FormNotFoundError",
+        "id": "frm_android_conditional",
+        "message": "Form not found: frm_android_conditional"
+      }
+    },
+    {
+      "name": "cancelled-form-after-server-restart",
+      "method": "GET",
+      "path": "/api/session/ses_android_interactions_owner/form/frm_android_cancelled",
+      "operationID": "session.form.get",
+      "status": 404,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "_tag": "FormNotFoundError",
+        "id": "frm_android_cancelled",
+        "message": "Form not found: frm_android_cancelled"
+      }
+    },
+    {
+      "name": "saved-permission-after-server-restart",
+      "method": "GET",
+      "path": "/api/permission/saved?projectID=project_android_interactions",
+      "operationID": "permission.saved.list",
+      "status": 200,
+      "mediaType": "application/json",
+      "request": null,
+      "body": {
+        "data": [
+          {
+            "id": "psv_android_interactions",
+            "projectID": "project_android_interactions",
+            "action": "read",
+            "resource": "/fixture/android-interactions/README.md",
+            "time": {
+              "created": 1730000000382,
+              "updated": 1730000000382
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

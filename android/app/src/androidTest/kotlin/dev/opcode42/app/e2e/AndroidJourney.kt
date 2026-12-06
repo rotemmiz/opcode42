@@ -171,8 +171,9 @@ abstract class AndroidJourney {
         path: String,
         body: String? = null,
         accepted: Set<Int> = emptySet(),
+        endpoint: String = url,
     ): JSONObject {
-        val connection = URL("$url$path").openConnection() as HttpURLConnection
+        val connection = URL("$endpoint$path").openConnection() as HttpURLConnection
         try {
             connection.requestMethod = method
             connection.connectTimeout = 5_000

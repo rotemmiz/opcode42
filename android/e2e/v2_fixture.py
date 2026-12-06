@@ -278,6 +278,75 @@ def start_stream_fixture(stack, binary, config, state, output, fixture, *, profi
     return port, None
 
 
+def seed_decisions(port, workspace, records, secondary):
+    resource = workspace / ("secondary-review.txt" if secondary else "primary-review.txt")
+    resource.write_text("Synthetic permission fixture.\n")
+    owner, other = [request(port, "POST", "/api/session", records[name]["request"])["data"] for name in (
+        "owner-session-create", "other-session-create",
+    )]
+    # Keep the modal permission sheet in its own session so both form cards can be exercised first.
+    permission_owner = request(port, "POST", "/api/session", {
+        **records["owner-session-create"]["request"],
+        "id": "ses_android_interactions_permission",
+        "title": "Permission owner (secondary)" if secondary else "Permission owner",
+    })["data"]
+    forms = []
+    for session, name in (
+        (owner, "form-create-conditional"),
+        (other, "form-create-for-cancellation"),
+        (permission_owner, "form-create-for-cancellation"),
+    ):
+        path = f"/api/session/{session['id']}/form"
+        payload = records[name]["request"]
+        if secondary and session == owner:
+            mode, *fields = payload["fields"]
+            payload = {
+                **payload,
+                "title": "Secondary review preferences",
+                "fields": [{**mode, "description": "Choose the secondary review mode."}, *fields],
+            }
+        if session == permission_owner:
+            payload = {
+                **payload,
+                "id": "frm_android_switch_pending",
+                "title": "Secondary pending review" if secondary else "Primary pending review",
+            }
+        form = request(port, "POST", path, payload)["data"]
+        if request(port, "GET", f"{path}/{form['id']}")["data"]["state"] != {"status": "pending"}:
+            raise RuntimeError(f"Seeded form did not remain pending: {form}")
+        forms.append(form)
+    permission_path = f"/api/session/{permission_owner['id']}/permission"
+    permission = request(port, "POST", permission_path, {
+        **records["permission-create"]["request"],
+        "resources": [str(resource)],
+        "save": [str(resource)],
+    })["data"]
+    if permission["effect"] != "ask":
+        raise RuntimeError(f"Seeded permission did not require approval: {permission}")
+    pending = request(port, "GET", f"{permission_path}/{permission['id']}")["data"]
+    return {"forms": forms, "permission": pending}
+
+
+def start_decisions_fixture(stack, binary, config, state, output, fixture):
+    capture_path = ROOT / "fixtures" / "android-interactions-v2.4.5.json"
+    capture = json.loads(capture_path.read_text())
+    records = {entry["name"]: entry for entry in capture["http"]}
+    endpoints = {}
+    ports = []
+    for role in ("primary", "secondary"):
+        port, workspace, _ = stack.enter_context(server(
+            binary, config, state / role, output / f"{role}-decisions-backend.log", f"{role}-decisions-project",
+        ))
+        endpoints[role] = seed_decisions(port, workspace, records, secondary=(role == "secondary"))
+        ports.append(port)
+    fixture["decisions"] = {
+        "capture": capture_path.name,
+        "capture_sha256": sha256(capture_path),
+        "endpoints": endpoints,
+    }
+    return ports
+
+
 def stop(signum, frame):
     raise SystemExit(0)
 
@@ -286,7 +355,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oracle_file", type=Path, help="pinned release archive or verified release binary")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--profile", choices=("read", "stream", "catalog"), default="read")
+    parser.add_argument("--profile", choices=("read", "stream", "catalog", "decisions"), default="read")
     args = parser.parse_args()
     oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
     machine = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
@@ -307,6 +376,8 @@ def main():
         fixture = {"oracle": ORACLE, "binary_sha256": sha256(binary)}
         if args.profile == "read":
             primary, secondary = start_read_fixture(stack, binary, oracle["capture"], state, output, fixture)
+        elif args.profile == "decisions":
+            primary, secondary = start_decisions_fixture(stack, binary, oracle["capture"], state, output, fixture)
         else:
             primary, secondary = start_stream_fixture(
                 stack, binary, oracle["capture"], state, output, fixture, profile=args.profile,

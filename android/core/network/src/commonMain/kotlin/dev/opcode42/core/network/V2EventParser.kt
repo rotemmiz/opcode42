@@ -1,6 +1,9 @@
 package dev.opcode42.core.network
 
 import dev.opcode42.core.model.AppEvent
+import dev.opcode42.core.model.FormInfo
+import dev.opcode42.core.model.V2PermissionRequest
+import dev.opcode42.core.model.toPermissionRequest
 import dev.opcode42.core.model.Message
 import dev.opcode42.core.model.MessageTime
 import dev.opcode42.core.model.ModelRef
@@ -9,6 +12,7 @@ import dev.opcode42.core.model.PromptDelivery
 import dev.opcode42.core.model.SessionInboxItem
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
@@ -35,12 +39,21 @@ internal fun parseV2StreamFrame(raw: String): V2StreamFrame? {
         val stream = data.text("stream") ?: return null
         return V2StreamFrame(id, connected = stream.isNotBlank())
     }
+    if (type == "form.created") {
+        val payload = data["form"] as? JsonObject ?: return null
+        return V2StreamFrame(id, event = decodeDecision(FormInfo.serializer(), payload)?.let { AppEvent.V2FormCreated(it) })
+    }
     val sessionId = data.text("sessionID") ?: return V2StreamFrame(id)
     val event = when (type) {
         "session.agent.selected" -> data.text("agent")?.let { AppEvent.V2SessionAgentSelected(sessionId, it) }
         "session.model.selected" -> (data["model"] as? JsonObject)?.modelRef()?.let {
             AppEvent.V2SessionModelSelected(sessionId, it)
         }
+        "form.replied", "form.cancelled" -> data.text("id")?.let { AppEvent.V2FormSettled(sessionId, it) }
+        "permission.asked" -> decodeDecision(V2PermissionRequest.serializer(), data)?.let {
+            AppEvent.PermissionAsked(it.toPermissionRequest())
+        }
+        "permission.replied" -> data.text("requestID")?.let { AppEvent.V2PermissionReplied(sessionId, it) }
         "session.inbox.enqueued" -> inboxEnqueued(envelope, data, sessionId)
         "session.inbox.delivered", "session.inbox.cancelled" -> data.text("inboxID")?.let {
             AppEvent.V2InboxResolved(sessionId, it, delivered = type == "session.inbox.delivered")
@@ -134,4 +147,10 @@ private fun JsonObject.modelRef(): ModelRef? {
     val provider = text("providerID") ?: return null
     val model = text("id") ?: return null
     return ModelRef(provider, model, text("variant"))
+}
+
+private fun <T> decodeDecision(serializer: KSerializer<T>, data: JsonObject): T? = try {
+    Opcode42Json.decodeFromJsonElement(serializer, data)
+} catch (_: SerializationException) {
+    null
 }

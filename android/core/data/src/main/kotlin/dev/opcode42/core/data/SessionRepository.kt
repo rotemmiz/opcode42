@@ -3,10 +3,13 @@ package dev.opcode42.core.data
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.PermissionRequest
+import dev.opcode42.core.model.PermissionDecision
+import dev.opcode42.core.model.toPermissionRequest
 import dev.opcode42.core.model.Project
 import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.model.SessionBrowseFilter
+import dev.opcode42.core.sdk.HttpException
 import dev.opcode42.core.sdk.Opcode42Client
 import dev.opcode42.core.sdk.ServerRequestTarget
 import dev.opcode42.core.sdk.V2Location
@@ -21,6 +24,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.JsonObject
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,6 +36,7 @@ data class SessionsSnapshot(
     val questions: Map<String, List<QuestionRequest>> = emptyMap(),
     val projects: List<Project> = emptyList(),
     val hasMore: Boolean = false,
+    val connectionIdentity: Any? = null,
 )
 
 /**
@@ -69,17 +74,15 @@ interface SessionRepository {
      */
     suspend fun revert(sessionId: String, messageId: String, partId: String? = null, directory: String? = null): Result<Session>
 
-    suspend fun replyPermission(requestId: String, reply: String, message: String? = null): Result<Unit>
+    suspend fun replyPermission(connectionIdentity: Any?, sessionId: String, requestId: String, reply: String, message: String? = null): Result<Unit>
+    suspend fun replyForm(connectionIdentity: Any?, sessionId: String, formId: String, answer: JsonObject): Result<Unit>
+    suspend fun cancelForm(connectionIdentity: Any?, sessionId: String, formId: String): Result<Unit>
     suspend fun replyQuestion(requestId: String, answers: List<List<String>>): Result<Unit>
     suspend fun rejectQuestion(requestId: String): Result<Unit>
 
-    /**
-     * Re-fetch the daemon's pending permissions + questions and replace the store's maps
-     * (PR 1.3). Both calls are wrapped so a 404 on one endpoint doesn't blank the other; the
-     * reconcile replaces — any pending request the daemon no longer has is cleared (fixes the
-     * "stuck forever" class when an SSE event was missed or the request was answered elsewhere).
-     */
-    suspend fun reconcilePending(): Result<Unit>
+    /** Reconcile the selected session without discarding a newer native decision event. */
+    suspend fun reconcilePending(sessionId: String): Result<Unit>
+    suspend fun reconcileRailPermissions(directory: String?): Result<Unit>
 
 }
 
@@ -92,7 +95,7 @@ class DefaultSessionRepository @Inject constructor(
     override val snapshot: Flow<SessionsSnapshot> = store.state.map {
         SessionsSnapshot(
             it.sessions.filter { session -> session.id in it.listedSessionIds },
-            it.sessionStatus, it.permissions, it.questions, it.projects, it.sessionCursor != null,
+            it.sessionStatus, it.permissions, it.questions, it.projects, it.sessionCursor != null, it.connectionIdentity,
         )
     }
 
@@ -225,9 +228,30 @@ class DefaultSessionRepository @Inject constructor(
         }
     }
 
-    override suspend fun replyPermission(requestId: String, reply: String, message: String?): Result<Unit> = resultOf {
-        client.replyPermission(requestId, reply, message)
-        store.dispatch(AppEvent.PermissionReplied(requestId))
+    override suspend fun replyPermission(connectionIdentity: Any?, sessionId: String, requestId: String, reply: String, message: String?): Result<Unit> =
+        resultOf {
+            val target = decisionTarget(connectionIdentity)
+            val decision = PermissionDecision.entries.first { it.wire == reply }
+            client.decisions.replyPermission(target, sessionId, requestId, decision, message)
+            store.dispatchForConnection(target.identity, AppEvent.V2PermissionReplied(sessionId, requestId))
+        }
+
+    override suspend fun replyForm(connectionIdentity: Any?, sessionId: String, formId: String, answer: JsonObject): Result<Unit> = resultOf {
+        val target = decisionTarget(connectionIdentity)
+        client.decisions.replyForm(target, sessionId, formId, answer)
+        store.dispatchForConnection(target.identity, AppEvent.V2FormSettled(sessionId, formId))
+    }
+
+    override suspend fun cancelForm(connectionIdentity: Any?, sessionId: String, formId: String): Result<Unit> = resultOf {
+        val target = decisionTarget(connectionIdentity)
+        client.decisions.cancelForm(target, sessionId, formId)
+        store.dispatchForConnection(target.identity, AppEvent.V2FormSettled(sessionId, formId))
+    }
+
+    private fun decisionTarget(connectionIdentity: Any?): ServerRequestTarget = client.v2.target().also { target ->
+        check(target.identity === connectionIdentity && store.state.value.connectionIdentity === connectionIdentity) {
+            "The server changed before the reply."
+        }
     }
 
     override suspend fun replyQuestion(requestId: String, answers: List<List<String>>): Result<Unit> = resultOf {
@@ -240,13 +264,60 @@ class DefaultSessionRepository @Inject constructor(
         store.dispatch(AppEvent.QuestionRejected(requestId))
     }
 
-    override suspend fun reconcilePending(): Result<Unit> = resultOf {
-        val perms = runCatching { client.listPermissions() }.getOrDefault(emptyList())
-        val qs = runCatching { client.listQuestions() }.getOrDefault(emptyList())
-        val permsBySession = perms.groupBy { it.sessionID }
-        val qsBySession = qs.groupBy { it.sessionID }
-        store.dispatch(AppEvent.PermissionsReconciled(permsBySession))
-        store.dispatch(AppEvent.QuestionsReconciled(qsBySession))
+    override suspend fun reconcileRailPermissions(directory: String?): Result<Unit> = resultOf {
+        val target = client.v2.target()
+        val current = store.state.value
+        if (current.connectionIdentity !== target.identity) return@resultOf
+        val directories = current.sessions.asSequence()
+            .filter { it.id in current.listedSessionIds || current.permissions[it.id].orEmpty().isNotEmpty() }
+            .mapNotNull { it.directory }
+            .toMutableSet()
+        directory?.let { directories.add(it) }
+        for (root in directories) {
+            resultOf {
+                store.refreshPermissionLocation(root, target.identity) {
+                    client.decisions.permissionsAt(target, root).map { it.toPermissionRequest() }
+                }
+            }
+        }
+        val unknown = current.permissions.keys - current.sessions.map { it.id }.toSet()
+        for (sessionId in unknown) {
+            resultOf {
+                store.refreshPermissions(sessionId, target.identity) {
+                    pendingPermissions(target, sessionId)
+                }
+            }
+        }
+    }
+
+    private suspend fun pendingPermissions(target: ServerRequestTarget, sessionId: String): List<PermissionRequest> =
+        emptyOnMissing { client.decisions.permissions(target, sessionId).map { it.toPermissionRequest() } }
+
+    private suspend fun <T> emptyOnMissing(fetch: suspend () -> List<T>): List<T> =
+        try {
+            fetch()
+        } catch (error: HttpException) {
+            if (error.code == 404) emptyList() else throw error
+        }
+
+    override suspend fun reconcilePending(sessionId: String): Result<Unit> = resultOf {
+        val target = client.v2.target()
+        coroutineScope {
+            val permissions = async {
+                resultOf {
+                    store.refreshPermissions(sessionId, target.identity) {
+                        pendingPermissions(target, sessionId)
+                    }
+                }
+            }
+            val forms = resultOf {
+                store.refreshForms(sessionId, target.identity) {
+                    emptyOnMissing { client.decisions.forms(target, sessionId) }
+                }
+            }
+            permissions.await().getOrThrow()
+            forms.getOrThrow()
+        }
     }
 
 }

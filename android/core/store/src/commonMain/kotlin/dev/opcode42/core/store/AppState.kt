@@ -1,5 +1,6 @@
 package dev.opcode42.core.store
 
+import dev.opcode42.core.model.FormInfo
 import dev.opcode42.core.model.Message
 import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.Part
@@ -25,6 +26,7 @@ data class AppState(
 
     /** sessionID → pending permission requests */
     val permissions: Map<String, List<PermissionRequest>> = emptyMap(),
+    val forms: Map<String, List<FormInfo>> = emptyMap(),
 
     /** sessionID → pending question requests */
     val questions: Map<String, List<QuestionRequest>> = emptyMap(),

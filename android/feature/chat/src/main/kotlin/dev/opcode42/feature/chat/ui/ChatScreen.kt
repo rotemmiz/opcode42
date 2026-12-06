@@ -173,8 +173,20 @@ fun ChatScreen(
     }
 
     // Show permission sheet if any are pending
-    val pendingPermission = uiState.pendingPermissions.firstOrNull()
-    val pendingQuestion = uiState.pendingQuestions.firstOrNull()
+    val decisions = uiState
+    val decisionConnection = decisions.decisionConnection
+    val pendingPermission = decisions.pendingPermissions.firstOrNull()
+    val pendingQuestion = decisions.pendingQuestions.firstOrNull()
+    val pendingForm = decisions.pendingForms.firstOrNull()
+    val replyingForm by viewModel.replyingForm.collectAsStateWithLifecycle()
+    val replyingPermission by viewModel.replyingPermission.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingForm?.id) {
+        if (pendingForm != null) {
+            stickToBottom.value = true
+            listState.requestScrollToItem(0)
+        }
+    }
 
     // Optimistic history rows for resolved questions: the store clears the pending entry on
     // reply, so the card disappears from the list. These maps preserve the "Answered: …" /
@@ -187,13 +199,7 @@ fun ChatScreen(
     // no-op via `isReplying`), and cleared once the corresponding pending entry is gone from
     // the store — which happens on the reply's SSE confirmation, the optimistic clear, or
     // the 404-swallow path (PR 1.3) when the request was already resolved server-side.
-    var replyingPermission by remember { mutableStateOf<String?>(null) }
     var replyingQuestion by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(uiState.pendingPermissions) {
-        if (replyingPermission != null && uiState.pendingPermissions.none { it.id == replyingPermission }) {
-            replyingPermission = null
-        }
-    }
     LaunchedEffect(uiState.pendingQuestions) {
         if (replyingQuestion != null && uiState.pendingQuestions.none { it.id == replyingQuestion }) {
             replyingQuestion = null
@@ -326,7 +332,7 @@ fun ChatScreen(
                 onSend = { text, attachments, accepted ->
                     viewModel.sendPrompt(text, attachments, draftDirectory, onAccepted = accepted)
                 },
-                enabled = !uiState.isSending && pendingPermission == null && pendingQuestion == null &&
+                enabled = !uiState.isSending && pendingPermission == null && pendingQuestion == null && pendingForm == null &&
                     !(isDraft && draftLocationPending),
                 busy = uiState.sessionStatus in activeTurnStatuses,
                 onStop = { viewModel.abort() },
@@ -604,6 +610,19 @@ fun ChatScreen(
                         // reverseLayout it sits at the bottom, next to the latest message (where
                         // the user is looking), not at the top of the transcript. Flips to a
                         // static "Answered: …" / "Skipped" row after resolution.
+                        pendingForm?.let { form ->
+                            item(key = "form:${form.id}") {
+                                key(decisionConnection) {
+                                    V2FormCard(
+                                        form = form,
+                                        onReply = { viewModel.replyForm(decisionConnection, form.id, it) },
+                                        onCancel = { viewModel.cancelForm(decisionConnection, form.id) },
+                                        isReplying = replyingForm == form.id,
+                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                    )
+                                }
+                            }
+                        }
                         if (pendingQuestion != null) {
                             item(
                                 key = "question:${pendingQuestion!!.id}",
@@ -733,15 +752,16 @@ fun ChatScreen(
 
         // A8 — Permission sheet (non-dismissible, 3-way: Deny / Allow once / Always)
         pendingPermission?.let { req ->
-            PermissionSheet(
-                permission = req,
-                onReply = { reply, message ->
-                    replyingPermission = req.id
-                    viewModel.replyPermission(req.id, reply, message)
-                },
-                isReplying = replyingPermission == req.id,
-                pendingCount = uiState.pendingPermissions.size,
-            )
+            key(decisionConnection) {
+                PermissionSheet(
+                    permission = req,
+                    onReply = { reply, message ->
+                        viewModel.replyPermission(decisionConnection, req.id, reply, message)
+                    },
+                    isReplying = replyingPermission == req.id,
+                    pendingCount = uiState.pendingPermissions.size,
+                )
+            }
         }
 
         if (showInfoSheet) {

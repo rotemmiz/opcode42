@@ -9,6 +9,7 @@ import dev.opcode42.core.data.SessionRepository
 import dev.opcode42.core.data.isNotFound
 import dev.opcode42.core.data.toUserMessage
 import dev.opcode42.core.model.*
+import dev.opcode42.core.sdk.HttpException
 import dev.opcode42.core.store.ConnectionState
 import dev.opcode42.core.store.OptimisticMessage
 import dev.opcode42.feature.chat.data.StashStore
@@ -21,6 +22,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
@@ -50,6 +53,8 @@ data class ChatUiState(
     val changedFiles: List<SnapshotFileDiff> = emptyList(),
     val optimisticMessages: List<OptimisticMessage> = emptyList(),
     val pendingPermissions: List<PermissionRequest> = emptyList(),
+    val pendingForms: List<FormInfo> = emptyList(),
+    val decisionConnection: Any? = null,
     val pendingQuestions: List<QuestionRequest> = emptyList(),
     /** D1 — Child session transcripts keyed by child session id, loaded on demand when a
      *  subagent card is expanded. Lets the SubAgentBlock show the child's message stream
@@ -194,6 +199,8 @@ class ChatViewModel @Inject constructor(
                 changedFiles = changedFiles,
                 optimisticMessages = snap.optimistic,
                 pendingPermissions = snap.permissions,
+                pendingForms = snap.forms,
+                decisionConnection = snap.connectionIdentity,
                 pendingQuestions = snap.questions,
                 childSessionMessages = childMessages,
                 sessionStatus = snap.status,
@@ -313,7 +320,7 @@ class ChatViewModel @Inject constructor(
                     .filter { it == "idle" }
                     .collect {
                         refresh()
-                        sessionRepo.reconcilePending()
+                        sessionRepo.reconcilePending(sessionId)
                     }
             }
             // Recover events from the gap before the stream opened or while it was offline.
@@ -324,7 +331,7 @@ class ChatViewModel @Inject constructor(
                     .filter { it is ConnectionState.Connected }
                     .collect {
                         loadMessages()
-                        sessionRepo.reconcilePending()
+                        sessionRepo.reconcilePending(sessionId)
                     }
             }
             viewModelScope.launch {
@@ -649,11 +656,53 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    /** A8 — Permission reply */
-    fun replyPermission(requestId: String, reply: String, message: String? = null) {
+    private val _replyingForm = MutableStateFlow<String?>(null)
+    val replyingForm: StateFlow<String?> = _replyingForm.asStateFlow()
+    private val _replyingPermission = MutableStateFlow<String?>(null)
+    val replyingPermission: StateFlow<String?> = _replyingPermission.asStateFlow()
+
+    fun replyForm(connectionIdentity: Any?, formId: String, answer: JsonObject) = settleForm(formId) {
+        sessionRepo.replyForm(connectionIdentity, sessionId, formId, answer)
+    }
+
+    fun cancelForm(connectionIdentity: Any?, formId: String) = settleForm(formId) {
+        sessionRepo.cancelForm(connectionIdentity, sessionId, formId)
+    }
+
+    private fun settleForm(formId: String, request: suspend () -> Result<Unit>) {
         viewModelScope.launch {
-            sessionRepo.replyPermission(requestId, reply, message)
-                .onFailure { if (!it.isNotFound()) emitError("reply", it) }
+            if (_replyingForm.value != null) return@launch
+            _replyingForm.value = formId
+            try {
+                request().onFailure { error ->
+                    val status = (error as? HttpException)?.code
+                    if (status == 409 || status == 404) sessionRepo.reconcilePending(sessionId)
+                    val feedback = if (status == 400) {
+                        runCatching {
+                            Opcode42Json.parseToJsonElement((error as HttpException).body.orEmpty())
+                                .jsonObject["message"]?.jsonPrimitive?.contentOrNull
+                        }.getOrNull()
+                    } else null
+                    if (feedback == null) emitError("Form", error) else _events.trySend(ChatEvent.ShowError(feedback))
+                }
+            } finally {
+                _replyingForm.value = null
+            }
+        }
+    }
+
+    fun replyPermission(connectionIdentity: Any?, requestId: String, reply: String, message: String? = null) {
+        viewModelScope.launch {
+            if (_replyingPermission.value != null) return@launch
+            _replyingPermission.value = requestId
+            try {
+                sessionRepo.replyPermission(connectionIdentity, sessionId, requestId, reply, message).onFailure {
+                    if (it.isNotFound()) sessionRepo.reconcilePending(sessionId)
+                    else emitError("Permission", it)
+                }
+            } finally {
+                _replyingPermission.value = null
+            }
         }
     }
 

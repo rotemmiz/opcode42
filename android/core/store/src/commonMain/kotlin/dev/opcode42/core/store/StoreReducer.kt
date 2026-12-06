@@ -35,6 +35,8 @@ fun reduce(state: AppState, event: AppEvent): AppState = when (event) {
     is AppEvent.SessionRemoved -> state.copy(
         sessions = state.sessions.filter { it.id != event.sessionId },
         sessionSelections = state.sessionSelections - event.sessionId,
+        permissions = state.permissions - event.sessionId,
+        forms = state.forms - event.sessionId,
     )
     is AppEvent.SessionStatus -> state.copy(
         sessionStatus = state.sessionStatus + (event.sessionId to event.status),
@@ -164,15 +166,33 @@ fun reduce(state: AppState, event: AppEvent): AppState = when (event) {
     }
 
     is AppEvent.PermissionAsked -> {
-        val list = state.permissions[event.permission.sessionID] ?: emptyList()
-        state.copy(
-            permissions = state.permissions + (event.permission.sessionID to list + event.permission)
-        )
+        val request = event.permission
+        val pending = state.permissions[request.sessionID].orEmpty()
+        val updated = if (pending.any { it.id == request.id }) {
+            pending.map { if (it.id == request.id) request else it }
+        } else {
+            pending + request
+        }
+        state.copy(permissions = state.permissions + (request.sessionID to updated))
     }
     is AppEvent.PermissionReplied -> state.copy(
         permissions = state.permissions.mapValues { (_, reqs) ->
             reqs.filter { it.id != event.requestId }
         }
+    )
+
+    is AppEvent.V2PermissionReplied -> {
+        val remaining = state.permissions[event.sessionId].orEmpty().filterNot { it.id == event.requestId }
+        val permissions = if (remaining.isEmpty()) state.permissions - event.sessionId
+        else state.permissions + (event.sessionId to remaining)
+        state.copy(permissions = permissions)
+    }
+    is AppEvent.V2FormCreated -> {
+        val pending = state.forms[event.form.sessionID].orEmpty().filterNot { it.id == event.form.id } + event.form
+        state.copy(forms = state.forms + (event.form.sessionID to pending))
+    }
+    is AppEvent.V2FormSettled -> state.copy(
+        forms = state.forms + (event.sessionId to state.forms[event.sessionId].orEmpty().filterNot { it.id == event.formId }),
     )
 
     is AppEvent.QuestionAsked -> {
