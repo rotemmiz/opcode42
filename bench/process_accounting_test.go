@@ -193,6 +193,8 @@ func TestAccountingProcessChild(t *testing.T) {
 	state := os.Getenv("OPCODE42_ACCOUNTING_STATE")
 	if role == "worker" {
 		for end := time.Now().Add(90 * time.Millisecond); time.Now().Before(end); {
+			// Keep the worker on CPU without waiting on IO.
+			_ = time.Now()
 		}
 		if err := os.WriteFile(filepath.Join(state, "worker"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 			t.Fatal(err)

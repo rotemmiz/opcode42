@@ -144,7 +144,7 @@ func (c pilotClient) call(ctx context.Context, method, path string, body, value 
 	if err != nil {
 		return 0, err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != expected {
 		raw, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
 		return response.StatusCode, fmt.Errorf("%s %s: HTTP %d, want %d: %q", method, path, response.StatusCode, expected, raw)
@@ -246,7 +246,7 @@ func (c pilotClient) readEvents(
 		ready <- err
 		return err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if response.StatusCode != http.StatusOK || media != "text/event-stream" {
 		err = fmt.Errorf("event stream returned HTTP %d with media %q", response.StatusCode, media)
@@ -493,7 +493,7 @@ func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscrib
 	if err != nil {
 		return run, err
 	}
-	defer os.RemoveAll(state)
+	defer func() { _ = os.RemoveAll(state) }()
 	state, err = filepath.EvalSymlinks(state)
 	if err != nil {
 		return run, err
@@ -510,7 +510,7 @@ func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscrib
 	if err != nil {
 		return run, err
 	}
-	defer logFile.Close()
+	defer func() { _ = logFile.Close() }()
 	var began time.Time
 	newCommand := func() *exec.Cmd {
 		cmd := exec.Command(binary, "serve", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port))

@@ -164,7 +164,7 @@ func (c pilotClient) connectBurstReader(ctx context.Context, origin time.Time, l
 	}
 	events, done := make(chan burstEvent, capacity), make(chan error, 1)
 	go func() {
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		for {
 			event, err := readBurstFrame(scanner, origin)
 			if err != nil {

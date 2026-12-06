@@ -275,7 +275,7 @@ func (c pilotClient) readPilotHistoryPage(ctx context.Context, origin time.Time,
 	if err != nil {
 		return page, "", err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	page.Status = response.StatusCode
 	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	encoding := response.Header.Get("Content-Encoding")

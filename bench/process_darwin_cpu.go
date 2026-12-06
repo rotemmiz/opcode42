@@ -33,7 +33,7 @@ func readDarwinProcessCPU(row *processReading) error {
 		return fmt.Errorf("read Darwin rusage for PID %d: %w", row.PID, err)
 	}
 	if darwinCPUSecondsPerTick == 0 {
-		return fmt.Errorf("Darwin Mach timebase unavailable")
+		return fmt.Errorf("unavailable Darwin Mach timebase")
 	}
 	row.CPUSeconds = float64(usage.ri_user_time+usage.ri_system_time) * darwinCPUSecondsPerTick
 	row.WaitedCPU = float64(usage.ri_child_user_time+usage.ri_child_system_time) * darwinCPUSecondsPerTick
