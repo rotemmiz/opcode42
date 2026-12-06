@@ -29,14 +29,15 @@ import (
 const pilotPassword = "session-event-pilot-local"
 
 type pilotWorkload struct {
-	ID           string `json:"id"`
-	Subscribers  []int  `json:"subscribers"`
-	SeedSessions int    `json:"seed_sessions"`
-	PageSize     int    `json:"page_size"`
-	Jobs         int    `json:"jobs"`
-	IntervalMS   int    `json:"interval_ms"`
-	EventDrainMS int    `json:"event_drain_ms"`
-	SampleMS     int    `json:"sample_every_ms"`
+	ID           string                `json:"id"`
+	Subscribers  []int                 `json:"subscribers"`
+	SeedSessions int                   `json:"seed_sessions"`
+	PageSize     int                   `json:"page_size"`
+	Jobs         int                   `json:"jobs"`
+	IntervalMS   int                   `json:"interval_ms"`
+	EventDrainMS int                   `json:"event_drain_ms"`
+	SampleMS     int                   `json:"sample_every_ms"`
+	History      *pilotHistoryWorkload `json:"history,omitempty"`
 }
 
 func (w pilotWorkload) validate() error {
@@ -47,6 +48,9 @@ func (w pilotWorkload) validate() error {
 		w.EventDrainMS < 1 || w.EventDrainMS > 30000 || w.SampleMS < 1 || w.SampleMS > 5000 ||
 		w.Jobs*w.IntervalMS > 60000 {
 		return fmt.Errorf("invalid pilot workload: %+v", w)
+	}
+	if w.History != nil {
+		return w.History.validate(w.SeedSessions)
 	}
 	return nil
 }
@@ -92,6 +96,7 @@ type pilotRun struct {
 	Jobs        []pilotJob          `json:"jobs"`
 	Readers     []pilotReaderResult `json:"readers"`
 	Active      phaseResult         `json:"active"`
+	History     *pilotHistoryRun    `json:"history,omitempty"`
 	Error       string              `json:"error,omitempty"`
 }
 
@@ -555,21 +560,43 @@ func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscrib
 		}
 	}
 	run.ReadyMS = milliseconds(time.Since(began))
-	for i := range w.SeedSessions {
-		id, title := pilotSeed(i)
-		var session pilotEnvelope[pilotSession]
-		if _, err := client.call(ctx, http.MethodPost, "/api/session", client.sessionBody(id, title), &session, 200); err != nil {
-			return run, fmt.Errorf("seed %s: %w", id, err)
+	var corpora []pilotHistoryCorpus
+	if w.History != nil {
+		corpora, err = client.seedPilotHistories(ctx, *w.History)
+		if err != nil {
+			return run, err
 		}
-		if session.Data != (pilotSession{id, title}) {
-			return run, fmt.Errorf("unexpected seed %+v", session.Data)
+		run.History = &pilotHistoryRun{}
+		for _, corpus := range corpora {
+			run.History.Seeds = append(run.History.Seeds, corpus.seed)
+		}
+	} else {
+		for i := range w.SeedSessions {
+			id, title := pilotSeed(i)
+			var session pilotEnvelope[pilotSession]
+			if _, err := client.call(ctx, http.MethodPost, "/api/session", client.sessionBody(id, title), &session, 200); err != nil {
+				return run, fmt.Errorf("seed %s: %w", id, err)
+			}
+			if session.Data != (pilotSession{id, title}) {
+				return run, fmt.Errorf("unexpected seed %+v", session.Data)
+			}
 		}
 	}
 	sampler, err := newTreeSampler(pid)
 	if err != nil {
 		return run, err
 	}
-	err = driveSessionEvents(ctx, client, sampler, &run, w)
+	if err := driveSessionEvents(ctx, client, sampler, &run, w); err != nil {
+		return run, err
+	}
+	if w.History != nil {
+		history := *w.History
+		err = drivePilotHistory(ctx, client, sampler, history, corpora, run.History, time.Duration(w.SampleMS)*time.Millisecond)
+		if err != nil {
+			return run, err
+		}
+		err = auditPilotHistories(ctx, client, history.PageSize, corpora, &run.History.Audit)
+	}
 	return run, err
 }
 
@@ -619,6 +646,10 @@ func TestV2SessionEventsPilot(t *testing.T) {
 			t.Errorf("%d subscribers: %s", subscribers, err)
 		}
 		t.Logf("%d subscribers: %d/%d verified jobs", subscribers, run.Completed, workload.Jobs)
+		if run.History != nil {
+			t.Logf("%d-subscriber lane history: %d jobs, %d pages, %d messages, %d response bytes", subscribers,
+				run.History.CompletedJobs, run.History.CompletedPages, run.History.Messages, run.History.BodyBytes)
+		}
 		report.Runs = append(report.Runs, run)
 	}
 	encoded, err := json.MarshalIndent(report, "", "  ")

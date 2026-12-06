@@ -130,3 +130,37 @@ attribution. The sampler, verification requests, and event drain window
 contribute to the observations as documented by the raw timings. This run is
 for validating the scenario ahead of adding Go V2, equivalent histories across
 locations, burst and slow-reader profiles, and paired acceptance runs.
+
+### Expanded pilot with seeded transcripts
+
+The original invocation still runs [session-events-pilot.v1](workloads/session-events-pilot.v1.json).
+To use the separately versioned [session-events-history-pilot.v1](workloads/session-events-history-pilot.v1.json) fixture:
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/results \
+  --workload bench/workloads/session-events-history-pilot.v1.json
+```
+
+This variant imports eight sessions per fresh daemon before timing either
+phase. The mix has two 12-message, four 60-message, and two 192-message
+histories. User and assistant text sizes and completed tool-output sizes are
+deterministic by tier. The tools and answers are stored fixture rows. Importing
+them makes no model requests and executes no tools. The report records the exact
+JSON request bytes, text bytes, role-row and completed-tool counts, and a
+corpus digest for each imported session.
+
+The original scheduled CRUD and verified event fanout phase runs with the
+seeded session set. After those readers close, a separate process sampling
+phase makes two ordered passes through the corpus. A history job reads up to
+three newest-first pages of up to 16 messages. Every continuation carries its
+cursor and the 16-message limit. The driver verifies each row's ID, type, text
+and ordered tool outputs. It records HTTP response-body bytes with identity
+encoding, request-to-body-read timing, and the end of decode and verification
+for every page. An untimed audit afterward reads all seed histories and
+checks for extra rows. This audit does not warm the histories before timing.
+
+Both manifests run only released V2. The expanded run still uses one
+location. History reads use a closed loop without simultaneous SSE traffic.
+The scripts and sampler give provisional observations. A Go V2 comparison,
+dedicated Linux and macOS repetitions, matched location and slow-reader
+profiles, and complete helper accounting are required before ratification.
