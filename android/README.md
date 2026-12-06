@@ -1,8 +1,7 @@
 # Opcode42 for Android
 
-The mobile client for Opcode42 — a ground-up, interop-first alternative to opencode.
-A single Android app speaks the same opencode wire protocol (HTTP + SSE + WebSocket)
-as the web/desktop and Go TUI clients, so it works against **either** daemon unchanged.
+The native Android client connects to an Opcode42 or opencode daemon over HTTP, SSE,
+and WebSockets. It uses Material 3 adaptive layouts for phones, foldables, and tablets.
 
 - **Min SDK 26 / Target SDK 35**, Kotlin 2.1, Compose, Hilt, Material 3 adaptive.
 - Single APK, no flavors. Debug variant installs as `dev.opcode42.app.debug` alongside release.
@@ -11,19 +10,18 @@ as the web/desktop and Go TUI clients, so it works against **either** daemon unc
 
 ## Screenshots
 
-Phone (emulator-5558), foldable (emulator-5556), tablet (emulator-5554):
+The same OpenCode coding session on all three layouts, with a Kotlin edit expanded in the conversation.
+Select any image to open the full-resolution WebP.
 
-| Phone — chat | Phone — sessions rail | Phone — settings |
-|---|---|---|
-| ![phone chat](../docs/screenshots/phone-chat.png) | ![phone sessions rail](../docs/screenshots/phone-sessions-rail.png) | ![phone settings](../docs/screenshots/phone-settings.png) |
-
-| Phone — add server (mDNS) | Phone — session info | Phone — terminal |
-|---|---|---|
-| ![phone add server](../docs/screenshots/phone-add-server.png) | ![phone session info](../docs/screenshots/phone-session-info.png) | ![phone terminal](../docs/screenshots/phone-terminal.png) |
-
-| Foldable — two-pane | Tablet — triptych (dark) | Tablet — triptych (light) |
-|---|---|---|
-| ![foldable chat](../docs/screenshots/foldable-chat.png) | ![tablet triptych](../docs/screenshots/tablet-triptych.png) | ![tablet triptych light](../docs/screenshots/tablet-triptych-light.png) |
+<p align="center">
+  <a href="../docs/screenshots/android-redesign/tablet-chat.webp"><img src="../docs/screenshots/android-redesign/tablet-chat.webp" width="760" alt="Tablet chat showing the sessions list, expanded Kotlin diff, and session details"></a>
+  <br><sub>Tablet</sub>
+</p>
+<p align="center">
+  <a href="../docs/screenshots/android-redesign/phone-chat.webp"><img src="../docs/screenshots/android-redesign/phone-chat.webp" width="174" alt="Phone chat showing the expanded Kotlin diff above the composer"></a>
+  <a href="../docs/screenshots/android-redesign/foldable-chat.webp"><img src="../docs/screenshots/android-redesign/foldable-chat.webp" width="310" alt="Foldable chat showing the expanded Kotlin diff alongside session details"></a>
+  <br><sub>Phone and foldable</sub>
+</p>
 
 ## Build & install
 
@@ -32,8 +30,8 @@ emulator, build variants, tests, and the opt-in Firebase Cloud Messaging setup.
 
 ## Connect to a daemon
 
-The app boots into the **Connect** screen when no server is configured
-(`Opcode42NavGraph.kt:74`), otherwise into the chat home.
+On first launch, use **Connect** to choose a daemon. Once you have a saved server,
+the app opens to the chat home.
 
 Three ways to point the app at a daemon:
 
@@ -66,9 +64,9 @@ See [`plans/13-remote-ops.md`](../plans/13-remote-ops.md) for Tailscale / SSH-tu
 
 ## Features
 
-- **Adaptive triptych layout** — single pane on phone, two-pane on foldable, full
-  sessions-rail + chat + info-panel on tablet. The left rail morphs open⇄collapsed; the
-  right info panel slides in/out animated. (`AdaptiveChatScreen.kt`, `ChatScreen.kt`)
+- **Adaptive chat** — single-pane conversation on phone, room for session context on
+  foldable, and sessions, conversation, and context side by side on tablet.
+  (`AdaptiveChatScreen.kt`, `ChatScreen.kt`)
 - **Streaming chat** — SSE `message.part.delta` events stream live; markdown, fenced code
   with syntax highlighting, GFM tables, reasoning ("Thought for N.NNs") blocks, file
   attachments, and inline unified diffs with word-level highlighting and line numbers.
@@ -137,6 +135,7 @@ prefs file would be undecryptable and crash on first launch.
 ## Further reading
 
 - [`BUILD.md`](BUILD.md) — build, install, variants, tests, FCM opt-in
+- [Android E2E guide](e2e/README.md) — mocked emulator journeys and live daemon smoke tests
 - [`plans/07-client-mobile.md`](../plans/07-client-mobile.md) — original engineering plan
 - [`plans/15-android-ux-overhaul.md`](../plans/15-android-ux-overhaul.md) — UX overhaul (workstreams A–H)
 - [`design/android/README.md`](../design/android/README.md) — design handoff
