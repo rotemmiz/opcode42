@@ -25,6 +25,17 @@ sealed class AppEvent {
     data class SessionRemoved(val sessionId: String) : AppEvent()
     data class SessionStatus(val sessionId: String, val status: String, val retryAttempt: Int? = null) : AppEvent()
 
+    data class V2TurnFinished(val sessionId: String) : AppEvent()
+
+    data class V2TranscriptText(
+        val sessionId: String,
+        val messageId: String,
+        val ordinal: Int,
+        val reasoning: Boolean,
+        val text: String,
+        val append: Boolean,
+    ) : AppEvent()
+
     /** Message */
     data class MessageUpdated(val message: Message) : AppEvent()
     data class MessageRemoved(val sessionId: String, val messageId: String) : AppEvent()

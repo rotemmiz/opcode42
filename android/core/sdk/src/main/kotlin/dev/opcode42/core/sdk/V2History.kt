@@ -33,7 +33,7 @@ internal fun decodeV2Message(sessionId: String, message: JsonObject): Message? {
             }
         }
         "assistant" -> message.getValue("content").jsonArray.mapIndexedNotNull { index, part ->
-            decodeAssistantPart("$id:content:$index", sessionId, id, part.jsonObject)
+            decodeAssistantPart(v2ContentPartId(id, index), sessionId, id, part.jsonObject)
         }
         // Lifecycle messages are consumed by the V2 state layer. They are not chat bubbles.
         else -> return null

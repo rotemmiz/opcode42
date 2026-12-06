@@ -309,6 +309,13 @@ class ChatViewModel @Inject constructor(
                         sessionRepo.reconcilePending()
                     }
             }
+            viewModelScope.launch {
+                chatRepo.observe(sessionId)
+                    .map { it.completedTurns }
+                    .distinctUntilChanged()
+                    .drop(1)
+                    .collect { loadMessages() }
+            }
             // C4 — Watch for new PatchParts and load diff content for each one not yet fetched.
             // Parts are keyed by messageID (live SSE parts supersede REST-loaded parts). The repo's
             // loadDiff is idempotent and fire-and-forget; we still pre-filter already-loaded diffs

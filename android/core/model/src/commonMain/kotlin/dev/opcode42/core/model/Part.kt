@@ -135,3 +135,8 @@ data class ToolStateError(
     val metadata: JsonObject? = null,
     val time: PartTime? = null,
 ) : ToolState()
+
+
+/** V2 assistant content uses an ordinal instead of a standalone part ID. */
+fun v2ContentPartId(messageId: String, ordinal: Int): String =
+    "$messageId:content:${ordinal.toString().padStart(10, '0')}"

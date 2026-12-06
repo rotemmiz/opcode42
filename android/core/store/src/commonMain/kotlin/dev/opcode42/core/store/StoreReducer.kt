@@ -26,6 +26,30 @@ fun reduce(state: AppState, event: AppEvent): AppState = when (event) {
         retryAttempts = state.retryAttempts + (event.sessionId to event.retryAttempt),
     )
 
+    is AppEvent.V2TurnFinished -> state.copy(
+        sessionStatus = state.sessionStatus + (event.sessionId to "idle"),
+        retryAttempts = state.retryAttempts - event.sessionId,
+        completedTurns = state.completedTurns + (event.sessionId to ((state.completedTurns[event.sessionId] ?: 0L) + 1L)),
+    )
+
+    is AppEvent.V2TranscriptText -> {
+        val partId = v2ContentPartId(event.messageId, event.ordinal)
+        val parts = state.parts[event.messageId].orEmpty()
+        val previous = parts.firstOrNull { it.id == partId }
+        val existingText = when (previous) {
+            is TextPart -> previous.text
+            is ReasoningPart -> previous.text
+            else -> ""
+        }
+        val text = if (event.append) existingText + event.text else event.text
+        val part = if (event.reasoning) {
+            ReasoningPart(partId, event.sessionId, event.messageId, text = text)
+        } else {
+            TextPart(partId, event.sessionId, event.messageId, text = text)
+        }
+        state.copy(parts = state.parts + (event.messageId to parts.upsertById(part) { it.id }))
+    }
+
     is AppEvent.MessageUpdated -> {
         val sessionMessages = state.messages[event.message.sessionID] ?: emptyList()
         // SSE `message.updated` events carry only metadata (role, modelID, etc.) and have

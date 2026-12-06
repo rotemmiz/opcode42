@@ -65,19 +65,25 @@ class AppStore {
             historyCursors = current.historyCursors - deleted,
             sessionStatus = current.sessionStatus - deleted,
             retryAttempts = current.retryAttempts - deleted,
+            completedTurns = current.completedTurns - deleted,
             optimisticMessages = current.optimisticMessages - deleted,
             diffs = current.diffs - deletedMessages,
         )
         deleted
     }
 
-    suspend fun dispatchForConnection(identity: Any?, event: AppEvent) = updateForConnection(identity) {
-        reduce(it, event)
+    suspend fun dispatchForConnection(identity: Any?, event: AppEvent) = mutex.withLock {
+        if (_state.value.connectionIdentity === identity) applyEvent(event)
     }
 
     suspend fun dispatch(event: AppEvent) = mutex.withLock {
+        applyEvent(event)
+    }
+
+    private fun applyEvent(event: AppEvent) {
         when (event) {
             is AppEvent.SessionStatus -> statusRefreshes.remove(event.sessionId)
+            is AppEvent.V2TurnFinished -> statusRefreshes.remove(event.sessionId)
             is AppEvent.SessionRemoved -> statusRefreshes.remove(event.sessionId)
             is AppEvent.GlobalDisposed -> statusRefreshes.clear()
             else -> Unit

@@ -38,6 +38,7 @@ data class ChatSnapshot(
     val retryAttempt: Int? = null,
     val diffs: Map<String, List<SnapshotFileDiff>> = emptyMap(),
     val hasOlderMessages: Boolean = false,
+    val completedTurns: Long = 0L,
 )
 
 /**
@@ -121,6 +122,7 @@ class DefaultChatRepository @Inject constructor(
             retryAttempt = s.retryAttempts[sessionId],
             diffs = s.diffs.filterKeys { it in messageIds },
             hasOlderMessages = s.historyCursors[sessionId] != null,
+            completedTurns = s.completedTurns[sessionId] ?: 0L,
         )
     }.distinctUntilChanged()
 
@@ -154,7 +156,9 @@ class DefaultChatRepository @Inject constructor(
             val cached = if (older || overlaps) existing else emptyList()
             val messages = (page.items + cached).distinctBy { it.id }
                 .sortedWith(compareBy({ it.time.created }, { it.id }))
+            val durable = page.items.filter { it.time.completed != null }.map { it.id }
             current.copy(
+                parts = current.parts - durable,
                 sessions = if (updatedSession == null) current.sessions else
                     (listOf(updatedSession) + current.sessions).distinctBy { it.id }.sortedBy { it.id },
                 messages = current.messages + (sessionId to messages),
