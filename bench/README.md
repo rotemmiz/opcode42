@@ -96,3 +96,37 @@ These are real gaps, called out so no one mistakes silence for a measured result
   Suites 5–8 and workloads W2/W3): these need the deterministic local mock LLM endpoint that plan 11's
   review pass flags as the gating prerequisite (a scripted OpenAI-compatible server both daemons point
   at). That mock is not built yet, so these are intentionally out of this W0 slice.
+
+## Released V2 session and event pilot
+
+Use the local OpenCode 2.4.5 **archive** for your host. This command verifies
+the pinned checksum before running the release on loopback with a disposable
+workspace and fresh application state. It makes no model requests.
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/results
+```
+
+The provisional workload, [session-events-pilot.v1](workloads/session-events-pilot.v1.json),
+starts a fresh daemon for each subscriber count, one and 50. Once every
+subscriber receives a native `server.connected` frame, the driver schedules
+jobs at a fixed interval independent of previous jobs' completion. Each job
+creates one session, reads both pages of an immutable seeded session set,
+renames and checks its own session, deletes it, and checks for a 404. Each
+subscriber must receive that job's create, rename, and delete events in order.
+The report checks event IDs agree across subscribers and includes each HTTP
+request's start/end and status, scheduled job timestamps, reader handshake
+times, raw event observations, and sampled process-group CPU and RSS. Event
+delay is measured from the corresponding request start to receipt by the
+reader, using the driver's monotonic clock. The directory also contains daemon
+logs and pinned release/workload digests. Use `--workload` to replay a separate
+manifest without editing the checked-in fixture.
+
+The pilot drives only the released daemon in one location. The pages hold
+session records without message histories. The 50 readers drain normally, and
+the sampler is limited to the daemon's process group. Short-lived processes
+can exit between samples and helpers in separate groups require additional
+attribution. The sampler, verification requests, and event drain window
+contribute to the observations as documented by the raw timings. This run is
+for validating the scenario ahead of adding Go V2, equivalent histories across
+locations, burst and slow-reader profiles, and paired acceptance runs.
