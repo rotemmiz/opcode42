@@ -17,7 +17,7 @@ case "${1:-}" in
         test_class=DaemonSmokeTest
         : "${ANDROID_E2E_PORT:?Set ANDROID_E2E_PORT to the port of a disposable local daemon}"
         ;;
-    v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-events|v2-events-tool)
+    v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-events|v2-events-tool|v2-usability)
         mode=v2
         test_class=OpenCodeV2SmokeTest
         case "$1" in
@@ -28,6 +28,7 @@ case "${1:-}" in
             v2-catalog) test_class=OpenCodeV2CatalogTest; fixture_profile=catalog ;;
             v2-decisions) test_class=OpenCodeV2DecisionsTest; fixture_profile=decisions ;;
             v2-media) test_class=OpenCodeV2MediaTest; fixture_profile=media ;;
+            v2-usability) test_class=OpenCodeV2UsabilityTest; fixture_profile=stream ;;
             v2-workspace) test_class=OpenCodeV2WorkspaceTest; fixture_profile=workspace ;;
             v2-pty) test_class=OpenCodeV2TerminalTest ;;
             v2-persistent-pty) test_class=OpenCodeV2PersistentTerminalTest ;;
@@ -35,7 +36,7 @@ case "${1:-}" in
         esac
         : "${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
         ;;
-    *) echo "Usage: $0 {v2|v2-write|v2-stream|v2-events|v2-events-tool|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|mock|live} [test_method]" >&2; exit 2 ;;
+    *) echo "Usage: $0 {v2|v2-write|v2-stream|v2-events|v2-events-tool|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-usability|mock|live} [test_method]" >&2; exit 2 ;;
 esac
 
 if [[ "$("${device[@]}" get-state)" != device ]]; then
@@ -48,6 +49,37 @@ mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd)"
 results="$(mktemp -d "$output_dir/opcode42-android-e2e.XXXXXXXX")"
 echo "Android E2E output: $results"
+usability_snapshot=
+usability_finished=0
+restore_usability_settings() {
+    [[ -n "$usability_snapshot" && -f "$usability_snapshot" ]] || return 0
+    if [[ "$usability_finished" != 1 ]]; then
+        "${device[@]}" shell am force-stop "$PACKAGE" >/dev/null 2>&1 || true
+    fi
+    local namespace key original current failed=0
+    while IFS=$'\t' read -r namespace key original <&3; do
+        if current="$("${device[@]}" shell settings get "$namespace" "$key" | tr -d '\r')" &&
+           [[ "$current" == "$original" ]]; then
+            continue
+        fi
+        if [[ "$original" == null ]]; then
+            "${device[@]}" shell settings delete "$namespace" "$key" >/dev/null || failed=1
+        else
+            "${device[@]}" shell "settings put $namespace $key $(shell_arg "$original")" >/dev/null || failed=1
+        fi
+        if ! current="$("${device[@]}" shell settings get "$namespace" "$key" | tr -d '\r')" ||
+           [[ "$current" != "$original" ]]; then
+            echo "Unable to verify restoration of Android setting $namespace $key." >&2
+            failed=1
+        fi
+    done 3< "$usability_snapshot"
+    if [[ "$failed" == 1 ]]; then
+        echo "Original Android settings are recorded in $usability_snapshot." >&2
+        return 1
+    fi
+    rm -f "$usability_snapshot"
+}
+
 fixture_pid=
 device_port=
 second_device_port=
@@ -55,6 +87,8 @@ recorder_bridge_pid=
 recording_path="/data/local/tmp/${results##*/}.mp4"
 recorder_pid=
 cleanup() {
+    local status=$?
+    restore_usability_settings || status=1
     if [[ -n "$recorder_bridge_pid" ]]; then
         if [[ "$recorder_pid" =~ ^[0-9]+$ ]]; then
             "${device[@]}" shell kill -INT "$recorder_pid" >/dev/null 2>&1 || true
@@ -77,6 +111,7 @@ cleanup() {
         kill "$fixture_pid" 2>/dev/null || true
         wait "$fixture_pid" 2>/dev/null || true
     fi
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -212,7 +247,21 @@ fi
 if [[ "$test_class" == OpenCodeV2MediaTest && "${ANDROID_E2E_MULTIWINDOW:-0}" == 1 ]]; then
     connection_args+=" -e multiwindow true"
 fi
+if [[ "$test_class" == OpenCodeV2UsabilityTest ]]; then
+    usability_keys=("system font_scale" "secure show_ime_with_hard_keyboard")
+    if [[ "${ANDROID_E2E_TALKBACK:-0}" == 1 ]]; then
+        connection_args+=" -e talkback true"
+        usability_keys+=("secure enabled_accessibility_services" "secure accessibility_enabled")
+    fi
+    for item in "${usability_keys[@]}"; do
+        read -r namespace key <<< "$item"
+        original="$("${device[@]}" shell settings get "$namespace" "$key" | tr -d '\r')"
+        printf '%s\t%s\t%s\n' "$namespace" "$key" "$original"
+    done > "$results/android-settings-before.state"
+    usability_snapshot="$results/android-settings-before.state"
+fi
 run_instrumentation "$selector" "$results/instrumentation.log" "$connection_args"
+usability_finished=1
 
 if [[ "$test_class" == OpenCodeV2SmokeTest && -z "${2:-}" ]]; then
     # Exercise a fresh app process against the settings saved by the first phase.
