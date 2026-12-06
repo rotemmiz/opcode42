@@ -22,8 +22,9 @@ REPO = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO / "conformance" / "rewrite"))
 from capture import PASSWORD, install_binary, probe, sha256
-from capture_tui_bootstrap import ORACLE, ROOT, normalize, server, scripted_model
+from capture_tui_bootstrap import ORACLE, ROOT, normalize, seed_transcript, server, scripted_model
 from terminal_daemon import select_daemon
+from v2_scripted_model import WORKLOAD
 
 WIDTHS = [(24, 80), (40, 100), (45, 140)]
 DELAYS = (250, 6_000, 6_000)
@@ -207,6 +208,78 @@ def prove_interrupt(output, directory, executable, decoder, port, badge):
     return {"session": session, "keyboard": "Escape", "outcome": "interrupted"}
 
 
+def scroll_workload(state):
+    first, last = "Live scroll fixture started", "Live scroll fixture completed"
+    lines = [f"- paced stream row {index}" for index in range(1, 16)]
+    chunks = [
+        first + "\n\n",
+        "\n".join(lines[:7]) + "\n",
+        "\n".join(lines[7:]) + "\n\n" + last,
+    ]
+    payload = json.loads(WORKLOAD.read_bytes())
+    payload["script"]["chunks"] = [{"delta": {"content": chunk}} for chunk in chunks]
+    path = state / "scroll-workload.json"
+    path.write_text(json.dumps(payload))
+    return path, first, last
+
+
+def seed_scroll_history(port, directory, session):
+    project = request(port, "/api/location")["project"]
+    payload = seed_transcript(project["id"], str(directory))
+    payload["info"].update(id=session, title="TUI live scroll fixture")
+    source = payload["messages"]
+    history = []
+    for index in range(20):
+        row = dict(source[index % 2])
+        timestamp = 1730000000000 + index
+        row.update(id=f"msg_tui_live_scroll_{index:02}", time={"created": timestamp})
+        marker = f"Scroll anchor history {index:02}"
+        if row["type"] == "user":
+            row["text"] = marker
+        else:
+            row["time"]["completed"] = timestamp
+            row["content"] = [{"type": "text", "text": marker}]
+        history.append(row)
+    payload["messages"] = history
+    payload["info"]["time"]["updated"] = history[-1]["time"]["created"]
+    request(port, "/api/experimental/session/import", "POST", payload)
+    choice = probe(port, "POST", f"/api/session/{session}/model", "opencode",
+                   {"model": {"providerID": "fixture", "id": "scripted"}})
+    assert choice["status"] == 204, choice
+
+
+def prove_scroll_anchor(output, directory, executable, decoder, port, badge, first, last):
+    session = "ses_tui_live_scroll"
+    path = f"/api/session/{session}"
+    seed_scroll_history(port, directory, session)
+    markers = re.compile(r"Scroll anchor history \d\d")
+
+    def positions(screen):
+        return [(row, match.group()) for row, line in enumerate(screen.splitlines())
+                if (match := markers.search(line))]
+
+    with terminal(output, directory, executable, decoder, port, session) as term:
+        term.wait("stored transcript attached", lambda: badge in term.screen and "Scroll anchor history 19" in term.screen)
+        term.send(b"Grow the active transcript while I read older messages\r")
+        term.wait("first model chunk visible", lambda: first in term.screen)
+        assert session in request(port, "/api/session/active")["data"]
+        term.send(b"\x1b[<64;14;9M" * 6)
+        term.wait("earlier history visible away from the tail", lambda: positions(term.screen) and first not in term.screen)
+        before = positions(term.screen)
+        term.capture("scroll-before-growth")
+        term.wait("long reply stored", lambda: request(port, path)["data"].get("outcome") == "succeeded")
+        deadline = time.monotonic() + 0.75
+        while time.monotonic() < deadline:
+            term.read()
+        after = positions(term.screen)
+        term.capture("scroll-after-growth")
+        term.send(b"\x1b[F")
+        term.wait("End returns to latest output", lambda: last in term.screen)
+        term.capture("returned-to-tail")
+        assert before == after, (before, after)
+    return {"session": session, "visible_history_rows": before, "anchored_after_growth": True, "end_followed_tail": True}
+
+
 def prove_shell_ack(output, directory, executable, decoder, port, fixture, badge):
     session, title = "ses_tui_shell_ack", "TUI shell acknowledgment fixture"
     path = f"/api/session/{session}"
@@ -279,12 +352,12 @@ def main():
     parser.add_argument("archive", type=Path, help="pinned OpenCode archive or candidate executable")
     parser.add_argument("--candidate-config", type=Path, help="launch settings for a local daemon executable")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--journey", choices=("all", "stream", "shell"), default="all")
+    parser.add_argument("--journey", choices=("all", "stream", "shell", "scroll"), default="all")
     parser.add_argument("--event-proxy", type=Path, default=REPO / "android" / "e2e" / "v2_event_proxy.py",
                         help="existing Android/host SSE-only loopback proxy module")
     args = parser.parse_args()
     proxy_fixture = None
-    if args.journey != "shell":
+    if args.journey in {"all", "stream"}:
         if not args.event_proxy.is_file():
             parser.error("pass --event-proxy with the path to the shared v2_event_proxy.py fixture")
         loader = importlib.util.spec_from_file_location("v2_event_proxy", args.event_proxy)
@@ -306,6 +379,20 @@ def main():
             env.update(SHELL="/bin/sh", PS1="fixture> ")
             (Path(env["HOME"]) / ".profile").write_text("PS1='fixture> '\nexport PS1\n")
             return directory
+
+        if args.journey == "scroll":
+            workload, first, last = scroll_workload(state)
+            with scripted_model(state / "provider", output / "provider.log", chunk_delays_ms=(150, 3500, 3500),
+                                workload_file=workload) as model:
+                with server(daemon.binary, daemon.settings, state / "daemon", output / "opencode.log",
+                            "TUI scroll fixture", model_config=model) as (port, directory, _):
+                    record = daemon.evidence(executable)
+                    record["scroll"] = prove_scroll_anchor(
+                        output / "scroll", directory, executable, decoder, port, daemon.badge, first, last,
+                    )
+                    (output / "evidence.json").write_text(json.dumps(record, indent=2) + "\n")
+            print(output)
+            return
 
         with scripted_model(state / "provider", output / "provider.log", chunk_delays_ms=DELAYS) as model:
             with server(daemon.binary, daemon.settings, state / "daemon", output / "opencode.log",

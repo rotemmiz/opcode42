@@ -74,6 +74,11 @@ Use a literal `<port>` argument so the harness can supply a disposable port. Con
 
 Scripted-provider lanes pass their loopback provider configuration in `OPENCODE_CONFIG_CONTENT`. A candidate launcher can translate that configuration into its daemon's settings. Both runners keep the same V2 requests and workloads and record the daemon selection, version, and daemon and TUI executable hashes in `evidence.json`.
 
+Run the load capture with `--journey scroll` to check reading position across a
+long streaming reply. A real wheel gesture moves to earlier messages, the
+fixture checks that those messages stay on the same rows, and End returns to
+the latest reply.
+
 ## Native OpenTUI widget
 
 Run the widget fixture with Python, Pexpect, and the pinned release archive.
