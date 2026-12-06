@@ -89,6 +89,10 @@ class V2PersistentPtyClientTest {
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     closed.complete(Unit)
                 }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
+                    closed.complete(Unit)
+                }
             }))
             val connection = client.attach(target, ptyId, cursor = 12, attachmentId = attachmentId,
                 role = V2PersistentPtyRole.Observer)
@@ -108,13 +112,20 @@ class V2PersistentPtyClientTest {
                 assertTrue(connection.send("fixture input\n".toByteArray()))
                 assertEquals("fixture input\n", withTimeout(5_000) { input.await() }.utf8())
 
-                socket.send("""{"type":"controller_changed","attachmentID":null,"generation":3}""")
-                socket.send("""{"type":"controller_changed","attachmentID":"$attachmentId","generation":2}""")
+                socket.send("""{"type":"controller_changed","attachmentID":null,"generation":1}""")
                 socket.send("""{"type":"replay_complete","endOffset":18}""")
                 assertEquals(
-                    listOf(V2PersistentPtyFrame.ControllerChanged(null, 3), V2PersistentPtyFrame.ReplayComplete(18)),
-                    withTimeout(5_000) { connection.frames.take(2).toList() },
+                    listOf(V2PersistentPtyFrame.ReplayComplete(18)),
+                    withTimeout(5_000) { connection.frames.take(1).toList() },
                 )
+                assertTrue(connection.controlsTerminal)
+
+                socket.send("""{"type":"controller_changed","attachmentID":null,"generation":3}""")
+                assertEquals(
+                    listOf(V2PersistentPtyFrame.ControllerChanged(null, 3)),
+                    withTimeout(5_000) { connection.frames.toList() },
+                )
+                assertTrue(connection.lostControl)
                 assertFalse(connection.controlsTerminal)
                 assertFalse(connection.send(byteArrayOf(1)))
 

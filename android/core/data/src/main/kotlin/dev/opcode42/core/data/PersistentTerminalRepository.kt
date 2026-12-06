@@ -44,13 +44,19 @@ class PersistentTerminalRepository @Inject constructor(
         }
     }
 
-    suspend fun attach(terminal: PersistentTerminalSession, cursor: Long?, takeover: Boolean) = resultOf {
+    suspend fun attach(
+        terminal: PersistentTerminalSession,
+        cursor: Long?,
+        takeover: Boolean,
+        observerOnly: Boolean,
+    ) = resultOf {
+        val role = if (observerOnly) V2PersistentPtyRole.Observer else V2PersistentPtyRole.Controller
         try {
-            persistent.attach(terminal.target, terminal.info.id, cursor, takeover = takeover)
+            persistent.attach(terminal.target, terminal.info.id, cursor, role = role, takeover = takeover)
         } catch (error: V2PersistentPtyAttachException) {
             // The released server rejects a competing controller with 4404. Retry with
             // a fresh observer ticket without interrupting the existing controller.
-            if (takeover || error.closeCode != 4404) throw error
+            if (takeover || observerOnly || error.closeCode != 4404) throw error
             persistent.attach(terminal.target, terminal.info.id, cursor, role = V2PersistentPtyRole.Observer)
         }
     }

@@ -48,6 +48,7 @@ class PersistentTerminalViewModel @Inject constructor(
     private var attempt: Any? = null
     private var viewport: Pair<Int, Int>? = null
     private var foreground = false
+    private var preferObserver = false
     private var closing = false
 
     private val _status = MutableStateFlow(PersistentTerminalStatus("Connecting…"))
@@ -62,6 +63,7 @@ class PersistentTerminalViewModel @Inject constructor(
                 if (active?.generation !== activeConnection.active?.generation) return@collect
                 if (active?.generation !== endpoint || active?.persistentPty != true) {
                     detach()
+                    preferObserver = false
                     terminal = null
                     output.reset()
                     revision++
@@ -108,7 +110,9 @@ class PersistentTerminalViewModel @Inject constructor(
                     showDetached(info)
                     return@launch
                 }
-                val link = repository.attach(shell, output.nextOffset, takeover).getOrThrow()
+                val link = repository.attach(
+                    shell, output.nextOffset, takeover, observerOnly = preferObserver && !takeover,
+                ).getOrThrow()
                 subscribed = link
                 connection = link
                 link.frames.collect { frame ->
@@ -116,7 +120,8 @@ class PersistentTerminalViewModel @Inject constructor(
                         is V2PersistentPtyFrame.Attached -> {
                             output.beginReplay(frame.replay)
                             revision++
-                            showConnected(frame.role == V2PersistentPtyRole.Controller)
+                            preferObserver = frame.role == V2PersistentPtyRole.Observer
+                            showConnected(!preferObserver)
                         }
                         is V2PersistentPtyFrame.Binary -> {
                             output.append(frame.bytes)
@@ -136,7 +141,14 @@ class PersistentTerminalViewModel @Inject constructor(
                         }
                     }
                 }
-                showDetached(repository.details(shell).getOrThrow())
+                if (link.lostControl && attempt === token && foreground) {
+                    preferObserver = true
+                    viewModelScope.launch {
+                        if (attempt === token && foreground) open()
+                    }
+                } else {
+                    showDetached(repository.details(shell).getOrThrow())
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {

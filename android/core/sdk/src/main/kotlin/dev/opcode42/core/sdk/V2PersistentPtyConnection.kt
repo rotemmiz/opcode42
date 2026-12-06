@@ -49,6 +49,7 @@ class V2PersistentPtyConnection private constructor(
     private val socket: WebSocket,
     private val receive: Channel<V2PersistentPtyFrame>,
     private val controller: AtomicBoolean,
+    private val demoted: AtomicBoolean,
     bufferedBytes: AtomicInteger,
     val attachment: V2PersistentPtyFrame.Attached,
 ) {
@@ -57,6 +58,7 @@ class V2PersistentPtyConnection private constructor(
     }
 
     val controlsTerminal: Boolean get() = controller.get()
+    val lostControl: Boolean get() = demoted.get()
 
     fun send(bytes: ByteArray): Boolean = controlsTerminal && socket.send(bytes.toByteString())
 
@@ -77,6 +79,7 @@ class V2PersistentPtyConnection private constructor(
             val frames = Channel<V2PersistentPtyFrame>(FRAME_CAPACITY)
             val bufferedBytes = AtomicInteger()
             val controller = AtomicBoolean()
+            val demoted = AtomicBoolean()
             val socket = newSocket(object : WebSocketListener() {
                 private var ownId: String? = null
                 private var generation = -1L
@@ -104,7 +107,16 @@ class V2PersistentPtyConnection private constructor(
                         is V2PersistentPtyFrame.ControllerChanged -> {
                             if (frame.generation < generation) return
                             generation = frame.generation
-                            controller.set(ownId != null && ownId == frame.attachmentId)
+                            val controls = ownId != null && ownId == frame.attachmentId
+                            if (controller.getAndSet(controls) && !controls) {
+                                demoted.set(true)
+                                enqueue(webSocket, frame)
+                                frames.close()
+                                // Released V2 raw input can claim control. Abandon queued
+                                // local writes as soon as the server demotes this attachment.
+                                webSocket.cancel()
+                                return
+                            }
                         }
                         else -> Unit
                     }
@@ -161,7 +173,7 @@ class V2PersistentPtyConnection private constructor(
             try {
                 val frame = withTimeoutOrNull(ATTACH_TIMEOUT_MS) { attached.await() }
                     ?: throw IOException("Persistent PTY attachment timed out")
-                return V2PersistentPtyConnection(socket, frames, controller, bufferedBytes, frame)
+                return V2PersistentPtyConnection(socket, frames, controller, demoted, bufferedBytes, frame)
             } catch (e: Exception) {
                 socket.cancel()
                 frames.cancel()
