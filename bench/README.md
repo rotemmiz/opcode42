@@ -236,3 +236,34 @@ through a known next live event and a bounded quiet interval. It measures a
 controlled disconnect and reconciliation. It does not saturate the server's
 subscriber queue or measure the overflow threshold, and the observed
 durations are preparatory rather than acceptance data.
+
+### Stock SSE overflow probe on macOS ARM64
+
+This opt-in probe runs the pinned OpenCode 2.4.5 release on loopback with
+disposable state. Use a new results directory:
+
+```sh
+python3 bench/run_stock_sse_overflow.py /path/to/opencode-2.4.5-archive /path/to/new-results
+```
+
+One writer renames a fixture session serially. The fast witness must see
+every rename in order, and every write must return 204. The second reader
+stops reading directly from its socket after the SSE handshake. In the
+512-update control, the stopped socket must drain all updates and the
+following marker on that same connection. In the capped 6,400-update case,
+it must drain an exact, nonempty, strict prefix of the updates and then see
+transport termination before the marker. A timeout alone fails the probe.
+REST must show the last committed title. A fresh stream must receive the
+next rename with the same event ID as the witness, and REST must agree.
+
+The report records the archive and executable digests, measured delivery
+counts, socket buffer size, unread bytes, termination outcome, and recovery
+checks. The 4,096-event limit is the application queue capacity in the
+pinned source. The observed delivery cutoff also includes HTTP and kernel
+buffering. The probe does not require a particular cutoff count, and the
+wire termination need not contain a typed overflow error. [Pinned event feed](https://github.com/anomalyco/opencode/blob/891bb1ba27226896e237752663fa4d9e5067ed1d/packages/server/src/event-feed.ts)
+
+The socket observations use macOS ARM64 loopback and `FIONREAD`. Repeat the
+behavioral checks on a delegated Linux host before choosing Linux buffer
+settings, workload size, or paired measurement conditions. This probe
+produces overflow and recovery evidence without a performance threshold.
