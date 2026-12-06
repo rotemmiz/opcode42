@@ -1,0 +1,10 @@
+{
+  "id": "session-events-pilot.v1",
+  "subscribers": [1, 50],
+  "seed_sessions": 8,
+  "page_size": 4,
+  "jobs": 12,
+  "interval_ms": 125,
+  "event_drain_ms": 3000,
+  "sample_every_ms": 100
+}

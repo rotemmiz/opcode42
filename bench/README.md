@@ -96,3 +96,143 @@ These are real gaps, called out so no one mistakes silence for a measured result
   Suites 5–8 and workloads W2/W3): these need the deterministic local mock LLM endpoint that plan 11's
   review pass flags as the gating prerequisite (a scripted OpenAI-compatible server both daemons point
   at). That mock is not built yet, so these are intentionally out of this W0 slice.
+
+## Released V2 session and event pilot
+
+Use the local OpenCode 2.4.5 **archive** for your host. This command verifies
+the pinned checksum before running the release on loopback with a disposable
+workspace and fresh application state. It makes no model requests.
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/results
+```
+
+The provisional workload, [session-events-pilot.v1](workloads/session-events-pilot.v1.json),
+starts a fresh daemon for each subscriber count, one and 50. Once every
+subscriber receives a native `server.connected` frame, the driver schedules
+jobs at a fixed interval independent of previous jobs' completion. Each job
+creates one session, reads both pages of an immutable seeded session set,
+renames and checks its own session, deletes it, and checks for a 404. Each
+subscriber must receive that job's create, rename, and delete events in order.
+The report checks event IDs agree across subscribers and includes each HTTP
+request's start/end and status, scheduled job timestamps, reader handshake
+times, raw event observations, and sampled process-group CPU and RSS. Event
+delay is measured from the corresponding request start to receipt by the
+reader, using the driver's monotonic clock. The directory also contains daemon
+logs and pinned release/workload digests. Use `--workload` to replay a separate
+manifest without editing the checked-in fixture.
+
+The pilot drives only the released daemon in one location. The pages hold
+session records without message histories. The 50 readers drain normally, and
+the sampler reports its attribution backend with each lane. Without Linux
+cgroup delegation, the sampled process tree remains a lower bound for
+descendants that escape observation or are reaped outside the daemon tree. The sampler, verification requests, and event drain window
+contribute to the observations as documented by the raw timings. This run is
+for validating the scenario ahead of adding Go V2, equivalent histories across
+locations, burst and slow-reader profiles, and paired acceptance runs.
+
+### Expanded pilot with seeded transcripts
+
+The original invocation still runs [session-events-pilot.v1](workloads/session-events-pilot.v1.json).
+To use the separately versioned [session-events-history-pilot.v1](workloads/session-events-history-pilot.v1.json) fixture:
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/results \
+  --workload bench/workloads/session-events-history-pilot.v1.json
+```
+
+This variant imports eight sessions per fresh daemon before timing either
+phase. The mix has two 12-message, four 60-message, and two 192-message
+histories. User and assistant text sizes and completed tool-output sizes are
+deterministic by tier. The tools and answers are stored fixture rows. Importing
+them makes no model requests and executes no tools. The report records the exact
+JSON request bytes, text bytes, role-row and completed-tool counts, and a
+corpus digest for each imported session.
+
+The original scheduled CRUD and verified event fanout phase runs with the
+seeded session set. After those readers close, a separate process sampling
+phase makes two ordered passes through the corpus. A history job reads up to
+three newest-first pages of up to 16 messages. Every continuation carries its
+cursor and the 16-message limit. The driver verifies each row's ID, type, text
+and ordered tool outputs. It records HTTP response-body bytes with identity
+encoding, request-to-body-read timing, and the end of decode and verification
+for every page. An untimed audit afterward reads all seed histories and
+checks for extra rows. This audit does not warm the histories before timing.
+
+Both manifests run only released V2. The expanded run still uses one
+location. History reads use a closed loop without simultaneous SSE traffic.
+The scripts and sampler give provisional observations. A Go V2 comparison,
+dedicated Linux and macOS repetitions, matched location and slow-reader
+profiles, and complete helper accounting are required before ratification.
+
+
+### Daemon process accounting
+
+Each lane records `process_accounting` in `report.json`. Daemon startup
+creates a private process group and leaves the test driver and any external
+scripted provider outside it. Without a cgroup leaf, the sampler includes
+the daemon's group, live descendants with their own groups, and previously
+observed living descendants whose parents exited. On macOS with cgo it reads
+live and waited-child user+system time using libproc and converts Mach ticks
+with the host timebase. On Linux without a cgroup it uses live and waited
+CPU from `/proc`. CPU is the peak sampled aggregate minus its initial
+counter. This accounts for exited children reaped by an observed parent
+without also summing that child's earlier live time. Processes that escape
+before observation and are reaped outside the tree can still be missed.
+A no-cgo Darwin build reports only sampled per-process CPU. RSS is a sampled
+sum and can include shared pages more than once.
+
+On Linux, pass the path of an already delegated writable cgroup v2 parent:
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/results   --workload bench/workloads/session-events-history-pilot.v1.json   --cgroup-parent /path/to/delegated/cgroup
+```
+
+Each daemon starts directly in a private leaf before executing. This avoids a
+race with children that might fork before a post-start PID move. The leaf's
+`cpu.stat` counters cover departed tasks. When available, its raw
+`memory.current` and lifetime `memory.peak` are recorded separately from
+sampled member RSS. Charged memory includes cache and is not RSS. A sampled
+phase peak and the kernel's lifetime peak describe different intervals. The
+runner requires a writable `cgroup.kill` in the private leaf for teardown.
+If setup or atomic placement is unavailable, the report keeps the reason
+and identifies the fallback explicitly rather than mixing accounting modes.
+
+The live helper check works on macOS and Linux. To exercise real delegated
+placement as well on Linux, run:
+
+```sh
+OPCODE42_PILOT_CGROUP_PARENT=/path/to/delegated/cgroup   go test -tags bench -run '^TestObservedProcessTreeIncludesReapedWorkerCPU$' ./bench
+```
+
+### Optional burst and event-gap recovery
+
+Run [session-events-burst-pilot.v1](workloads/session-events-burst-pilot.v1.json)
+explicitly. The existing default and history manifests remain independent.
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/results \
+  --workload bench/workloads/session-events-burst-pilot.v1.json
+```
+
+After each normal one- or 50-reader workload, this variant runs a separate
+two-reader scenario. One witness drains continuously. The recovering reader
+disconnects after a known anchor event. The driver then deletes the anchor,
+creates and renames 32 new sessions with back-to-back local requests, and
+deletes half of them. The witness must see the exact operation order and
+unique event IDs. The timed burst uses one writer and applies no artificial
+delay between requests.
+
+The recovering reader sends its previous event ID as `Last-Event-ID` and
+checks for a fresh stream. The report distinguishes an SSE `id:` field from
+the ID inside the V2 JSON envelope. The reader then replaces its stale state
+with a paginated session list, checks deleted details return 404, and confirms
+that its next live rename matches the witness and the REST detail. The report
+captures expected and observed events, which event ID was sent, raw timings,
+and the before, reconciled, and final session sets.
+
+The pinned global SSE feed is volatile. The experiment checks for no replay
+through a known next live event and a bounded quiet interval. It measures a
+controlled disconnect and reconciliation. It does not saturate the server's
+subscriber queue or measure the overflow threshold, and the observed
+durations are preparatory rather than acceptance data.
