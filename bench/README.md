@@ -204,3 +204,35 @@ placement as well on Linux, run:
 ```sh
 OPCODE42_PILOT_CGROUP_PARENT=/path/to/delegated/cgroup   go test -tags bench -run '^TestObservedProcessTreeIncludesReapedWorkerCPU$' ./bench
 ```
+
+### Optional burst and event-gap recovery
+
+Run [session-events-burst-pilot.v1](workloads/session-events-burst-pilot.v1.json)
+explicitly. The existing default and history manifests remain independent.
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/results \
+  --workload bench/workloads/session-events-burst-pilot.v1.json
+```
+
+After each normal one- or 50-reader workload, this variant runs a separate
+two-reader scenario. One witness drains continuously. The recovering reader
+disconnects after a known anchor event. The driver then deletes the anchor,
+creates and renames 32 new sessions with back-to-back local requests, and
+deletes half of them. The witness must see the exact operation order and
+unique event IDs. The timed burst uses one writer and applies no artificial
+delay between requests.
+
+The recovering reader sends its previous event ID as `Last-Event-ID` and
+checks for a fresh stream. The report distinguishes an SSE `id:` field from
+the ID inside the V2 JSON envelope. The reader then replaces its stale state
+with a paginated session list, checks deleted details return 404, and confirms
+that its next live rename matches the witness and the REST detail. The report
+captures expected and observed events, which event ID was sent, raw timings,
+and the before, reconciled, and final session sets.
+
+The pinned global SSE feed is volatile. The experiment checks for no replay
+through a known next live event and a bounded quiet interval. It measures a
+controlled disconnect and reconciliation. It does not saturate the server's
+subscriber queue or measure the overflow threshold, and the observed
+durations are preparatory rather than acceptance data.

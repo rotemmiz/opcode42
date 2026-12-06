@@ -39,6 +39,7 @@ type pilotWorkload struct {
 	EventDrainMS int                   `json:"event_drain_ms"`
 	SampleMS     int                   `json:"sample_every_ms"`
 	History      *pilotHistoryWorkload `json:"history,omitempty"`
+	Burst        *pilotBurstWorkload   `json:"burst,omitempty"`
 }
 
 func (w pilotWorkload) validate() error {
@@ -51,7 +52,12 @@ func (w pilotWorkload) validate() error {
 		return fmt.Errorf("invalid pilot workload: %+v", w)
 	}
 	if w.History != nil {
-		return w.History.validate(w.SeedSessions)
+		if err := w.History.validate(w.SeedSessions); err != nil {
+			return err
+		}
+	}
+	if w.Burst != nil {
+		return w.Burst.validate()
 	}
 	return nil
 }
@@ -98,6 +104,7 @@ type pilotRun struct {
 	Readers     []pilotReaderResult `json:"readers"`
 	Active      phaseResult         `json:"active"`
 	History     *pilotHistoryRun    `json:"history,omitempty"`
+	Burst       *pilotBurstRun      `json:"burst,omitempty"`
 	Accounting  processAccounting   `json:"process_accounting"`
 	Error       string              `json:"error,omitempty"`
 }
@@ -607,7 +614,13 @@ func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscrib
 		if err != nil {
 			return run, err
 		}
-		err = auditPilotHistories(ctx, client, history.PageSize, corpora, &run.History.Audit)
+		if err := auditPilotHistories(ctx, client, history.PageSize, corpora, &run.History.Audit); err != nil {
+			return run, err
+		}
+	}
+	if w.Burst != nil {
+		run.Burst = &pilotBurstRun{}
+		err = drivePilotBurst(ctx, client, sampler, *w.Burst, run.Burst, time.Duration(w.SampleMS)*time.Millisecond)
 	}
 	return run, err
 }
@@ -661,6 +674,10 @@ func TestV2SessionEventsPilot(t *testing.T) {
 		if run.History != nil {
 			t.Logf("%d-subscriber lane history: %d jobs, %d pages, %d messages, %d response bytes", subscribers,
 				run.History.CompletedJobs, run.History.CompletedPages, run.History.Messages, run.History.BodyBytes)
+		}
+		if run.Burst != nil {
+			t.Logf("%d-subscriber lane burst: %d witness events, %d gap events, %d replayed, %d reconciled sessions",
+				subscribers, len(run.Burst.WitnessEvents), run.Burst.ExpectedGap, run.Burst.GapOnReconnect, len(run.Burst.ReconciledState))
 		}
 		report.Runs = append(report.Runs, run)
 	}
