@@ -37,13 +37,15 @@ def prepare_worktree(repository, checkout, env):
 
 
 @contextmanager
-def workspace_model(state, output, target):
+def workspace_model(state, output, target=None, *, events=False):
     binary = state / "workspace-model"
-    with (output / "workspace-provider.log").open("wb") as log:
+    log_file = "events-provider.log" if events else "workspace-provider.log"
+    with (output / log_file).open("wb") as log:
         env = {**os.environ, "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local"}
         subprocess.run(["go", "build", "-buildvcs=false", "-o", str(binary), "./android/e2e/workspace-model"],
                        cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
-        provider = subprocess.Popen([str(binary), "--target", str(target)], stdin=subprocess.DEVNULL,
+        arguments = ["--events"] if events else ["--target", str(target)]
+        provider = subprocess.Popen([str(binary), *arguments], stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=log, text=True)
         try:
             ready, _, _ = select.select([provider.stdout], [], [], 10)

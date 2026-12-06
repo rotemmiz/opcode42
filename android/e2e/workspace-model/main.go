@@ -16,31 +16,40 @@ import (
 
 func main() {
 	target := flag.String("target", "", "absolute path to the generated fixture file")
+	events := flag.Bool("events", false, "serve a paced shell tool turn for the event fixture")
 	flag.Parse()
-	if !filepath.IsAbs(*target) || filepath.Base(*target) != "review-generated.txt" {
+	callID := "call_workspace_write_fixture"
+	tool, replyText, expected := "write", "workspace review complete", "Created file successfully: review-generated.txt"
+	arguments := map[string]any{"path": *target, "content": "scripted workspace edit\n"}
+	if *events {
+		callID = "call_event_shell_fixture"
+		tool, replyText, expected = "shell", "tool event fixture complete", "event fixture tool output"
+		arguments = map[string]any{
+			"command":     "sleep 8; printf 'event fixture tool output\\n'",
+			"description": "Pause before printing the event fixture output",
+			"timeout":     15000,
+		}
+	} else if !filepath.IsAbs(*target) || filepath.Base(*target) != "review-generated.txt" {
 		log.Fatal("expected an absolute path to review-generated.txt")
 	}
-	toolArguments, err := json.Marshal(map[string]string{
-		"path": *target, "content": "scripted workspace edit\n",
-	})
+	toolArguments, err := json.Marshal(arguments)
 	if err != nil {
 		log.Fatal(err)
 	}
-	const callID = "call_workspace_write_fixture"
 	call := scripted.Script{
 		Model: "scripted", FinishReason: "tool_calls", InputTokens: 100, OutputTokens: 20,
 		Chunks: []scripted.Chunk{{Delta: map[string]any{
 			"tool_calls": []any{map[string]any{
 				"index": 0, "id": callID, "type": "function",
-				"function": map[string]string{"name": "write", "arguments": string(toolArguments)},
+				"function": map[string]string{"name": tool, "arguments": string(toolArguments)},
 			}},
 		}}},
 	}
 	reply := scripted.Script{
 		Model: "scripted", FinishReason: "stop", InputTokens: 100, OutputTokens: 8,
-		Chunks: []scripted.Chunk{{Delta: map[string]any{"content": "workspace review complete"}}},
+		Chunks: []scripted.Chunk{{Delta: map[string]any{"content": replyText}}},
 	}
-	model, err := scripted.NewToolRoundTrip(call, reply, callID, "Created file successfully: review-generated.txt")
+	model, err := scripted.NewToolRoundTrip(call, reply, callID, expected)
 	if err != nil {
 		log.Fatal(err)
 	}

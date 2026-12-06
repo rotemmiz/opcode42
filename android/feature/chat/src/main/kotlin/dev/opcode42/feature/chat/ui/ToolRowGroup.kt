@@ -121,9 +121,12 @@ private val GLOB_TOOL_NAMES = setOf("grep", "glob", "list", "ls")
 internal fun ToolPart.isHiddenFromRows(): Boolean =
     tool == "todowrite" || tool == "todoread" || tool.lowercase() == "question"
 
-/** Tools whose output/content deserves a dedicated block, not a compact row. */
+internal fun ToolPart.isShellTool(): Boolean = tool.equals("shell", ignoreCase = true) ||
+    tool.equals("bash", ignoreCase = true)
+
+/** Tools whose output or content needs a dedicated block. */
 internal fun ToolPart.rendersAsOwnBlock(): Boolean =
-    tool.lowercase() in setOf("bash", "write", "task")
+    isShellTool() || tool.equals("write", ignoreCase = true) || tool.equals("task", ignoreCase = true)
 
 /** A renderable unit in the stream: a run of tool calls, or any other single part. */
 sealed interface RenderItem {

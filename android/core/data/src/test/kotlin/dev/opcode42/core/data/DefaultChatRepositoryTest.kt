@@ -2,6 +2,10 @@ package dev.opcode42.core.data
 
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.TextPart
+import dev.opcode42.core.model.ToolPart
+import dev.opcode42.core.model.ToolStateCompleted
+import dev.opcode42.core.model.ToolStateRunning
+import dev.opcode42.core.model.V2ToolPhase
 import dev.opcode42.core.model.Message
 import dev.opcode42.core.model.MessageTime
 import dev.opcode42.core.model.ModelRef
@@ -286,6 +290,28 @@ class DefaultChatRepositoryTest {
         assertTrue(repo.loadMessages("ses1", null).isSuccess)
 
         assertEquals(listOf("msg_earlier"), repo.observe("ses1").first().messages.map { it.id })
+    }
+
+    @Test fun reconnectHistorySettlesOneToolWhileItsAssistantStepIsStillRunning() = runBlocking {
+        val runningShell = AppEvent.V2ToolUpdated("ses1", "msg_reply", "call_shell", V2ToolPhase.Running, name = "shell")
+        val secondTool = AppEvent.V2ToolUpdated("ses1", "msg_reply", "call_other", V2ToolPhase.Running, name = "read")
+        store.dispatch(runningShell)
+        store.dispatch(secondTool)
+        assertEquals(2, store.state.value.parts.getValue("msg_reply").size)
+
+        server.enqueue(json("""{"data":{"id":"ses1","location":{"directory":"/work"}}}"""))
+        server.enqueue(json("""{"data":[{"id":"msg_reply","type":"assistant","time":{"created":1},
+            "content":[{"type":"tool","id":"call_shell","name":"shell","state":{
+                "status":"completed","content":[{"type":"text","text":"durable stdout"}]}}]}],"cursor":{}}"""))
+        assertTrue(repo.loadMessages("ses1", null).isSuccess)
+        store.dispatch(runningShell)
+
+        val durable = repo.observe("ses1").first().messages.single()
+        assertEquals(null, durable.time.completed)
+        assertEquals("durable stdout", ((durable.parts.single() as ToolPart).state as ToolStateCompleted).output)
+        val live = store.state.value.parts.getValue("msg_reply").single() as ToolPart
+        assertEquals("call_other", live.callID)
+        assertTrue(live.state is ToolStateRunning)
     }
 
     @Test fun loadMessages_doesNotOverwriteAnOverlappingMutation() = runTest {

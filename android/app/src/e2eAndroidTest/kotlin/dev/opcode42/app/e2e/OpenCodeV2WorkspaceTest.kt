@@ -11,7 +11,6 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Until
 import java.io.File
 import java.net.URLEncoder
-import java.util.regex.Pattern
 import kotlinx.serialization.json.Json
 import org.json.JSONArray
 import org.json.JSONObject
@@ -143,12 +142,7 @@ class OpenCodeV2WorkspaceTest : AndroidJourney() {
             assertTrue(rows("/api/session", endpoint).isEmpty())
             openRail()
             icon("Import transcript")
-            val document = By.text(filename).pkg(Pattern.compile(".*\\.documentsui"))
-            if (!device.wait(Until.hasObject(document), 3_000)) {
-                icon("Show roots")
-                click("Downloads")
-            }
-            clickTarget(document)
+            pickDownload(filename)
             element(By.res("chat-title").text(title))
             see(reply)
             assertTurn(endpoint, expectedPrompt)

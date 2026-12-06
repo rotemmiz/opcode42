@@ -32,6 +32,19 @@ sealed class AppEvent {
     data class V2TurnFinished(val sessionId: String, val error: String? = null) : AppEvent()
     data class V2AssistantStarted(val message: Message) : AppEvent()
 
+    data class V2ToolUpdated(
+        val sessionId: String,
+        val messageId: String,
+        val callId: String,
+        val phase: V2ToolPhase,
+        val name: String? = null,
+        val input: JsonObject? = null,
+        val metadata: JsonObject? = null,
+        val output: String? = null,
+        val error: String? = null,
+        val created: Long? = null,
+    ) : AppEvent()
+
     data class V2TranscriptText(
         val sessionId: String,
         val messageId: String,
@@ -68,3 +81,5 @@ data class PermissionTool(
     val messageID: String,
     val callID: String,
 )
+
+enum class V2ToolPhase { Pending, Running, Completed, Failed }
