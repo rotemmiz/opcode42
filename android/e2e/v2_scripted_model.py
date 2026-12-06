@@ -14,7 +14,7 @@ WORKLOAD = ROOT / "bench" / "workloads" / "streamed-text.v1.json"
 
 
 @contextmanager
-def scripted_model(state, log, *, chunk_delays_ms=(350, 1500, 1500)):
+def scripted_model(state, log, *, chunk_delays_ms=(350, 1500, 1500), image_sha256=None):
     """Run a loopback provider and yield its V2 OPENCODE_CONFIG_CONTENT object."""
     state = Path(state).resolve()
     state.mkdir(parents=True, exist_ok=True)
@@ -27,6 +27,8 @@ def scripted_model(state, log, *, chunk_delays_ms=(350, 1500, 1500)):
         raise ValueError("Provide one delay per scripted model chunk")
     for chunk, delay in zip(chunks, chunk_delays_ms):
         chunk["delay_ms"] = delay
+    if image_sha256 is not None:
+        workload["required_image_sha256"] = image_sha256
     workload_path.write_text(json.dumps(workload) + "\n", encoding="utf-8")
 
     with Path(log).open("wb") as output:
@@ -55,7 +57,11 @@ def scripted_model(state, log, *, chunk_delays_ms=(350, 1500, 1500)):
                     "settings": {"baseURL": base_url, "apiKey": "loopback-fixture"},
                     "models": {model_id: {
                         "name": "Scripted",
-                        "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                        "capabilities": {
+                            "tools": True,
+                            "input": ["text", "image"] if image_sha256 is not None else ["text"],
+                            "output": ["text"],
+                        },
                         "limit": {"context": 32768, "output": 4096},
                     }},
                 }},

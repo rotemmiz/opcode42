@@ -22,7 +22,7 @@ case "${1:-mock}" in
         test_class=DaemonSmokeTest
         : "${ANDROID_E2E_PORT:?Set ANDROID_E2E_PORT to the port of a disposable local daemon}"
         ;;
-    v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push)
+    v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media)
         mode=v2
         test_class=OpenCodeV2SmokeTest
         case "$1" in
@@ -30,6 +30,7 @@ case "${1:-mock}" in
             v2-stream) test_class=OpenCodeV2StreamingTest; fixture_profile=stream ;;
             v2-catalog) test_class=OpenCodeV2CatalogTest; fixture_profile=catalog ;;
             v2-decisions) test_class=OpenCodeV2DecisionsTest; fixture_profile=decisions ;;
+            v2-media) test_class=OpenCodeV2MediaTest; fixture_profile=media ;;
             v2-workspace) test_class=OpenCodeV2WorkspaceTest; fixture_profile=workspace ;;
             v2-pty) test_class=OpenCodeV2TerminalTest ;;
             v2-persistent-pty) test_class=OpenCodeV2PersistentTerminalTest ;;
@@ -37,7 +38,7 @@ case "${1:-mock}" in
         esac
         : "${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
         ;;
-    *) echo "Usage: $0 [mock|live|v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push] [test_method]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [mock|live|v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media] [test_method]" >&2; exit 2 ;;
 esac
 
 output_dir="${ANDROID_E2E_OUTPUT_DIR:-${TMPDIR:-/tmp}}"
@@ -132,7 +133,8 @@ reverse_port() {
 }
 
 second_url=
-if [[ "$mode" == v2 && "$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
+if [[ "$mode" == v2 && "${ANDROID_E2E_ADB_REVERSE:-0}" != 1 &&
+      "$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
     # The Android emulator exposes the host's loopback through this address.
     base_url="http://10.0.2.2:$host_port"
     if [[ -n "$second_host_port" ]]; then second_url="http://10.0.2.2:$second_host_port"; fi
@@ -204,6 +206,9 @@ print(base64.b64encode(json.dumps(relay, separators=(",", ":")).encode()).decode
 PYDATA
 )"
     connection_args+=" -e pushFixture $(shell_arg "$push_fixture")"
+fi
+if [[ "$test_class" == OpenCodeV2MediaTest && "${ANDROID_E2E_MULTIWINDOW:-0}" == 1 ]]; then
+    connection_args+=" -e multiwindow true"
 fi
 run_instrumentation "$selector" "$results/instrumentation.log" "$connection_args"
 

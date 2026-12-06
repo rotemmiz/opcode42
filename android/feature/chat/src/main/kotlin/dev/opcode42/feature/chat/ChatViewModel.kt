@@ -1,5 +1,6 @@
 package dev.opcode42.feature.chat
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -102,6 +103,9 @@ class ChatViewModel @Inject constructor(
 
     /** Local-only stash store, exposed for the `/stash` sheet to read/write drafts. */
     val stash: StashStore = stashStore
+
+    /** The open chat owns its unsent text across configuration and layout changes. */
+    internal val composerDraft = mutableStateOf("")
 
     private val sessionId: String = checkNotNull(savedStateHandle["sessionId"])
 

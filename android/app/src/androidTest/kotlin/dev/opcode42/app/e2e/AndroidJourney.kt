@@ -4,6 +4,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -19,6 +20,7 @@ import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.regex.Pattern
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assume.assumeTrue
@@ -64,7 +66,8 @@ abstract class AndroidJourney {
 
     protected fun connect() {
         device.wait(Until.hasObject(By.pkg(instrumentation.targetContext.packageName)), 15_000)
-        if (device.hasObject(By.text("Connect to server"))) {
+        val navigation = By.desc("Navigation menu")
+        if (!device.hasObject(navigation) && findFresh(By.res("server-url"), 5_000) != null) {
             field("server-url").text = url
             if (username.isNotEmpty() || password.isNotEmpty()) {
                 click("Show advanced")
@@ -73,7 +76,7 @@ abstract class AndroidJourney {
             }
             click("Connect")
         }
-        element(By.desc("Navigation menu"))
+        element(navigation)
     }
 
     protected fun field(tag: String) = reveal(By.res(tag))
@@ -181,6 +184,37 @@ abstract class AndroidJourney {
 
     protected fun back() {
         device.pressBack()
+    }
+
+    protected fun <T : Any> withActivity(action: (MainActivity) -> T): T {
+        var result: T? = null
+        checkNotNull(scenario).onActivity { result = action(it) }
+        return checkNotNull(result)
+    }
+
+    protected fun pickDownload(filename: String) {
+        val file = By.text(filename).pkg(Pattern.compile(".*\\.documentsui"))
+        if (!device.wait(Until.hasObject(file), 3_000)) {
+            icon("Show roots")
+            clickDocumentsRow("Downloads")
+        }
+        clickDocumentsRow(filename)
+    }
+
+    private fun clickDocumentsRow(text: String) {
+        element(By.text(text).pkg(Pattern.compile(".*\\.documentsui")))
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val label = instrumentation.uiAutomation.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByText(text)
+                ?.firstOrNull { node ->
+                    node.text?.toString() == text && node.packageName?.toString()?.endsWith(".documentsui") == true
+                }
+            val row = generateSequence(label) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }
+            if (row?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return
+            SystemClock.sleep(100)
+        }
+        throw AssertionError("DocumentsUI could not select $text")
     }
 
     protected fun request(

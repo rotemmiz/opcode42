@@ -108,6 +108,7 @@ internal fun mergeTranscript(base: String, spoken: String): String =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PromptInput(
+    draft: MutableState<String>,
     onSend: (String, List<FilePartInput>, () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
@@ -119,12 +120,11 @@ fun PromptInput(
     workspaceScope: Any? = null,
     externalDraft: String? = null,
     onExternalDraftConsumed: () -> Unit = {},
-    onDraftChanged: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var text by remember { mutableStateOf("") }
+    var text by draft
     var mentions by remember(workspaceScope) { mutableStateOf<List<ServerMention>>(emptyList()) }
     fun updateText(updated: String) {
         mentions = updateServerMentions(text, updated, mentions)
@@ -149,11 +149,6 @@ fun PromptInput(
             onExternalDraftConsumed()
         }
     }
-    // Mirror the field into the host so the StashSheet can stash the current draft.
-    // SideEffect (not LaunchedEffect) avoids cancelling/restarting a coroutine on
-    // every backspace; the host must treat this as a non-observing write.
-    SideEffect { onDraftChanged(text) }
-
     // `/cmd` (and `/cmd args…`) is active while the text starts with a slash and
     // has no newline. The command name (before the first space) drives palette
     // filtering; the remainder becomes the args string passed to runCommand.

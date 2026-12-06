@@ -245,28 +245,9 @@ class OpenCodeFixtureTest : AndroidJourney() {
                 it.write("Android E2E attachment\n".toByteArray())
             }
             val remove = By.desc("Remove $filename")
-            val file = By.text(filename).pkg(Pattern.compile(".*\\.documentsui"))
             repeat(2) { index ->
                 icon("Attach file")
-                if (!device.wait(Until.hasObject(file), 3_000)) {
-                    icon("Show roots")
-                    click("Downloads")
-                }
-                element(file)
-                val selectionDeadline = SystemClock.uptimeMillis() + 10_000
-                var selected = false
-                while (!selected && SystemClock.uptimeMillis() < selectionDeadline) {
-                    val label = instrumentation.uiAutomation.rootInActiveWindow
-                        ?.findAccessibilityNodeInfosByText(filename)
-                        ?.firstOrNull { node ->
-                            node.text?.toString() == filename &&
-                                node.packageName?.toString()?.endsWith(".documentsui") == true
-                        }
-                    val row = generateSequence(label) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }
-                    selected = row?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-                    if (!selected) SystemClock.sleep(100)
-                }
-                check(selected) { "DocumentsUI could not select $filename" }
+                pickDownload(filename)
                 element(remove)
                 val deadline = SystemClock.uptimeMillis() + 15_000
                 while (device.findObjects(remove).size != index + 1 && SystemClock.uptimeMillis() < deadline) {
