@@ -39,7 +39,7 @@ sealed class Screen(val route: String) {
     data object AddServer : Screen("add_server")
     data object Connect : Screen("connect")
     data object Chat : Screen("chat/{sessionId}") {
-        fun route(sessionId: String) = "chat/$sessionId"
+        fun route(sessionId: String) = "chat/${Uri.encode(sessionId)}"
     }
     /**
      * Lazy "new session" draft — no server session is created until the first prompt is sent.
@@ -75,6 +75,8 @@ private fun isChatFamily(entry: NavBackStackEntry): Boolean =
 @Composable
 fun Opcode42NavGraph(
     deepLinkSessionId: String? = null,
+    deepLinkServerKey: String? = null,
+    resetForDeepLink: Boolean = false,
     deepLinkToken: Long = -1L,
     onDeepLinkConsumed: () -> Unit = {},
     appPreferences: AppPreferences? = null,
@@ -113,8 +115,14 @@ fun Opcode42NavGraph(
     // Keyed on the tap token (not the session id) so a repeat push for the same
     // session still re-navigates.
     LaunchedEffect(deepLinkToken, active?.key()) {
-        if (active == null) return@LaunchedEffect
+        if (deepLinkServerKey == null || active?.key() != deepLinkServerKey) return@LaunchedEffect
         val sessionId = deepLinkSessionId ?: return@LaunchedEffect
+        if (resetForDeepLink) {
+            navController.navigate(Screen.NewChat.route) {
+                popUpTo(navController.graph.id)
+                launchSingleTop = true
+            }
+        }
         navController.navigate(Screen.Chat.route(sessionId)) {
             launchSingleTop = true
         }
@@ -307,7 +315,8 @@ fun Opcode42NavGraph(
             OnTerminalEndpoint(
                 expected = entry.arguments?.getString("serverKey"),
                 current = active?.key(),
-                onUnavailable = {
+                onUnavailable = unavailable@{
+                    if (navController.currentBackStackEntry?.id != entry.id) return@unavailable
                     navController.navigate(Screen.NewChat.route) {
                         popUpTo(navController.graph.id)
                         launchSingleTop = true
@@ -329,7 +338,8 @@ fun Opcode42NavGraph(
                 expected = entry.arguments?.getString("serverKey"),
                 current = active?.key(),
                 available = persistentTerminalAvailable,
-                onUnavailable = {
+                onUnavailable = unavailable@{
+                    if (navController.currentBackStackEntry?.id != entry.id) return@unavailable
                     navController.navigate(Screen.NewChat.route) {
                         popUpTo(navController.graph.id)
                         launchSingleTop = true

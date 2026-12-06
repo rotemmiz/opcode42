@@ -22,6 +22,7 @@ class Opcode42Client @Inject constructor(
 ) {
     val v2 = V2Client(transport)
     val decisions = V2DecisionClient(transport)
+    val pushV2 = V2PushClient(transport)
 
     suspend fun discover(url: String, password: String?): ServerInfo = v2.discover(url, password)
 

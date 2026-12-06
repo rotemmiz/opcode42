@@ -27,7 +27,9 @@ import org.junit.Before
 abstract class AndroidJourney {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val args = InstrumentationRegistry.getArguments()
-    private lateinit var scenario: ActivityScenario<MainActivity>
+    private var launchedActivity: AutoCloseable? = null
+    protected var scenario: ActivityScenario<MainActivity>? = null
+        private set
     private var originalIdleTimeout = 0L
 
     protected val device: UiDevice = UiDevice.getInstance(instrumentation)
@@ -44,13 +46,18 @@ abstract class AndroidJourney {
         val configuration = Configurator.getInstance()
         originalIdleTimeout = configuration.waitForIdleTimeout
         configuration.waitForIdleTimeout = 0
-        scenario = ActivityScenario.launch(MainActivity::class.java)
+        launchedActivity = startMainActivity()
     }
+
+    protected open fun startMainActivity(): AutoCloseable =
+        ActivityScenario.launch(MainActivity::class.java).also { scenario = it }
 
     @After
     fun closeActivity() {
-        if (::scenario.isInitialized) {
-            scenario.close()
+        val activity = launchedActivity ?: return
+        try {
+            activity.close()
+        } finally {
             Configurator.getInstance().waitForIdleTimeout = originalIdleTimeout
         }
     }
@@ -162,9 +169,14 @@ abstract class AndroidJourney {
         if (!device.hasObject(By.desc("Settings"))) icon("Navigation menu")
     }
 
-    protected fun pauseAndResumeActivity() {
-        scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
-        scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+    protected fun pauseAndResumeActivity(whileStopped: () -> Unit = {}) {
+        val activity = checkNotNull(scenario)
+        activity.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        try {
+            whileStopped()
+        } finally {
+            activity.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
     }
 
     protected fun back() {

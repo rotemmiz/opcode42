@@ -26,17 +26,22 @@ import dagger.hilt.android.AndroidEntryPoint
 import dev.opcode42.app.navigation.Opcode42NavGraph
 import dev.opcode42.core.design.theme.Opcode42Theme
 import dev.opcode42.feature.notifications.PushController
+import dev.opcode42.feature.connections.ServerConnectionManager
+import dev.opcode42.feature.notifications.V2PushDelivery
+import dev.opcode42.feature.notifications.VerifiedPushTap
+import kotlinx.coroutines.launch
 import dev.opcode42.feature.notifications.PushDeepLink
 import dev.opcode42.feature.settings.AppPreferences
 import dev.opcode42.feature.settings.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     @Inject
     lateinit var pushController: PushController
+    @Inject lateinit var pushDelivery: V2PushDelivery
+    @Inject lateinit var serverConnections: ServerConnectionManager
 
     @Inject
     lateinit var appPreferences: AppPreferences
@@ -44,13 +49,30 @@ class MainActivity : ComponentActivity() {
     // Latest push deep-link tap, updated on launch + onNewIntent. Wrapped in a
     // monotonic token so repeat taps for the SAME session still re-navigate (the
     // token changes even when the session id does not).
-    private data class DeepLinkTap(val token: Long, val target: PushDeepLink.Target)
+    private data class DeepLinkTap(val token: Long, val target: VerifiedPushTap, val resetNavigation: Boolean)
     private val deepLink = MutableStateFlow<DeepLinkTap?>(null)
     private var deepLinkSeq = 0L
+    private var deepLinkNeedsReset = false
 
     private fun emitDeepLink(intent: Intent?) {
         val target = PushDeepLink.fromIntent(intent) ?: return
-        deepLink.value = DeepLinkTap(deepLinkSeq++, target)
+        val sequence = deepLinkSeq++
+        lifecycleScope.launch {
+            val verified = pushDelivery.verify(target) ?: return@launch
+            if (sequence != deepLinkSeq - 1L) return@launch
+            if (serverConnections.active?.url != verified.serverKey) {
+                val previousReset = deepLinkNeedsReset
+                deepLinkNeedsReset = true
+                serverConnections.setActive(verified.serverKey)
+                if (serverConnections.active?.url != verified.serverKey) {
+                    if (sequence == deepLinkSeq - 1L) deepLinkNeedsReset = previousReset
+                    return@launch
+                }
+            }
+            if (sequence == deepLinkSeq - 1L) {
+                deepLink.value = DeepLinkTap(sequence, verified, deepLinkNeedsReset)
+            }
+        }
     }
 
     private val requestNotificationPermission =
@@ -98,8 +120,17 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.semantics { testTagsAsResourceId = true }) {
                     Opcode42NavGraph(
                         deepLinkSessionId = pending?.target?.sessionId,
+                        deepLinkServerKey = pending?.target?.serverKey,
+                        resetForDeepLink = pending?.resetNavigation == true,
                         deepLinkToken = pending?.token ?: -1L,
-                        onDeepLinkConsumed = { consumedToken.value = pending?.token ?: -1L },
+                        onDeepLinkConsumed = {
+                            consumedToken.value = pending?.token ?: -1L
+                            if (pending?.resetNavigation == true &&
+                                pending.token == deepLink.value?.token && pending.token == deepLinkSeq - 1L
+                            ) {
+                                deepLinkNeedsReset = false
+                            }
+                        },
                         appPreferences = appPreferences,
                     )
                 }

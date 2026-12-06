@@ -22,7 +22,7 @@ case "${1:-mock}" in
         test_class=DaemonSmokeTest
         : "${ANDROID_E2E_PORT:?Set ANDROID_E2E_PORT to the port of a disposable local daemon}"
         ;;
-    v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty)
+    v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push)
         mode=v2
         test_class=OpenCodeV2SmokeTest
         case "$1" in
@@ -33,10 +33,11 @@ case "${1:-mock}" in
             v2-workspace) test_class=OpenCodeV2WorkspaceTest; fixture_profile=workspace ;;
             v2-pty) test_class=OpenCodeV2TerminalTest ;;
             v2-persistent-pty) test_class=OpenCodeV2PersistentTerminalTest ;;
+            v2-push) test_class=OpenCodeV2PushTest; fixture_profile=push ;;
         esac
         : "${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
         ;;
-    *) echo "Usage: $0 [mock|live|v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty] [test_method]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [mock|live|v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push] [test_method]" >&2; exit 2 ;;
 esac
 
 output_dir="${ANDROID_E2E_OUTPUT_DIR:-${TMPDIR:-/tmp}}"
@@ -188,6 +189,22 @@ run_instrumentation() {
 
 connection_args="-e username $(shell_arg "$username") -e password $(shell_arg "$password")"
 if [[ -n "$second_url" ]]; then connection_args+=" -e secondUrl $(shell_arg "$second_url")"; fi
+if [[ "$test_class" == OpenCodeV2PushTest ]]; then
+    push_fixture="$(python3 - "$ROOT/conformance/rewrite/fixtures/android-push-v2.4.5.json" <<'PYDATA'
+import base64
+import json
+import sys
+from pathlib import Path
+
+fixture = json.loads(Path(sys.argv[1]).read_bytes())
+relay = fixture["relay"]
+register = next(record["request"] for record in fixture["http"] if record["name"] == "register")
+relay["phonePublicKey"] = register["publicKey"]
+print(base64.b64encode(json.dumps(relay, separators=(",", ":")).encode()).decode())
+PYDATA
+)"
+    connection_args+=" -e pushFixture $(shell_arg "$push_fixture")"
+fi
 run_instrumentation "$selector" "$results/instrumentation.log" "$connection_args"
 
 if [[ "$test_class" == OpenCodeV2SmokeTest && -z "${2:-}" ]]; then

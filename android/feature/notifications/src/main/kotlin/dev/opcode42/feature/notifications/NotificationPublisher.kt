@@ -5,84 +5,65 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
+import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.getSystemService
 
-/**
- * Renders a daemon push into a system notification whose tap deep-links into the
- * relevant Chat session.
- *
- * The relay sends FCM `data` messages (not `notification` messages) so delivery
- * is handled by [Opcode42MessagingService] in all app states — we build the visible
- * notification here, which also lets the tap carry our deep-link extras.
- */
 class NotificationPublisher(private val context: Context) {
-
-    /**
-     * Posts a notification for the given push. [sessionId] (may be blank) drives
-     * the deep-link; [eventType] is the daemon event that triggered it.
-     * No-ops silently when the user has denied the notification permission.
-     */
-    fun show(title: String, body: String, sessionId: String, eventType: String?) {
+    fun show(deviceId: String, notificationId: String, title: String, body: String, target: PushDeepLink.Target) {
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return
         ensureChannel()
-        val launch = launchIntent(sessionId, eventType)
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+        launch.data = Uri.Builder().scheme("opcode42-notification").authority("open")
+            .appendPath(deviceId).appendPath(notificationId).build()
+        launch.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        PushDeepLink.applyTo(launch, target)
         val pending = PendingIntent.getActivity(
-            context,
-            sessionId.hashCode(),
-            launch,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            context, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(title.ifBlank { "Opcode42" })
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(pending)
             .build()
-
-        val manager = NotificationManagerCompat.from(context)
-        if (!manager.areNotificationsEnabled()) return
-        val notifId = if (sessionId.isNotBlank()) sessionId.hashCode() else FALLBACK_ID
         try {
-            manager.notify(notifId, notification)
+            manager.notify(tag(deviceId, notificationId), EVENT_ID, notification)
         } catch (_: SecurityException) {
-            // POST_NOTIFICATIONS not granted (API 33+); drop silently.
+            // Android permission was revoked during delivery.
         }
     }
 
-    private fun launchIntent(sessionId: String, eventType: String?): Intent {
-        val intent = context.packageManager
-            .getLaunchIntentForPackage(context.packageName)
-            ?: Intent(Intent.ACTION_MAIN)
-        intent.setPackage(context.packageName)
-        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        if (sessionId.isNotBlank()) {
-            PushDeepLink.applyTo(intent, sessionId, eventType)
-        }
-        return intent
+    fun clear(deviceId: String, ids: List<String>) {
+        val manager = NotificationManagerCompat.from(context)
+        ids.forEach { manager.cancel(tag(deviceId, it), EVENT_ID) }
     }
+
+    fun clearDevice(deviceId: String) {
+        val system = context.getSystemService<NotificationManager>() ?: return
+        system.activeNotifications.filter { it.tag?.startsWith("$deviceId:") == true }.forEach {
+            system.cancel(it.tag, it.id)
+        }
+    }
+
+    private fun tag(deviceId: String, notificationId: String) = "$deviceId:$notificationId"
 
     private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService<NotificationManager>() ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Agent activity",
-            NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = "Agent finished, permission and question prompts"
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Agent activity", NotificationManager.IMPORTANCE_HIGH),
+            )
         }
-        manager.createNotificationChannel(channel)
     }
 
     private companion object {
         const val CHANNEL_ID = "opcode42_agent_activity"
-        const val FALLBACK_ID = 1
+        const val EVENT_ID = 1
     }
 }

@@ -4,6 +4,8 @@
     <!-- Required on Android 13+ (API 33) to post notifications. The app requests
          it at runtime; without it FCM messages are received but not shown. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application>
         <!-- FCM receiver for daemon push (plan 13 §13.8). Disabled by default and
@@ -17,6 +19,11 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".PushLeaseJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- Default notification channel for FCM-display fallbacks. -->
         <meta-data

@@ -38,6 +38,8 @@ Use `scripts/android-e2e.sh v2-pty` to exercise the standard terminal. The test 
 
 Use `scripts/android-e2e.sh v2-persistent-pty` for the session-owned terminal on a host where OpenCode advertises `persistentPty`. The test detaches and reopens the same shell, checks that output is replayed once, verifies a viewport resize, and explicitly closes the shell. A second client can view the shell without taking control from the current controller.
 
+Use `scripts/android-e2e.sh v2-push` with the same environment to verify Android's notification shade, tap, and clear behavior. The APK replays the encrypted permission and silent clear captured from OpenCode 2.4.5 into its production delivery code using a synthetic test-only registration. Tapping the posted notification opens the matching transcript on the saved server that received it, even while a different server with the same session ID is active. Back opens a fresh draft on the notification's server. The test also clears a posted update and verifies that earlier copies stay suppressed after recreating the delivery handler. The host [capture recipe](../../conformance/rewrite/capture_android_push.py) verifies release callback delivery over trusted loopback HTTPS. The device replay uses no FCM project or external relay.
+
 The API 35 Android E2E workflow gates the V2 connection, read, session-management, and streaming journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
 
 ## Historical V1 fixture suite

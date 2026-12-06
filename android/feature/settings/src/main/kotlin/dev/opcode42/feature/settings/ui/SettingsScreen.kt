@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,6 +39,7 @@ import dev.opcode42.feature.connections.ServerConnection
 import dev.opcode42.core.design.theme.Opcode42Mono
 import dev.opcode42.core.design.theme.Hairline
 import dev.opcode42.feature.settings.SettingsUiState
+import dev.opcode42.feature.notifications.PushDeliveryLevel
 import dev.opcode42.feature.settings.SettingsViewModel
 import dev.opcode42.feature.settings.ThemeMode
 
@@ -53,6 +55,18 @@ fun SettingsScreen(
     val onChanged by rememberUpdatedState(onActiveServerChanged)
     LaunchedEffect(viewModel) {
         viewModel.activeServerChanged.collect { onChanged() }
+    }
+    val failedRemoval by viewModel.failedRemoval.collectAsStateWithLifecycle()
+    failedRemoval?.let { serverKey ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissRemovalError,
+            title = { Text("Couldn’t revoke notifications") },
+            text = { Text("Retry after checking the server connection, or remove it from this device. The remote registration will expire on its own.") },
+            confirmButton = { TextButton(onClick = { viewModel.removeServer(serverKey) }) { Text("Retry") } },
+            dismissButton = {
+                TextButton(onClick = { viewModel.removeServer(serverKey, localOnly = true) }) { Text("Remove locally") }
+            },
+        )
     }
     val adaptiveInfo = androidx.compose.material3.adaptive.currentWindowAdaptiveInfo()
     val isTwoPane = adaptiveInfo.windowSizeClass.windowWidthSizeClass != androidx.window.core.layout.WindowWidthSizeClass.COMPACT
@@ -94,6 +108,7 @@ private fun SinglePaneSettings(
         ) {
             AppearanceSection(state, viewModel)
             ServersSection(state, viewModel, onAddServer)
+            NotificationsSection(viewModel)
             AboutSection(state)
             Spacer(Modifier.height(24.dp))
         }
@@ -145,6 +160,7 @@ private fun TwoPaneSettings(
                                 when (section) {
                                     SettingsSection.Appearance -> Icons.Default.BrightnessMedium
                                     SettingsSection.Servers -> Icons.Default.Dns
+                                    SettingsSection.Notifications -> Icons.Default.Notifications
                                     SettingsSection.About -> Icons.Default.Info
                                 },
                                 contentDescription = null,
@@ -173,6 +189,7 @@ private fun TwoPaneSettings(
                 when (selectedSection) {
                     SettingsSection.Appearance -> AppearanceSection(state, viewModel)
                     SettingsSection.Servers -> ServersSection(state, viewModel, onAddServer)
+                    SettingsSection.Notifications -> NotificationsSection(viewModel)
                     SettingsSection.About -> AboutSection(state)
                 }
                 Spacer(Modifier.height(24.dp))
@@ -186,7 +203,62 @@ private fun TwoPaneSettings(
 private enum class SettingsSection(val title: String) {
     Appearance("Appearance"),
     Servers("Servers"),
+    Notifications("Notifications"),
     About("About"),
+}
+
+@Composable
+private fun NotificationsSection(viewModel: SettingsViewModel) {
+    val observed by viewModel.notificationState.collectAsStateWithLifecycle()
+    val state = observed
+    CategoryHeader("Notifications")
+
+    val options = state.options
+    if (options == null) {
+        ListItem(
+            headlineContent = { Text("This device") },
+            supportingContent = {
+                Text(state.status ?: when {
+                    !state.available -> "The notification relay and Firebase are unavailable."
+                    state.identity == null -> "Connect to a server to see notification settings."
+                    else -> "This device is awaiting registration."
+                })
+            },
+        )
+        return
+    }
+
+    ListItem(
+        headlineContent = { Text("Pause this device") },
+        trailingContent = {
+            Switch(
+                checked = options.paused,
+                onCheckedChange = { viewModel.setNotificationOptions(state.identity, paused = it) },
+            )
+        },
+    )
+    var showLevels by remember(state.identity) { mutableStateOf(false) }
+    Box {
+        ListItem(
+            headlineContent = { Text("Notification level") },
+            supportingContent = { Text(options.level.label) },
+            modifier = Modifier.clickable { showLevels = true },
+        )
+        DropdownMenu(expanded = showLevels, onDismissRequest = { showLevels = false }) {
+            PushDeliveryLevel.entries.forEach { level ->
+                DropdownMenuItem(
+                    text = { Text(level.label) },
+                    onClick = {
+                        showLevels = false
+                        viewModel.setNotificationOptions(state.identity, level = level)
+                    },
+                )
+            }
+        }
+    }
+    state.status?.let {
+        Text(it, modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+    }
 }
 
 @Composable

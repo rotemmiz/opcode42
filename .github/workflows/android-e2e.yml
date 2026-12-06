@@ -9,6 +9,7 @@ on:
       - "bench/workloads/streamed-text.v1.json"
       - "conformance/rewrite/oracles.json"
       - "conformance/rewrite/fixtures/v2.4.5.json"
+      - "conformance/rewrite/fixtures/android-push-v2.4.5.json"
       - "scripts/android-e2e.sh"
       - ".github/workflows/android-e2e.yml"
       - "go.mod"
@@ -22,6 +23,7 @@ on:
       - "bench/workloads/streamed-text.v1.json"
       - "conformance/rewrite/oracles.json"
       - "conformance/rewrite/fixtures/v2.4.5.json"
+      - "conformance/rewrite/fixtures/android-push-v2.4.5.json"
       - "scripts/android-e2e.sh"
       - ".github/workflows/android-e2e.yml"
       - "go.mod"
@@ -132,6 +134,7 @@ jobs:
           scripts/android-e2e.sh v2-workspace
           scripts/android-e2e.sh v2-pty
           scripts/android-e2e.sh v2-persistent-pty
+          scripts/android-e2e.sh v2-push
 
       - name: Upload screen recording and test logs
         if: always()
