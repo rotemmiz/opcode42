@@ -22,6 +22,18 @@ Use `scripts/android-e2e.sh v2-catalog` with the same environment and Go install
 
 Use `scripts/android-e2e.sh v2-decisions` with the same OpenCode archive and device configuration to exercise forms and permissions on two release servers. The fixture seeds matching session, form, and permission IDs through the captured native APIs, with different form labels and permission resources. The APK submits a typed answer and saves an approval on the first endpoint, then switches to the second endpoint with a form still pending on the first. Server reads verify that cancelling the corresponding form and denying the permission on the second endpoint preserve the first endpoint’s pending form and saved approval. While the second session stays open, the test posts a new form through the native API and the APK receives it through SSE, copies an external link, and submits a verified acknowledgment.
 
+Use `scripts/android-e2e.sh v2-workspace` with the same OpenCode archive and device configuration, plus Go installed. The APK checks the linked Git branch, opens the working-tree diff, and runs the configured `/review-fixture` command. It checks the selected turn's changes, stages and clears the file revert, then restages and commits it while the unrelated working-tree edit stays intact. It sends a selected file mention and verifies it on the server, then exports that turn through Android Share and imports the generated JSON through DocumentsUI into the second server.
+
+To verify the workspace fixture without a device, run the host recipe. It checks the native wire responses and files across the same revert operations and compares the exported and imported transcript.
+
+```sh
+workspace_results="$(mktemp -d)"
+python3 android/e2e/v2_fixture.py /path/to/opencode-darwin-arm64.zip "$workspace_results" \
+  --profile workspace --verify-workspace
+```
+
+The host run writes `workspace-evidence.json` and exits. Omit `--verify-workspace` to leave the two seeded servers available to a device runner through the `connections` file.
+
 The API 35 Android E2E workflow gates the V2 connection, read, session-management, and streaming journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
 
 ## Historical V1 fixture suite

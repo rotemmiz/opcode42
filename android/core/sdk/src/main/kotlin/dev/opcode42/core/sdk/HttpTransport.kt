@@ -31,6 +31,8 @@ private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 class HttpException(val code: Int, val body: String?) : IOException("HTTP $code")
 
 /** No server has been configured/selected yet (no base URL). */
+class ResponseTooLargeException : IOException("The server response exceeded the size limit.")
+
 class NotConfiguredException : IllegalStateException("No server configured")
 
 /** Source of the active daemon base URL (bound by :feature:connections). */
@@ -94,8 +96,9 @@ class HttpTransport @Inject constructor(
         target: ServerRequestTarget,
         path: String,
         query: Map<String, String> = emptyMap(),
+        maxDecodedBytes: Long? = null,
         parse: (JsonElement) -> T,
-    ): T = jsonV2(v2Request(target, path, query).build(), parse)
+    ): T = jsonV2(v2Request(target, path, query).build(), parse, maxDecodedBytes)
 
     /** Lets large V2 readers decode straight from the checked response body. */
     internal suspend fun <T> readV2Body(
@@ -119,8 +122,10 @@ class HttpTransport @Inject constructor(
         return jsonV2(v2Request(target, path, query).post(payload).build(), parse)
     }
 
-    internal suspend fun postV2NoContent(target: ServerRequestTarget, path: String, body: JsonObject) =
-        requireNoContent(v2Request(target, path).post(body.toString().toRequestBody(JSON_MEDIA)).build())
+    internal suspend fun postV2NoContent(target: ServerRequestTarget, path: String, body: JsonObject? = null) {
+        val payload = body?.toString()?.toRequestBody(JSON_MEDIA) ?: ByteArray(0).toRequestBody()
+        requireNoContent(v2Request(target, path).post(payload).build())
+    }
 
     internal suspend fun patchV2(target: ServerRequestTarget, path: String, body: JsonObject) =
         requireNoContent(v2Request(target, path).patch(body.toString().toRequestBody(JSON_MEDIA)).build())
@@ -144,9 +149,17 @@ class HttpTransport @Inject constructor(
         return requestFor(target, url).header("Accept", "application/json")
     }
 
-    private suspend fun <T> jsonV2(request: Request, parse: (JsonElement) -> T): T =
+    private suspend fun <T> jsonV2(
+        request: Request,
+        parse: (JsonElement) -> T,
+        maxDecodedBytes: Long? = null,
+    ): T =
         callScoped(request, if (request.method == "GET") scopedClient else scopedWriteClient) { response ->
-            parse(Opcode42Json.parseToJsonElement(requireV2Json(request, response).string()))
+            val body = requireV2Json(request, response)
+            if (maxDecodedBytes != null && body.source().request(maxDecodedBytes + 1)) {
+                throw ResponseTooLargeException()
+            }
+            parse(Opcode42Json.parseToJsonElement(body.string()))
         }
 
     private fun requireV2Json(request: Request, response: Response): ResponseBody {

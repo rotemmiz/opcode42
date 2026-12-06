@@ -4,6 +4,7 @@ import dev.opcode42.core.model.FilePartInput
 import dev.opcode42.core.model.PromptDelivery
 import dev.opcode42.core.model.SessionInboxItem
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -25,10 +26,20 @@ internal fun encodeV2Prompt(
     put("text", text)
     put("delivery", delivery.wire)
     put("resume", resume)
-    if (attachments.isNotEmpty()) {
-        put("files", buildJsonArray {
-            attachments.forEach { attachment ->
-                add(buildJsonObject { put("uri", attachment.url) })
+    if (attachments.isNotEmpty()) put("files", encodeV2Files(attachments))
+}
+
+internal fun encodeV2Files(attachments: List<FilePartInput>): JsonArray = buildJsonArray {
+    attachments.forEach { attachment ->
+        add(buildJsonObject {
+            put("uri", attachment.url)
+            attachment.name?.let { put("name", it) }
+            attachment.mention?.let { mention ->
+                put("mention", buildJsonObject {
+                    put("start", mention.start)
+                    put("end", mention.end)
+                    put("text", mention.text)
+                })
             }
         })
     }

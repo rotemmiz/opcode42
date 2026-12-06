@@ -9,4 +9,5 @@ data class SnapshotFileDiff(
     val additions: Int = 0,
     val deletions: Int = 0,
     val status: String = "modified",
+    val more: Boolean = false,
 )

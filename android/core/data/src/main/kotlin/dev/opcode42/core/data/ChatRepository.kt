@@ -13,6 +13,7 @@ import dev.opcode42.core.model.ProvidersResponse
 import dev.opcode42.core.model.PromptDelivery
 import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
+import dev.opcode42.core.model.ServerFileSuggestion
 import dev.opcode42.core.model.SessionInboxItem
 import dev.opcode42.core.model.SnapshotFileDiff
 import dev.opcode42.core.model.VcsInfo
@@ -20,6 +21,7 @@ import dev.opcode42.core.model.mergeV2Messages
 import dev.opcode42.core.sdk.Opcode42Client
 import dev.opcode42.core.sdk.HttpException
 import dev.opcode42.core.sdk.ServerRequestTarget
+import dev.opcode42.core.sdk.V2FileType
 import dev.opcode42.core.store.AppStore
 import dev.opcode42.core.store.ConnectionState
 import dev.opcode42.core.store.OptimisticMessage
@@ -55,6 +57,7 @@ data class ChatSnapshot(
     val turnError: String? = null,
     val inbox: List<SessionInboxItem> = emptyList(),
     val connectionIdentity: Any? = null,
+    val historyRevision: Long = 0L,
 )
 
 /**
@@ -93,10 +96,9 @@ interface ChatRepository {
         delivery: PromptDelivery = PromptDelivery.Steer,
     ): Result<Unit>
 
-    /** Fetch the unified diff for a message. Idempotent: a message already loaded or in flight is a no-op. */
-    suspend fun loadDiff(sessionId: String, messageId: String, directory: String): Result<Unit>
+    suspend fun turnDiff(sessionId: String, userMessageId: String): Result<List<SnapshotFileDiff>>
 
-    suspend fun searchFiles(query: String, directory: String?): Result<List<String>>
+    suspend fun searchFiles(query: String, directory: String?): Result<List<ServerFileSuggestion>>
 
     /** Current VCS branch info for [directory] — for the chat header. Failure (no `/vcs`) is a normal result. */
     suspend fun vcsInfo(directory: String): Result<VcsInfo>
@@ -114,7 +116,9 @@ interface ChatRepository {
     suspend fun invalidateCatalog(revision: Long): Result<Unit>
     suspend fun listProviders(directory: String?): Result<ProvidersResponse>
     suspend fun listAgents(directory: String?): Result<List<AgentInfo>>
-    suspend fun runCommand(sessionId: String, name: String, arguments: String, directory: String?): Result<Unit>
+    suspend fun runCommand(
+        identity: Any?, sessionId: String, name: String, arguments: String, attachments: List<FilePartInput>,
+    ): Result<Unit>
 }
 
 @Singleton
@@ -122,9 +126,6 @@ class DefaultChatRepository @Inject constructor(
     private val client: Opcode42Client,
     private val store: AppStore,
 ) : ChatRepository {
-
-    // Guards against duplicate in-flight diff fetches across concurrent collectors.
-    private val diffInFlight = mutableSetOf<String>()
 
     override fun observe(sessionId: String): Flow<ChatSnapshot> = store.state.map { s ->
         val messages = s.messages[sessionId] ?: emptyList()
@@ -152,6 +153,7 @@ class DefaultChatRepository @Inject constructor(
             completedTurns = s.completedTurns[sessionId] ?: 0L,
             turnError = s.turnErrors[sessionId],
             inbox = inbox,
+            historyRevision = s.historyEpochs[sessionId] ?: 0L,
         )
     }.distinctUntilChanged()
 
@@ -165,37 +167,52 @@ class DefaultChatRepository @Inject constructor(
         val state = store.state.value
         if (state.connectionIdentity !== target.identity) return
         val optionsBefore = state.sessionSelections[sessionId]
+        val epoch = state.historyEpochs[sessionId]
+        val revertRevision = state.revertRevisions[sessionId]
         val sessionBefore = state.sessions.firstOrNull { it.id == sessionId }
         val messagesBefore = state.messages[sessionId].orEmpty().associateBy { it.id }
         val cursor = if (older) state.historyCursors[sessionId] ?: return else null
         val session = if (older) null else client.v2.session(target, sessionId)
         val page = client.v2.messages(target, sessionId, cursor)
         store.updateForConnection(target.identity) { current ->
+            if (current.historyEpochs[sessionId] != epoch) return@updateForConnection current
             val currentSession = current.sessions.firstOrNull { it.id == sessionId }
             if (sessionBefore != null && currentSession == null) return@updateForConnection current
-            val metadataChanged = currentSession?.copy(agent = sessionBefore?.agent, model = sessionBefore?.model) != sessionBefore
+            val metadataChanged = currentSession?.copy(
+                agent = sessionBefore?.agent, model = sessionBefore?.model, revert = sessionBefore?.revert,
+            ) != sessionBefore
             val updatedSession = (if (metadataChanged) currentSession else session)
                 ?.withSelectionEvents(optionsBefore, current.sessionSelections[sessionId])
+                ?.let { selected ->
+                    if (current.revertRevisions[sessionId] != revertRevision) selected.copy(revert = currentSession?.revert)
+                    else selected
+                }
             val existing = current.messages[sessionId].orEmpty()
-            val oldestLoaded = existing.firstOrNull()
             val incomingIds = page.items.mapTo(HashSet()) { it.id }
+            val chronological = compareBy<Message>({ it.time.created }, { it.id })
+            val earliest = page.items.minWithOrNull(chronological)
             val overlaps = existing.any { it.id in incomingIds }
+            val olderPrefix = if (!older && overlaps && earliest != null && page.next != null) {
+                existing.filter { chronological.compare(it, earliest) < 0 }
+            } else emptyList()
             val next = when {
                 older -> page.next.takeUnless { it == cursor }
-                overlaps && oldestLoaded?.id !in incomingIds &&
-                    sessionId in current.historyCursors -> current.historyCursors[sessionId]
+                olderPrefix.isNotEmpty() && sessionId in current.historyCursors -> current.historyCursors[sessionId]
                 else -> page.next
             }
-            // A disjoint refresh can mean more than one page arrived while offline. Start at
-            // the new page's cursor so the older action can reach the intervening messages.
-            val cached = if (older || overlaps) existing else existing.filter { messagesBefore[it.id] != it }
+            // A fresh page replaces the newest range. Keep only already-loaded older pages
+            // and stream updates that arrived after the read began.
+            val cached = if (older) existing else olderPrefix + existing.filter { messagesBefore[it.id] != it }
             val messages = mergeV2Messages(page.items, cached)
+            val retainedIds = messages.mapTo(HashSet()) { it.id }
+            val removedIds = existing.map { it.id }.filterNot { it in retainedIds }
             val durable = page.items.filter { it.time.completed != null }.map { it.id }
             val optimistic = current.optimisticMessages[sessionId].orEmpty()
                 .filterNot { it.id in incomingIds }
             current.copy(
                 optimisticMessages = current.optimisticMessages + (sessionId to optimistic),
-                parts = current.parts - durable,
+                parts = current.parts - durable - removedIds,
+                diffs = current.diffs - removedIds,
                 sessions = if (updatedSession == null) current.sessions else
                     (listOf(updatedSession) + current.sessions).distinctBy { it.id }.sortedBy { it.id },
                 messages = current.messages + (sessionId to messages),
@@ -327,45 +344,38 @@ class DefaultChatRepository @Inject constructor(
         } ?: false
     }
 
-    override suspend fun loadDiff(sessionId: String, messageId: String, directory: String): Result<Unit> {
-        val shouldLoad = synchronized(diffInFlight) {
-            if (messageId in diffInFlight || store.state.value.diffs.containsKey(messageId)) {
-                false
-            } else {
-                diffInFlight.add(messageId)
-                true
+    override suspend fun turnDiff(sessionId: String, userMessageId: String): Result<List<SnapshotFileDiff>> =
+        resultOf {
+            val target = client.v2.target()
+            val state = store.state.value
+            val epoch = state.historyEpochs[sessionId]
+            val diffs = client.v2.sessionDiff(target, sessionId, from = userMessageId)
+            val current = store.state.value
+            if (current.connectionIdentity !== target.identity || current.historyEpochs[sessionId] != epoch) {
+                throw CancellationException("The session changed")
             }
+            diffs
         }
-        if (!shouldLoad) return Result.success(Unit)
-        return try {
-            resultOf { client.getSessionDiff(sessionId, messageId, directory) }
-                .onSuccess { store.dispatch(AppEvent.SessionDiffLoaded(messageId, it)) }
-                // Store an empty list on failure so the auto-loader doesn't retry this message forever.
-                .onFailure { store.dispatch(AppEvent.SessionDiffLoaded(messageId, emptyList())) }
-                .map { }
-        } finally {
-            // Always release the in-flight guard — even on cancellation, where resultOf re-throws
-            // before the chain above runs. Since diffInFlight lives on this @Singleton, a leaked
-            // entry would poison the messageId for the whole process (the original per-VM set was
-            // discarded with the ViewModel, so this is stricter than main on purpose).
-            synchronized(diffInFlight) { diffInFlight.remove(messageId) }
-        }
-    }
 
-    override suspend fun searchFiles(query: String, directory: String?): Result<List<String>> =
-        resultOf { client.findFiles(query, directory) }
+    override suspend fun searchFiles(query: String, directory: String?): Result<List<ServerFileSuggestion>> =
+        resultOf {
+            val target = client.v2.target()
+            val found = client.v2.findFiles(target, query, directory, V2FileType.File, limit = 20)
+            if (store.state.value.connectionIdentity !== target.identity) throw CancellationException("The active server changed")
+            found.map { ServerFileSuggestion(it.path, it.directory) }
+        }
 
     override suspend fun vcsInfo(directory: String): Result<VcsInfo> =
-        resultOf { client.getVcsInfo(directory) }
+        resultOf { client.v2.vcsInfo(client.v2.target(), directory) }
 
     override suspend fun vcsStatus(directory: String): Result<List<SnapshotFileDiff>> =
-        resultOf { client.getVcsStatus(directory) }
+        resultOf { client.v2.vcsStatus(client.v2.target(), directory) }
 
     override suspend fun vcsDiff(directory: String): Result<List<SnapshotFileDiff>> =
-        resultOf { client.getVcsDiff(directory) }
+        resultOf { client.v2.vcsDiff(client.v2.target(), directory) }
 
     override suspend fun listCommands(directory: String?): Result<List<CommandInfo>> =
-        resultOf { client.listCommands(directory) }
+        resultOf { client.v2.commands(client.v2.target(), directory) }
 
     override val catalogRevision: Flow<Long> =
         store.state.map { it.catalogRevision }.distinctUntilChanged()
@@ -380,9 +390,13 @@ class DefaultChatRepository @Inject constructor(
         resultOf { client.listAgents(directory) }
 
     override suspend fun runCommand(
-        sessionId: String,
-        name: String,
-        arguments: String,
-        directory: String?,
-    ): Result<Unit> = resultOf { client.runCommand(sessionId, name, arguments, directory) }
+        identity: Any?, sessionId: String, name: String, arguments: String, attachments: List<FilePartInput>,
+    ): Result<Unit> =
+        resultOf {
+            val target = client.v2.target()
+            check(target.identity === identity && store.state.value.connectionIdentity === identity) {
+                "The server changed before the command."
+            }
+            client.v2.runCommand(target, sessionId, name, arguments, attachments)
+        }
 }

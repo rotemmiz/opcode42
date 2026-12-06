@@ -47,32 +47,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.opcode42.core.model.SnapshotFileDiff
 
-/**
- * The `/diff` viewer — a bottom sheet listing the session's changed files. Each row
- * shows the path and +adds/−dels; tapping a row whose [SnapshotFileDiff.patch] is present
- * expands it inline via the chat's [UnifiedDiffView] (pixel-identical to the inline edit
- * card). Rows without a patch (the working-tree `git status` shape, where the daemon
- * sends no patch) stay non-expandable.
- *
- * Source preference: session patches ([diffs]) when non-empty (they carry patches), else
- * the working-tree [changedFiles] (file list only). An empty list shows "No diffs yet."
- */
+/** A working-tree diff or the changes made by one user turn. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiffListSheet(
-    diffs: Map<String, List<SnapshotFileDiff>>,
-    changedFiles: List<SnapshotFileDiff>,
+    title: String,
+    result: Result<List<SnapshotFileDiff>>?,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val rows = remember(diffs, changedFiles) {
-        val sessionDiffs = diffs.values.flatten().filter { (it.file?.isNotBlank() == true) }
-        if (sessionDiffs.isNotEmpty()) {
-            sessionDiffs.sortedByDescending { it.additions + it.deletions }
-        } else {
-            changedFiles.sortedByDescending { it.additions + it.deletions }
-        }
-    }
+    val rows = result?.getOrNull().orEmpty().sortedByDescending { it.additions + it.deletions }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -84,14 +68,20 @@ fun DiffListSheet(
                 .padding(bottom = 24.dp),
         ) {
             Text(
-                text = "Changes",
+                text = title,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = OnSurface,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
             )
             Text(
-                text = if (rows.isEmpty()) "No diffs yet." else "${rows.size} ${if (rows.size == 1) "file" else "files"}",
+                text = when {
+                    result == null -> "Loading changes…"
+                    result.isFailure -> "Changes unavailable."
+                    rows.isEmpty() -> "No changes."
+                    rows.size == 1 -> "1 file"
+                    else -> "${rows.size} files"
+                },
                 fontFamily = Opcode42Mono,
                 fontSize = 11.5.sp,
                 color = OnSurfaceFaint,
@@ -142,6 +132,9 @@ private fun DiffRow(diff: SnapshotFileDiff) {
                 style = TextStyle(fontFamily = Opcode42Mono, fontSize = 13.sp, color = OnSurface),
                 modifier = Modifier.weight(1f),
             )
+            if (diff.more) {
+                Text("Truncated", color = OnSurfaceFaint, fontSize = 11.sp)
+            }
             Spacer(Modifier.width(8.dp))
             Text(
                 text = buildAnnotatedString {

@@ -38,6 +38,23 @@ fun reduce(state: AppState, event: AppEvent): AppState = when (event) {
         permissions = state.permissions - event.sessionId,
         forms = state.forms - event.sessionId,
     )
+    is AppEvent.V2RevertChanged -> {
+        val id = event.sessionId
+        val updated = state.copy(
+            sessions = state.sessions.map { if (it.id == id) it.copy(revert = event.staged) else it },
+            revertRevisions = state.revertRevisions + (id to ((state.revertRevisions[id] ?: 0L) + 1L)),
+        )
+        if (!event.committed) updated else {
+            val removed = updated.messages[id].orEmpty().mapTo(mutableSetOf()) { it.id }
+            updated.copy(
+                messages = updated.messages - id,
+                parts = updated.parts - removed,
+                diffs = updated.diffs - removed,
+                historyCursors = updated.historyCursors - id,
+                historyEpochs = updated.historyEpochs + (id to ((updated.historyEpochs[id] ?: 0L) + 1L)),
+            )
+        }
+    }
     is AppEvent.SessionStatus -> state.copy(
         sessionStatus = state.sessionStatus + (event.sessionId to event.status),
         retryAttempts = state.retryAttempts + (event.sessionId to event.retryAttempt),

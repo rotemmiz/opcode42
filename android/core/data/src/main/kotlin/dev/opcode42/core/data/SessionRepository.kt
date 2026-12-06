@@ -1,13 +1,13 @@
 package dev.opcode42.core.data
 
 import dev.opcode42.core.model.AppEvent
-import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.PermissionRequest
 import dev.opcode42.core.model.PermissionDecision
 import dev.opcode42.core.model.toPermissionRequest
 import dev.opcode42.core.model.Project
 import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
+import dev.opcode42.core.model.SessionRevert
 import dev.opcode42.core.model.SessionBrowseFilter
 import dev.opcode42.core.sdk.HttpException
 import dev.opcode42.core.sdk.Opcode42Client
@@ -56,23 +56,19 @@ interface SessionRepository {
     suspend fun resolveLocation(directory: String): Result<V2Location>
     suspend fun workspaceOptions(project: Project): Result<List<WorkspaceOption>>
 
-    suspend fun create(directory: String?, requestId: String? = null): Result<Session>
+    suspend fun create(directory: String?, requestId: String? = null, identity: Any? = null): Result<Session>
     suspend fun fork(sessionId: String): Result<Session>
     suspend fun rename(sessionId: String, title: String, directory: String? = null): Result<Session>
     suspend fun archive(sessionId: String, directory: String? = null): Result<Session>
     suspend fun restore(sessionId: String, directory: String? = null): Result<Session>
     suspend fun delete(sessionId: String): Result<Set<String>>
-    suspend fun share(sessionId: String, directory: String? = null): Result<Session>
-    suspend fun unshare(sessionId: String, directory: String? = null): Result<Session>
-    suspend fun summarize(sessionId: String, model: ModelRef, directory: String? = null): Result<Unit>
+    suspend fun exportTranscript(connectionIdentity: Any?, sessionId: String): Result<JsonObject>
+    suspend fun importTranscript(connectionIdentity: Any?, transcript: JsonObject, directory: String?): Result<Session>
+    suspend fun summarize(sessionId: String): Result<Unit>
     suspend fun abort(sessionId: String, directory: String? = null): Result<Unit>
-    /**
-     * Revert a specific message in a session, undoing its effects and restoring the
-     * previous state (openapi `session.revert`). Returns the updated session and
-     * applies it to the store; the caller should reload the session's messages to
-     * reflect the truncated transcript.
-     */
-    suspend fun revert(sessionId: String, messageId: String, partId: String? = null, directory: String? = null): Result<Session>
+    suspend fun stageRevert(identity: Any?, sessionId: String, messageId: String, files: Boolean): Result<Unit>
+    suspend fun clearRevert(identity: Any?, sessionId: String, expected: SessionRevert): Result<Unit>
+    suspend fun commitRevert(identity: Any?, sessionId: String, expected: SessionRevert): Result<Unit>
 
     suspend fun replyPermission(connectionIdentity: Any?, sessionId: String, requestId: String, reply: String, message: String? = null): Result<Unit>
     suspend fun replyForm(connectionIdentity: Any?, sessionId: String, formId: String, answer: JsonObject): Result<Unit>
@@ -161,8 +157,11 @@ class DefaultSessionRepository @Inject constructor(
         }
     }
 
-    override suspend fun create(directory: String?, requestId: String?): Result<Session> = saveMutation { target ->
-        client.v2.createSession(target, directory, id = requestId)
+    override suspend fun create(directory: String?, requestId: String?, identity: Any?): Result<Session> = resultOf {
+        val target = identity?.let { scopedTarget(it) }
+        saveMutation(requestTarget = target) {
+            client.v2.createSession(it, directory, id = requestId)
+        }.getOrThrow()
     }
 
     override suspend fun fork(sessionId: String): Result<Session> = saveMutation { target ->
@@ -186,9 +185,10 @@ class DefaultSessionRepository @Inject constructor(
     }
 
     private suspend fun saveMutation(
+        requestTarget: ServerRequestTarget? = null,
         fetch: suspend (ServerRequestTarget) -> Session,
     ): Result<Session> = resultOf {
-        val target = client.v2.target()
+        val target = requestTarget ?: client.v2.target()
         val before = store.state.value.sessionSelections
         val session = fetch(target)
         val applied = store.updateForConnection(target.identity) { current ->
@@ -204,17 +204,29 @@ class DefaultSessionRepository @Inject constructor(
         session
     }
 
-    override suspend fun share(sessionId: String, directory: String?): Result<Session> = resultOf {
-        client.shareSession(sessionId, directory).also { store.dispatch(AppEvent.SessionUpdated(it)) }
+    override suspend fun exportTranscript(connectionIdentity: Any?, sessionId: String): Result<JsonObject> = resultOf {
+        val target = scopedTarget(connectionIdentity)
+        val transcript = client.v2.exportSession(target, sessionId, sanitize = false)
+        if (store.state.value.connectionIdentity !== target.identity) throw CancellationException("The active server changed")
+        transcript
     }
 
-    override suspend fun unshare(sessionId: String, directory: String?): Result<Session> = resultOf {
-        client.unshareSession(sessionId, directory).also { store.dispatch(AppEvent.SessionUpdated(it)) }
+    override suspend fun importTranscript(connectionIdentity: Any?, transcript: JsonObject, directory: String?): Result<Session> =
+        resultOf {
+            saveMutation(requestTarget = scopedTarget(connectionIdentity)) { target ->
+                client.v2.importSession(target, transcript, directory)
+            }.getOrThrow()
+        }
+
+    private fun scopedTarget(connectionIdentity: Any?): ServerRequestTarget = client.v2.target().also { target ->
+        check(target.identity === connectionIdentity && store.state.value.connectionIdentity === connectionIdentity) {
+            "The active server changed."
+        }
     }
 
-    override suspend fun summarize(sessionId: String, model: ModelRef, directory: String?): Result<Unit> = resultOf {
-        client.summarizeSession(sessionId, model, directory)
-        Unit
+    override suspend fun summarize(sessionId: String): Result<Unit> = resultOf {
+        val target = client.v2.target()
+        client.v2.compact(target, sessionId)
     }
 
     override suspend fun abort(sessionId: String, directory: String?): Result<Unit> = resultOf {
@@ -222,9 +234,57 @@ class DefaultSessionRepository @Inject constructor(
         Unit
     }
 
-    override suspend fun revert(sessionId: String, messageId: String, partId: String?, directory: String?): Result<Session> = resultOf {
-        client.revertSession(sessionId, messageId, partId, directory).also {
-            store.dispatch(AppEvent.SessionUpdated(it))
+    override suspend fun stageRevert(identity: Any?, sessionId: String, messageId: String, files: Boolean): Result<Unit> =
+        resultOf {
+            val target = scopedTarget(identity)
+            updateRevert(target, sessionId) {
+                AppEvent.V2RevertChanged(sessionId, client.v2.stageRevert(target, sessionId, messageId, files))
+            }
+        }
+
+    override suspend fun clearRevert(identity: Any?, sessionId: String, expected: SessionRevert): Result<Unit> =
+        resultOf {
+            val target = scopedTarget(identity)
+            updateRevert(target, sessionId) {
+                checkRevert(target, sessionId, expected)
+                client.v2.clearRevert(target, sessionId)
+                AppEvent.V2RevertChanged(sessionId)
+            }
+        }
+
+    override suspend fun commitRevert(identity: Any?, sessionId: String, expected: SessionRevert): Result<Unit> =
+        resultOf {
+            val target = scopedTarget(identity)
+            updateRevert(target, sessionId) {
+                checkRevert(target, sessionId, expected)
+                client.v2.commitRevert(target, sessionId)
+                AppEvent.V2RevertChanged(sessionId, committed = true)
+            }
+        }
+
+    private suspend fun checkRevert(target: ServerRequestTarget, sessionId: String, expected: SessionRevert) {
+        val revision = store.state.value.revertRevisions[sessionId]
+        val actual = client.v2.session(target, sessionId).revert
+        val current = store.state.value
+        check(current.connectionIdentity === target.identity) { "The server changed before the revert." }
+        if (actual != expected || current.revertRevisions[sessionId] != revision) {
+            store.updateForConnection(target.identity) { state ->
+                if (state.revertRevisions[sessionId] == revision) reduce(state, AppEvent.V2RevertChanged(sessionId, actual))
+                else state
+            }
+            throw RevertChangedException()
+        }
+    }
+
+    private suspend fun updateRevert(
+        target: ServerRequestTarget,
+        sessionId: String,
+        write: suspend () -> AppEvent.V2RevertChanged,
+    ) {
+        val revision = store.state.value.revertRevisions[sessionId]
+        val event = write()
+        store.updateForConnection(target.identity) { state ->
+            if (state.revertRevisions[sessionId] == revision) reduce(state, event) else state
         }
     }
 

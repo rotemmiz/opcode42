@@ -403,6 +403,14 @@ class SessionListViewModel @Inject constructor(
         )
     }
 
+    fun transcriptConnectionIdentity(): Any? = connectionProvider.active?.generation
+
+    suspend fun exportTranscript(connectionIdentity: Any?, sessionId: String) =
+        sessionRepo.exportTranscript(connectionIdentity, sessionId)
+
+    suspend fun importTranscript(connectionIdentity: Any?, transcript: kotlinx.serialization.json.JsonObject, directory: String?) =
+        sessionRepo.importTranscript(connectionIdentity, transcript, directory)
+
     fun forkSession(sessionId: String, onForked: (Session) -> Unit) =
         mutateSession(sessionId, "Fork session", { sessionRepo.fork(sessionId) }, onSuccess = onForked)
 

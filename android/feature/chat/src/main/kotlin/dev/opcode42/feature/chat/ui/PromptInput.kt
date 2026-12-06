@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import dev.opcode42.core.model.FilePartInput
+import dev.opcode42.core.model.ServerFileSuggestion
 import dev.opcode42.feature.chat.commands.PaletteEntry
 import dev.opcode42.feature.chat.commands.filterByQuery
 import dev.opcode42.feature.chat.commands.parseSlashCommand
@@ -113,8 +114,9 @@ fun PromptInput(
     busy: Boolean = false,
     onStop: () -> Unit = {},
     paletteEntries: List<PaletteEntry> = emptyList(),
-    onSearchFiles: suspend (String) -> List<String> = { emptyList() },
-    onPickEntry: (PaletteEntry, String) -> Unit = { _, _ -> },
+    onSearchFiles: suspend (String) -> List<ServerFileSuggestion> = { emptyList() },
+    onPickEntry: (PaletteEntry, String, List<FilePartInput>, () -> Unit) -> Unit = { _, _, _, _ -> },
+    workspaceScope: Any? = null,
     externalDraft: String? = null,
     onExternalDraftConsumed: () -> Unit = {},
     onDraftChanged: (String) -> Unit = {},
@@ -123,6 +125,11 @@ fun PromptInput(
     val scope = rememberCoroutineScope()
 
     var text by remember { mutableStateOf("") }
+    var mentions by remember(workspaceScope) { mutableStateOf<List<ServerMention>>(emptyList()) }
+    fun updateText(updated: String) {
+        mentions = updateServerMentions(text, updated, mentions)
+        text = updated
+    }
     var pendingAttachments by remember { mutableStateOf<List<PendingAttachment>>(emptyList()) }
     // `baseText` advances as each utterance is finalized: live partials append to
     // it, then the final commits and becomes the new anchor for the next utterance.
@@ -136,6 +143,7 @@ fun PromptInput(
     // the caller via onExternalDraftConsumed so a fresh value can be set later.
     LaunchedEffect(externalDraft) {
         if (externalDraft != null) {
+            mentions = emptyList()
             text = externalDraft
             baseText = externalDraft
             onExternalDraftConsumed()
@@ -160,11 +168,11 @@ fun PromptInput(
         else paletteEntries.filterByQuery(slashQuery).take(MAX_PALETTE_ROWS)
     }
 
-    var fileResults by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fileResults by remember(workspaceScope, mentionQuery) { mutableStateOf<List<ServerFileSuggestion>>(emptyList()) }
     // Keep the latest search lambda without restarting the effect when only it changes.
     val currentSearch by rememberUpdatedState(onSearchFiles)
-    LaunchedEffect(mentionQuery) {
-        fileResults = if (mentionQuery != null && mentionQuery.length >= 1) {
+    LaunchedEffect(workspaceScope, mentionQuery, enabled) {
+        fileResults = if (enabled && !mentionQuery.isNullOrEmpty()) {
             currentSearch(mentionQuery)
         } else {
             emptyList()
@@ -195,7 +203,7 @@ fun PromptInput(
 
             withContext(Dispatchers.Main) {
                 pendingAttachments = pendingAttachments + PendingAttachment(
-                    FilePartInput(mime = mime, url = dataUrl), name,
+                    FilePartInput(mime = mime, url = dataUrl, name = name), name,
                 )
             }
         }
@@ -205,10 +213,10 @@ fun PromptInput(
     // each final commits — advancing `baseText` — so the next utterance appends
     // after it with a space instead of overwriting.
     val voice = rememberVoiceInput(
-        onPartial = { spoken -> text = mergeTranscript(baseText, spoken) },
+        onPartial = { spoken -> updateText(mergeTranscript(baseText, spoken)) },
         onFinal = { spoken ->
             baseText = mergeTranscript(baseText, spoken)
-            text = baseText
+            updateText(baseText)
         },
     )
     // Anchor the field and begin dictation. Both the already-granted path and the
@@ -225,7 +233,7 @@ fun PromptInput(
     fun cancelDictation() {
         if (!voice.isListening) return
         voice.cancel()
-        text = preDictationText
+        updateText(preDictationText)
         baseText = preDictationText
     }
     val audioPermission = rememberLauncherForActivityResult(
@@ -259,20 +267,29 @@ fun PromptInput(
     ) {
         // ── Autocomplete panels (above the field) ──
         when {
-            filteredCommands.isNotEmpty() -> CommandPanel(
-                entries = filteredCommands,
-                query = slashQuery ?: "",
-                onPick = { entry ->
-                    onPickEntry(entry, slashArgs)
-                    text = ""
-                },
-            )
-            mentionQuery != null && fileResults.isNotEmpty() -> MentionPanel(
+            enabled && mentionQuery != null && fileResults.isNotEmpty() -> MentionPanel(
                 files = fileResults,
                 query = mentionQuery,
-                onPick = { path ->
-                    val start = mentionMatch!!.range.first + (mentionMatch.value.length - mentionMatch.value.trimStart().length)
-                    text = text.substring(0, start) + "@" + path + " "
+                onPick = { file ->
+                    val match = requireNotNull(mentionMatch)
+                    val start = match.range.first + (match.value.length - match.value.trimStart().length)
+                    val token = "@${file.path}"
+                    updateText(text.substring(0, start) + token + " ")
+                    mentions = mentions + ServerMention(file, start until start + token.length)
+                },
+            )
+            enabled && filteredCommands.isNotEmpty() -> CommandPanel(
+                entries = filteredCommands,
+                query = slashQuery.orEmpty(),
+                onPick = { entry ->
+                    val sentText = text
+                    val sentFiles = pendingAttachments
+                    val argumentStart = sentText.length - slashArgs.length
+                    val referenced = mentions.mapNotNull { it.attachment(sentText, argumentStart) }
+                    onPickEntry(entry, slashArgs, sentFiles.map { it.part } + referenced) {
+                        if (text == sentText) updateText("")
+                        if (entry is PaletteEntry.Daemon) pendingAttachments = pendingAttachments - sentFiles.toSet()
+                    }
                 },
             )
         }
@@ -343,7 +360,7 @@ fun PromptInput(
             // grow upward while the icon row stays anchored at the bottom.
             BasicTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = ::updateText,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("chat-prompt")
@@ -424,8 +441,10 @@ fun PromptInput(
                             voice.cancel()
                             val sentText = text
                             val sentFiles = pendingAttachments
-                            onSend(sentText.trim(), sentFiles.map { it.part }) {
-                                if (text == sentText) text = ""
+                            val leading = sentText.length - sentText.trimStart().length
+                            val referenced = mentions.mapNotNull { it.attachment(sentText, leading) }
+                            onSend(sentText.trim(), sentFiles.map { it.part } + referenced) {
+                                if (text == sentText) updateText("")
                                 pendingAttachments = pendingAttachments - sentFiles.toSet()
                             }
                         }
@@ -577,7 +596,7 @@ private fun CommandPanel(entries: List<PaletteEntry>, query: String, onPick: (Pa
  * focal row.
  */
 @Composable
-private fun MentionPanel(files: List<String>, query: String, onPick: (String) -> Unit) {
+private fun MentionPanel(files: List<ServerFileSuggestion>, query: String, onPick: (ServerFileSuggestion) -> Unit) {
     SuggestionPanel(
         header = {
             PanelHeader(
@@ -588,7 +607,8 @@ private fun MentionPanel(files: List<String>, query: String, onPick: (String) ->
         },
     ) {
         LazyColumn {
-            itemsIndexed(files, key = { _, path -> path }) { index, path ->
+            itemsIndexed(files, key = { _, file -> file.path }) { index, file ->
+                val path = file.path
                 val name = path.substringAfterLast('/')
                 val parent = path.substringBeforeLast('/', "")
                 val dir = if (parent.isEmpty()) "./" else "$parent/"
@@ -598,7 +618,7 @@ private fun MentionPanel(files: List<String>, query: String, onPick: (String) ->
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("chat-file-mention:$path")
-                        .clickable { onPick(path) }
+                        .clickable { onPick(file) }
                         .focalRow(active = index == 0)
                         .heightIn(min = 44.dp)
                         .padding(horizontal = 14.dp, vertical = 6.dp),
