@@ -255,11 +255,17 @@ fun ChatScreen(
     }
 
     // The strip shows the user's explicit pick if any, else the last-run state from the stream.
-    val displayAgent = selectedAgent ?: uiState.agentMode
+    val defaultModel by viewModel.defaultModel.collectAsStateWithLifecycle()
+    LaunchedEffect(isDraft, draftDirectory, draftLocationPending) {
+        if (isDraft && !draftLocationPending) viewModel.loadDraftWorkspace(draftDirectory)
+    }
+
+    val agentId = selectedAgent ?: uiState.agentMode
+    val displayAgent = agents.firstOrNull { it.id == agentId }?.name ?: agentId
     val displayModelRef = selectedModel ?: run {
         val p = uiState.providerID
         val m = uiState.modelID
-        if (p != null && m != null) ModelRef(providerID = p, modelID = m) else null
+        if (p != null && m != null) ModelRef(providerID = p, modelID = m) else defaultModel
     }
     // Resolve human-readable labels (provider/model `.label` falls back to the raw id) so the
     // top bar and status strip show "Ollama Cloud" / "GLM-4" instead of raw ids.

@@ -12,6 +12,7 @@ data class AgentInfo(
     val description: String? = null,
     val mode: String? = null,
     val model: ModelRef? = null,
+    val id: String = name,
 ) {
     /** Selectable as the session's main agent (not a subagent-only helper). */
     val isPrimary: Boolean get() = mode == "primary" || mode == "all" || mode == null

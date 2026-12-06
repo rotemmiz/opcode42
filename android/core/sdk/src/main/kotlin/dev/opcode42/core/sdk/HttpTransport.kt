@@ -13,6 +13,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.WebSocket
@@ -96,6 +97,17 @@ class HttpTransport @Inject constructor(
         parse: (JsonElement) -> T,
     ): T = jsonV2(v2Request(target, path, query).build(), parse)
 
+    /** Lets large V2 readers decode straight from the checked response body. */
+    internal suspend fun <T> readV2Body(
+        target: ServerRequestTarget,
+        path: String,
+        query: Map<String, String> = emptyMap(),
+        parse: (ResponseBody) -> T,
+    ): T {
+        val request = v2Request(target, path, query).build()
+        return callScoped(request) { response -> parse(requireV2Json(request, response)) }
+    }
+
     internal suspend fun <T> postV2(
         target: ServerRequestTarget,
         path: String,
@@ -134,19 +146,23 @@ class HttpTransport @Inject constructor(
 
     private suspend fun <T> jsonV2(request: Request, parse: (JsonElement) -> T): T =
         callScoped(request, if (request.method == "GET") scopedClient else scopedWriteClient) { response ->
-            if (!response.isSuccessful) {
-                if (request.url.encodedPath.endsWith("/api/info") &&
-                    (response.code in 300..399 || response.code == 404)
-                ) throw IncompatibleServerException()
-                throw HttpException(response.code, response.peekBody(4096).string())
-            }
-            val body = response.body
-            val mediaType = body?.contentType()
-            if (body == null || mediaType?.type != "application" || mediaType.subtype != "json") {
-                throw IncompatibleServerException()
-            }
-            parse(Opcode42Json.parseToJsonElement(body.string()))
+            parse(Opcode42Json.parseToJsonElement(requireV2Json(request, response).string()))
         }
+
+    private fun requireV2Json(request: Request, response: Response): ResponseBody {
+        if (!response.isSuccessful) {
+            if (request.url.encodedPath.endsWith("/api/info") &&
+                (response.code in 300..399 || response.code == 404)
+            ) throw IncompatibleServerException()
+            throw HttpException(response.code, response.peekBody(4096).string())
+        }
+        val body = response.body
+        val mediaType = body?.contentType()
+        if (body == null || mediaType?.type != "application" || mediaType.subtype != "json") {
+            throw IncompatibleServerException()
+        }
+        return body
+    }
 
     private suspend fun requireNoContent(request: Request) = callScoped(request, scopedWriteClient) { response ->
         if (response.code != 204) throw HttpException(response.code, response.peekBody(4096).string())

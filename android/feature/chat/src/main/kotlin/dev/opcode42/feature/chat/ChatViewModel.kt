@@ -115,6 +115,10 @@ class ChatViewModel @Inject constructor(
      *  gauge's real window size. Declared above [uiState] because the combine reads it. */
     private val _providers = MutableStateFlow<List<ProviderInfo>>(emptyList())
     val providers: StateFlow<List<ProviderInfo>> = _providers.asStateFlow()
+    private val _defaultModel = MutableStateFlow<ModelRef?>(null)
+    val defaultModel: StateFlow<ModelRef?> = _defaultModel.asStateFlow()
+    private var pickerLoad: Job? = null
+    private var draftWorkspace: Pair<Boolean, String?> = false to null
 
     /** Working-tree changes (`git status`) for the session directory; refreshed on idle. */
     private val _changedFiles = MutableStateFlow<List<SnapshotFileDiff>>(emptyList())
@@ -239,7 +243,7 @@ class ChatViewModel @Inject constructor(
         _selectedVariant.value = null
     }
 
-    fun selectAgent(name: String) { _selectedAgent.value = name }
+    fun selectAgent(id: String) { _selectedAgent.value = id }
 
     /** Sets the variant for upcoming prompts; `null` clears to the model default. */
     fun selectVariant(variant: String?) { _selectedVariant.value = variant }
@@ -264,9 +268,7 @@ class ChatViewModel @Inject constructor(
     val navigateToSession = _navigateToSession.receiveAsFlow()
 
     init {
-        if (isDraft) {
-            loadPickers(null)
-        } else {
+        if (!isDraft) {
             loadMessages()
             // The daemon can scope provider configuration to the session's directory.
             viewModelScope.launch {
@@ -359,26 +361,41 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    /** Load slash commands, providers, and agents for [dir] (null = daemon default). */
-    private fun loadPickers(dir: String?) {
-        viewModelScope.launch {
-            chatRepo.listCommands(dir)
-                .onSuccess { _commands.value = it }
-                .onFailure { android.util.Log.w("ChatVM", "listCommands failed", it) }
-            chatRepo.listAgents(dir)
-                .onSuccess { agents -> _agents.value = agents.filter { it.isPrimary } }
-                .onFailure { android.util.Log.w("ChatVM", "listAgents failed", it) }
-        }
-        viewModelScope.launch {
-            chatRepo.listProviders(dir)
-                .onSuccess { resp ->
-                    // Only offer providers the daemon is actually authed against, so a picked
-                    // model can't fail the prompt. Fall back to all if `connected` is unreported.
-                    val connected = resp.connected.toSet()
-                    _providers.value =
-                        if (connected.isEmpty()) resp.all else resp.all.filter { it.id in connected }
-                }
-                .onFailure { android.util.Log.w("ChatVM", "listProviders failed", it) }
+    fun loadDraftWorkspace(directory: String?) {
+        if (!isDraft || draftWorkspace == (true to directory)) return
+        draftWorkspace = true to directory
+        _providers.value = emptyList()
+        _agents.value = emptyList()
+        _defaultModel.value = null
+        _selectedModel.value = null
+        _selectedVariant.value = null
+        _selectedAgent.value = null
+        loadPickers(directory)
+    }
+
+    private fun loadPickers(directory: String?) {
+        pickerLoad?.cancel()
+        pickerLoad = viewModelScope.launch {
+            launch {
+                chatRepo.listCommands(directory)
+                    .onSuccess { _commands.value = it }
+                    .onFailure { android.util.Log.w("ChatVM", "listCommands failed", it) }
+            }
+            launch {
+                chatRepo.listAgents(directory)
+                    .onSuccess { agents -> _agents.value = agents }
+                    .onFailure { android.util.Log.w("ChatVM", "listAgents failed", it) }
+            }
+            launch {
+                chatRepo.listProviders(directory)
+                    .onSuccess { response ->
+                        _providers.value = response.all
+                        _defaultModel.value = response.default.entries.firstOrNull()?.let {
+                            ModelRef(providerID = it.key, modelID = it.value)
+                        }
+                    }
+                    .onFailure { android.util.Log.w("ChatVM", "listProviders failed", it) }
+            }
         }
     }
 
@@ -533,7 +550,7 @@ class ChatViewModel @Inject constructor(
         _selectedModel.value ?: run {
             val p = uiState.value.providerID
             val m = uiState.value.modelID
-            if (p != null && m != null) ModelRef(providerID = p, modelID = m) else null
+            if (p != null && m != null) ModelRef(providerID = p, modelID = m) else _defaultModel.value
         }
 
     /** The model ref to send: the effective model with the user's variant selection applied.

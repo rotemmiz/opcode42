@@ -158,13 +158,13 @@ fun AgentPickerSheet(
                     .heightIn(max = 460.dp)
                     .padding(horizontal = 8.dp),
             ) {
-                items(agents, key = { "agent:${it.name}" }) { agent ->
+                items(agents, key = { "agent:${it.id}" }) { agent ->
                     AgentRow(
                         name = agent.name.replaceFirstChar { it.uppercase() },
                         description = agent.description,
                         dotColor = agentDotColor(agent.name),
-                        selected = agent.name == selectedAgent,
-                        onClick = { onSelectAgent(agent.name) },
+                        selected = agent.id == selectedAgent,
+                        onClick = { onSelectAgent(agent.id) },
                     )
                 }
                 if (agents.isEmpty()) {

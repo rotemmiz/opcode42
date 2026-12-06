@@ -16,6 +16,7 @@ import javax.inject.Singleton
 @Singleton
 class Opcode42Client @Inject constructor(
     private val transport: HttpTransport,
+    private val catalog: V2Catalog = V2Catalog(transport),
 ) {
     val v2 = V2Client(transport)
 
@@ -71,23 +72,12 @@ class Opcode42Client @Inject constructor(
                 ?: emptyList()
         }
 
-    /** GET /provider — providers and their models, for the model picker. */
     suspend fun listProviders(directory: String? = null): ProvidersResponse =
-        transport.get("/provider", directory = directory) { json ->
-            try {
-                Opcode42Json.decodeFromJsonElement(ProvidersResponse.serializer(), json)
-            } catch (_: Exception) {
-                ProvidersResponse()
-            }
-        }
+        catalog.get(transport.requestTarget(), directory).providers
 
-    /** GET /agent — selectable agents (modes), for the agent picker. */
     suspend fun listAgents(directory: String? = null): List<AgentInfo> =
-        transport.get("/agent", directory = directory) { json ->
-            val arr = json as? JsonArray ?: return@get emptyList()
-            arr.mapNotNull {
-                try { Opcode42Json.decodeFromJsonElement(AgentInfo.serializer(), it) } catch (_: Exception) { null }
-            }
+        catalog.get(transport.requestTarget(), directory).agents.filter { it.isPrimary }.map {
+            AgentInfo(name = it.name, description = it.description, mode = it.mode, model = it.model, id = it.id)
         }
 
     /** GET /find/file?query= — fuzzy file paths for @-mentions. */
