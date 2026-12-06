@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.Compress
@@ -69,7 +70,11 @@ import kotlinx.coroutines.delay
 @Composable
 fun ChatScreen(
     sessionId: String,
-    onNavigateBack: () -> Unit,
+    onRenameSession: (String) -> Unit,
+    onForkSession: () -> Unit,
+    onArchiveSession: () -> Unit,
+    onRestoreSession: () -> Unit,
+    onDeleteSession: () -> Unit,
     onOpenTerminal: (directory: String) -> Unit = {},
     onNavigateToSession: (sessionId: String) -> Unit = {},
     onNewSession: () -> Unit = {},
@@ -85,6 +90,9 @@ fun ChatScreen(
     showTodoSheet: Boolean = true,
     /** True for the lazy "new session" draft — no server session exists yet. */
     isDraft: Boolean = false,
+    draftDirectory: String? = null,
+    draftLocationPending: Boolean = false,
+    sessionMutationInProgress: Boolean = false,
     infoPanelWidth: androidx.compose.ui.unit.Dp = 320.dp,
     /**
      * Multi-pane sidebar slot: when [infoContent] is non-null the chat hosts the context
@@ -185,6 +193,9 @@ fun ChatScreen(
     }
 
     val sessionDirectory = uiState.session?.directory
+    val archived = uiState.session?.time?.archived != null
+    val canManageSession = uiState.session != null && !sessionMutationInProgress
+    val archiveAvailable = canManageSession && !archived
     var showInfoSheet by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
     var pickerTarget by remember { mutableStateOf<PickerTarget?>(null) }
@@ -210,6 +221,7 @@ fun ChatScreen(
     val commandActions = object : ChatCommandActions {
         override val hasDirectory: Boolean get() = sessionDirectory != null
         override val hasVariants: Boolean get() = currentModelVariants.isNotEmpty()
+        override val canArchiveSession: Boolean get() = archiveAvailable
         override fun newSession() = onNewSession()
         override fun openSessions() = onOpenSessions()
         override fun openModelPicker() { pickerTarget = PickerTarget.MODEL }
@@ -223,14 +235,14 @@ fun ChatScreen(
         override fun openInfo() { showInfoSheet = true }
         override fun openDiffViewer() { showDiffViewer = true }
         override fun openTimeline() { showTimelineSheet = true }
-        override fun renameSession() { showRenameDialog = true }
-        override fun forkSession() = viewModel.forkSession { newId -> onNavigateToSession(newId) }
+        override fun renameSession() { if (canManageSession) showRenameDialog = true }
+        override fun forkSession() { if (canManageSession) onForkSession() }
         override fun summarize() = viewModel.summarize()
         override fun shareSession() { showShareDialog = true }
-        override fun archiveSession() { showArchiveConfirm = true }
-        override fun deleteSession() { showDeleteConfirm = true }
+        override fun archiveSession() { if (archiveAvailable) showArchiveConfirm = true }
+        override fun deleteSession() { if (canManageSession) showDeleteConfirm = true }
     }
-    val paletteEntries = remember(commands, sessionDirectory, currentModelVariants.isNotEmpty()) {
+    val paletteEntries = remember(commands, sessionDirectory, currentModelVariants.isNotEmpty(), archiveAvailable) {
         buildPaletteEntries(builtinCommands, commands, commandActions)
     }
 
@@ -281,8 +293,8 @@ fun ChatScreen(
             }
             HorizontalDivider(color = Hairline)
             PromptInput(
-                onSend = { text, attachments -> viewModel.sendPrompt(text, attachments) },
-                enabled = pendingPermission == null && pendingQuestion == null,
+                onSend = { text, attachments -> viewModel.sendPrompt(text, attachments, draftDirectory) },
+                enabled = pendingPermission == null && pendingQuestion == null && !(isDraft && draftLocationPending),
                 // isSending bridges the gap before the server flips status to "busy".
                 busy = uiState.sessionStatus == "busy" || uiState.isSending,
                 onStop = { viewModel.abort() },
@@ -348,7 +360,7 @@ fun ChatScreen(
                                 color = Secondary,
                             )
                         }
-                        uiState.session?.directory?.let { dir ->
+                        (if (isDraft) draftDirectory else sessionDirectory)?.let { dir ->
                             HeaderSubtitle(directory = dir, branch = uiState.branch)
                         }
                     }
@@ -432,6 +444,8 @@ fun ChatScreen(
                             onDismiss = { showOverflow = false },
                             isDraft = isDraft,
                             isShared = uiState.session?.share != null,
+                            isArchived = archived,
+                            canManageSession = canManageSession,
                             onStash = {
                                 showOverflow = false
                                 commandActions.openStash()
@@ -445,7 +459,7 @@ fun ChatScreen(
                             },
                             onFork = {
                                 showOverflow = false
-                                viewModel.forkSession { newId -> onNavigateToSession(newId) }
+                                onForkSession()
                             },
                             onSummarize = {
                                 showOverflow = false
@@ -455,9 +469,9 @@ fun ChatScreen(
                                 showOverflow = false
                                 showShareDialog = true
                             },
-                            onArchive = {
+                            onArchiveOrRestore = {
                                 showOverflow = false
-                                showArchiveConfirm = true
+                                if (archived) onRestoreSession() else showArchiveConfirm = true
                             },
                             onDelete = {
                                 showOverflow = false
@@ -707,7 +721,7 @@ fun ChatScreen(
             RenameSessionDialog(
                 current = uiState.session?.title,
                 onConfirm = { title ->
-                    viewModel.renameSession(title)
+                    onRenameSession(title)
                     showRenameDialog = false
                 },
                 onDismiss = { showRenameDialog = false },
@@ -734,7 +748,7 @@ fun ChatScreen(
                 confirmLabel = "Archive",
                 onConfirm = {
                     showArchiveConfirm = false
-                    viewModel.archiveSession { onNavigateBack() }
+                    onArchiveSession()
                 },
                 onDismiss = { showArchiveConfirm = false },
             )
@@ -748,7 +762,7 @@ fun ChatScreen(
                 destructive = true,
                 onConfirm = {
                     showDeleteConfirm = false
-                    viewModel.deleteSession { onNavigateBack() }
+                    onDeleteSession()
                 },
                 onDismiss = { showDeleteConfirm = false },
             )
@@ -822,13 +836,15 @@ private fun OverflowMenu(
     onDismiss: () -> Unit,
     isDraft: Boolean,
     isShared: Boolean,
+    isArchived: Boolean,
+    canManageSession: Boolean,
     onStash: () -> Unit,
     onTerminal: (() -> Unit)? = null,
     onRename: () -> Unit,
     onFork: () -> Unit,
     onSummarize: () -> Unit,
     onShare: () -> Unit,
-    onArchive: () -> Unit,
+    onArchiveOrRestore: () -> Unit,
     onDelete: () -> Unit,
 ) {
     DropdownMenu(
@@ -856,11 +872,13 @@ private fun OverflowMenu(
             text = { Text("Rename session", color = OnSurface, fontFamily = Opcode42Mono, fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = OnSurfaceVariant, modifier = Modifier.size(16.dp)) },
             onClick = onRename,
+            enabled = canManageSession,
         )
         DropdownMenuItem(
             text = { Text("Fork session", color = OnSurface, fontFamily = Opcode42Mono, fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.Default.CallSplit, contentDescription = null, tint = OnSurfaceVariant, modifier = Modifier.size(16.dp)) },
             onClick = onFork,
+            enabled = canManageSession,
         )
         DropdownMenuItem(
             text = { Text("Summarize context", color = OnSurface, fontFamily = Opcode42Mono, fontSize = 13.sp) },
@@ -874,14 +892,23 @@ private fun OverflowMenu(
         )
         HorizontalDivider(color = Hairline)
         DropdownMenuItem(
-            text = { Text("Archive session", color = OnSurface, fontFamily = Opcode42Mono, fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null, tint = OnSurfaceVariant, modifier = Modifier.size(16.dp)) },
-            onClick = onArchive,
+            text = { Text(if (isArchived) "Restore session" else "Archive session", color = OnSurface, fontFamily = Opcode42Mono, fontSize = 13.sp) },
+            leadingIcon = {
+                Icon(
+                    if (isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
+                    contentDescription = null,
+                    tint = OnSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            },
+            onClick = onArchiveOrRestore,
+            enabled = canManageSession,
         )
         DropdownMenuItem(
             text = { Text("Delete session", color = Error, fontFamily = Opcode42Mono, fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = Error, modifier = Modifier.size(16.dp)) },
             onClick = onDelete,
+            enabled = canManageSession,
         )
     }
 }

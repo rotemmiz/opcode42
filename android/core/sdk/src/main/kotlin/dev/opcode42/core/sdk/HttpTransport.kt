@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -18,6 +19,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Named
 import javax.inject.Singleton
@@ -72,6 +74,12 @@ class HttpTransport @Inject constructor(
         followSslRedirects(false)
     }.build()
 
+    // V2 fork has no retry ID. A response can be lost after the server accepts a write.
+    private val scopedWriteClient = scopedClient.newBuilder()
+        .retryOnConnectionFailure(false)
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .build()
+
     private val scopedStreamingClient = streamingClient.newBuilder().apply {
         interceptors().clear()
         followRedirects(false)
@@ -86,7 +94,29 @@ class HttpTransport @Inject constructor(
         path: String,
         query: Map<String, String> = emptyMap(),
         parse: (JsonElement) -> T,
-    ): T {
+    ): T = jsonV2(v2Request(target, path, query).build(), parse)
+
+    internal suspend fun <T> postV2(
+        target: ServerRequestTarget,
+        path: String,
+        body: JsonObject,
+        parse: (JsonElement) -> T,
+    ): T = jsonV2(
+        v2Request(target, path).post(body.toString().toRequestBody(JSON_MEDIA)).build(),
+        parse,
+    )
+
+    internal suspend fun patchV2(target: ServerRequestTarget, path: String, body: JsonObject) =
+        requireNoContent(v2Request(target, path).patch(body.toString().toRequestBody(JSON_MEDIA)).build())
+
+    internal suspend fun deleteV2(target: ServerRequestTarget, path: String) =
+        requireNoContent(v2Request(target, path).delete().build())
+
+    private fun v2Request(
+        target: ServerRequestTarget,
+        path: String,
+        query: Map<String, String> = emptyMap(),
+    ): Request.Builder {
         val base = target.url.trimEnd('/').toHttpUrl()
         require(base.username.isEmpty() && base.password.isEmpty() && base.query == null && base.fragment == null) {
             "Enter a server URL without credentials, query, or fragment."
@@ -95,12 +125,15 @@ class HttpTransport @Inject constructor(
             path.trimStart('/').split('/').forEach(::addPathSegment)
             query.forEach { (name, value) -> addQueryParameter(name, value) }
         }.build()
-        val request = requestFor(target, url).header("Accept", "application/json").build()
-        return callScoped(request) { response ->
+        return requestFor(target, url).header("Accept", "application/json")
+    }
+
+    private suspend fun <T> jsonV2(request: Request, parse: (JsonElement) -> T): T =
+        callScoped(request, if (request.method == "GET") scopedClient else scopedWriteClient) { response ->
             if (!response.isSuccessful) {
-                if (path == "/api/info" && (response.code in 300..399 || response.code == 404)) {
-                    throw IncompatibleServerException()
-                }
+                if (request.url.encodedPath.endsWith("/api/info") &&
+                    (response.code in 300..399 || response.code == 404)
+                ) throw IncompatibleServerException()
                 throw HttpException(response.code, response.peekBody(4096).string())
             }
             val body = response.body
@@ -110,24 +143,30 @@ class HttpTransport @Inject constructor(
             }
             parse(Opcode42Json.parseToJsonElement(body.string()))
         }
+
+    private suspend fun requireNoContent(request: Request) = callScoped(request, scopedWriteClient) { response ->
+        if (response.code != 204) throw HttpException(response.code, response.peekBody(4096).string())
     }
 
-    private suspend fun <T> callScoped(request: Request, parse: (Response) -> T): T =
-        suspendCancellableCoroutine { continuation ->
-            val call = scopedClient.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    continuation.resumeWith(Result.failure(e))
-                }
+    private suspend fun <T> callScoped(
+        request: Request,
+        client: OkHttpClient = scopedClient,
+        parse: (Response) -> T,
+    ): T = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWith(Result.failure(e))
+            }
 
-                override fun onResponse(call: Call, response: Response) {
-                    response.use {
-                        if (continuation.isActive) continuation.resumeWith(runCatching { parse(it) })
-                    }
+            override fun onResponse(call: Call, response: Response) {
+                response.use {
+                    if (continuation.isActive) continuation.resumeWith(runCatching { parse(it) })
                 }
-            })
-        }
+            }
+        })
+    }
 
     private fun requestFor(target: ServerRequestTarget, url: HttpUrl): Request.Builder =
         Request.Builder().url(url).apply {
@@ -155,7 +194,7 @@ class HttpTransport @Inject constructor(
 
     /** Runs [request] and hands the raw [Response] to [block] (no status check). */
     internal suspend fun <T> call(request: Request, block: (Response) -> T): T =
-        callScoped(request, block)
+        callScoped(request, parse = block)
 
     /**
      * Runs [request], throws [HttpException] on non-2xx, then parses the body via [parse].

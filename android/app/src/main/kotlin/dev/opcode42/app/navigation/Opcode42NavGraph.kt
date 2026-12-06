@@ -92,6 +92,16 @@ fun Opcode42NavGraph(
         }
     }
 
+    val onSessionsDeleted: (Set<String>) -> Unit = deleted@{ removed ->
+        val openSession = navController.currentBackStackEntry?.arguments?.getString("sessionId") ?: return@deleted
+        if (openSession in removed) {
+            navController.navigate(Screen.NewChat.route) {
+                popUpTo(Screen.NewChat.route)
+                launchSingleTop = true
+            }
+        }
+    }
+
     // A push-notification tap deep-links straight to the relevant Chat screen.
     // Keyed on the tap token (not the session id) so a repeat push for the same
     // session still re-navigates.
@@ -169,12 +179,13 @@ fun Opcode42NavGraph(
             }
             AdaptiveChatScreen(
                 sessionListViewModel = sessionListViewModel,
+                onSessionsDeleted = onSessionsDeleted,
                 sessionId = sessionId,
-                onNavigateBack = { navController.popBackStack() },
                 onOpenTerminal = { directory ->
                     navController.navigate(Screen.Terminal.route(directory))
                 },
-                onNavigateToSession = { newSessionId ->
+                onNavigateToSession = navigate@{ newSessionId ->
+                    if (navController.currentBackStackEntry?.id != backStackEntry.id) return@navigate
                     // Switch sessions in place: replace the current chat rather than stacking,
                     // so Back returns to the home draft (not a trail of previously-viewed
                     // sessions). Paired with the suppressed chat↔chat transition, this reads as
@@ -184,7 +195,8 @@ fun Opcode42NavGraph(
                         launchSingleTop = true
                     }
                 },
-                onNewSession = {
+                onNewSession = navigate@{
+                    if (navController.currentBackStackEntry?.id != backStackEntry.id) return@navigate
                     // Return to the home draft as a fresh composer: pop the open chat so a new
                     // prompt starts a brand-new session and Back exits the app.
                     navController.navigate(Screen.NewChat.route) {
@@ -219,19 +231,20 @@ fun Opcode42NavGraph(
             exitTransition = { if (isChatFamily(targetState)) ExitTransition.None else null },
             popEnterTransition = { if (isChatFamily(initialState)) EnterTransition.None else null },
             popExitTransition = { if (isChatFamily(targetState)) ExitTransition.None else null },
-        ) {
+        ) { backStackEntry ->
             if (active == null) {
                 Connecting()
                 return@composable
             }
             AdaptiveChatScreen(
                 sessionListViewModel = sessionListViewModel,
+                onSessionsDeleted = onSessionsDeleted,
                 sessionId = DRAFT_SESSION_ID,
-                onNavigateBack = { navController.popBackStack() },
                 onOpenTerminal = { directory ->
                     navController.navigate(Screen.Terminal.route(directory))
                 },
-                onNavigateToSession = { newSessionId ->
+                onNavigateToSession = navigate@{ newSessionId ->
+                    if (navController.currentBackStackEntry?.id != backStackEntry.id) return@navigate
                     navController.navigate(Screen.Chat.route(newSessionId)) {
                         launchSingleTop = true
                     }

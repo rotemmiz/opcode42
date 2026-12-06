@@ -38,6 +38,11 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+
+    if (e2eBuild.get()) {
+        sourceSets.getByName("debug").java.srcDir("src/e2e/kotlin")
+        sourceSets.getByName("androidTest").java.srcDir("src/e2eAndroidTest/kotlin")
+    }
 }
 
 dependencies {
@@ -73,6 +78,9 @@ dependencies {
     implementation(libs.compose.material3.adaptive.navigation)
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
+    if (e2eBuild.get()) {
+        debugImplementation(project(":core:data"))
+    }
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.core)

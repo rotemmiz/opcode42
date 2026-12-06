@@ -4,6 +4,7 @@ import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.PermissionRequest
 import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.SessionBrowseFilter
+import dev.opcode42.core.model.Session
 import dev.opcode42.core.sdk.BaseUrlProvider
 import dev.opcode42.core.sdk.HttpTransport
 import dev.opcode42.core.sdk.Opcode42Client
@@ -16,6 +17,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.QueueDispatcher
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -103,6 +105,78 @@ class DefaultSessionRepositoryTest {
 
         assertTrue(result.isFailure)
         assertEquals(emptyList<String>(), store.state.value.sessions.map { it.id })
+    }
+
+    @Test fun v2WritesUseScopedCreateAndForkAndReconcileEmptyPatchResponses() = runTest {
+        browseEmptyActiveList()
+
+        server.enqueue(json(session("parent", "Initial")))
+        val created = repo.create("/work with spaces/λ", requestId = "ses_retry").getOrThrow()
+        assertEquals("/resolved", created.directory)
+        assertEquals(listOf("parent"), repo.snapshot.first().sessions.map { it.id })
+        val create = server.takeRequest()
+        assertEquals("/api/session", create.path)
+        assertEquals("POST", create.method)
+        assertEquals("""{"location":{"directory":"/work with spaces/λ"},"id":"ses_retry"}""", create.body.readUtf8())
+
+        server.enqueue(MockResponse().setResponseCode(204))
+        server.enqueue(json(session("parent", "Renamed")))
+        assertEquals("Renamed", repo.rename("parent", "Renamed", "/stale").getOrThrow().title)
+        val rename = server.takeRequest()
+        assertEquals("PATCH", rename.method)
+        assertEquals("/api/session/parent", rename.path)
+        assertEquals("""{"title":"Renamed"}""", rename.body.readUtf8())
+        assertEquals("/api/session/parent", server.takeRequest().path)
+
+        server.enqueue(json(session("fork", "Forked")))
+        assertEquals("fork", repo.fork("parent").getOrThrow().id)
+        val fork = server.takeRequest()
+        assertEquals("/api/session/parent/fork", fork.path)
+        assertEquals("{}", fork.body.readUtf8())
+    }
+
+    @Test fun v2ArchiveAndRestoreUseBooleanThenDeleteRemovesCachedChildren() = runTest {
+        browseEmptyActiveList()
+        store.dispatch(AppEvent.SessionUpdated(Session("child", parentID = "parent")))
+
+        server.enqueue(MockResponse().setResponseCode(204))
+        server.enqueue(json(session("parent", "Archived", archived = true)))
+        assertEquals(10L, repo.archive("parent").getOrThrow().time?.archived)
+        assertEquals("""{"archived":true}""", server.takeRequest().body.readUtf8())
+        assertEquals("GET", server.takeRequest().method)
+        assertTrue(repo.snapshot.first().sessions.isEmpty())
+
+        server.enqueue(MockResponse().setResponseCode(204))
+        server.enqueue(json(session("parent", "Restored")))
+        assertEquals(null, repo.restore("parent").getOrThrow().time?.archived)
+        assertEquals("""{"archived":false}""", server.takeRequest().body.readUtf8())
+        assertEquals("GET", server.takeRequest().method)
+        assertEquals(listOf("parent"), repo.snapshot.first().sessions.map { it.id })
+
+        server.enqueue(MockResponse().setResponseCode(204))
+        assertEquals(setOf("parent", "child"), repo.delete("parent").getOrThrow())
+        val delete = server.takeRequest()
+        assertEquals("DELETE", delete.method)
+        assertEquals("/api/session/parent", delete.path)
+        assertTrue(store.state.value.sessions.isEmpty())
+    }
+
+    private suspend fun browseEmptyActiveList() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when (request.requestUrl?.encodedPath) {
+                "/api/project" -> json("[]")
+                "/api/session" -> json("""{"data":[],"cursor":{}}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        assertTrue(repo.refreshAll(SessionBrowseFilter(archived = false)).isSuccess)
+        repeat(2) { server.takeRequest() }
+        server.dispatcher = QueueDispatcher()
+    }
+
+    private fun session(id: String, title: String, archived: Boolean = false): String {
+        val archiveField = if (archived) ""","archived":10""" else ""
+        return """{"data":{"id":"$id","title":"$title","location":{"directory":"/resolved"},"time":{"created":1$archiveField}}}"""
     }
 
     @Test fun reconcilePending_replacesStoreWithDaemonTruth() = runTest {

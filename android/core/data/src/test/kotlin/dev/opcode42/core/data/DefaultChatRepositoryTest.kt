@@ -2,6 +2,7 @@ package dev.opcode42.core.data
 
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.TextPart
+import dev.opcode42.core.model.Session
 import dev.opcode42.core.sdk.BaseUrlProvider
 import dev.opcode42.core.sdk.HttpTransport
 import dev.opcode42.core.sdk.Opcode42Client
@@ -11,8 +12,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -124,6 +129,31 @@ class DefaultChatRepositoryTest {
         repeat(4) { server.takeRequest() }
         assertEquals("bridge", server.takeRequest().requestUrl?.queryParameter("cursor"))
         assertEquals(listOf("mid", "new"), repo.observe("s1").first().messages.map { it.id })
+    }
+
+    @Test fun loadMessages_doesNotOverwriteAnOverlappingMutation() = runTest {
+        val readingPage = CompletableDeferred<Unit>()
+        val releasePage = CountDownLatch(1)
+        val before = Session("s1", title = "Before", directory = "/real")
+        store.dispatch(AppEvent.SessionUpdated(before))
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/api/session/s1") {
+                    return json("""{"data":{"id":"s1","title":"Before","location":{"directory":"/real"}}}""")
+                }
+                readingPage.complete(Unit)
+                check(releasePage.await(5, TimeUnit.SECONDS))
+                return json("""{"data":[],"cursor":{}}""")
+            }
+        }
+
+        val history = launch { assertTrue(repo.loadMessages("s1", null).isSuccess) }
+        readingPage.await()
+        store.dispatch(AppEvent.SessionUpdated(before.copy(title = "Renamed")))
+        releasePage.countDown()
+        history.join()
+
+        assertEquals("Renamed", repo.observe("s1").first().session?.title)
     }
 
     @Test fun statusSnapshot_doesNotOverwriteASseUpdateDuringTheFetch() = runTest {

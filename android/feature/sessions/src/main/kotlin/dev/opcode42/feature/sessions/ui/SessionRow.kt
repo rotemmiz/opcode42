@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -143,9 +144,11 @@ internal fun SessionRow(
     pendingPermission: PermissionRequest?,
     pendingQuestion: QuestionRequest?,
     showArchived: Boolean,
+    mutationInProgress: Boolean,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onArchive: () -> Unit,
+    onRestore: () -> Unit,
     onFork: () -> Unit,
     onDelete: () -> Unit,
     onApprove: () -> Unit,
@@ -216,7 +219,7 @@ internal fun SessionRow(
     // callback every vsync for offset settling — creating one per row in a LazyColumn pins the
     // RenderThread to 60fps even when the UI is otherwise idle. The rail/drawer offers
     // long-press → Rename/Archive/Delete instead; the full screen list keeps swipe-to-dismiss.
-    val dismissState = if (!compact && open) {
+    val dismissState = if (!compact && open && !mutationInProgress) {
         androidx.compose.material3.rememberSwipeToDismissBoxState(
             confirmValueChange = { value ->
                 when (value) {
@@ -300,24 +303,34 @@ internal fun SessionRow(
                         text = { Text("Rename session", fontFamily = Opcode42Mono, fontSize = 13.sp) },
                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         onClick = { showMenu = false; onRename() },
+                        enabled = !mutationInProgress,
                     )
                     DropdownMenuItem(
                         text = { Text("Fork session", fontFamily = Opcode42Mono, fontSize = 13.sp) },
                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         onClick = { showMenu = false; onFork() },
+                        enabled = !mutationInProgress,
                     )
-                    // opencode has no un-archive path, so archive is offered only on active rows.
-                    if (!showArchived) {
-                        DropdownMenuItem(
-                            text = { Text("Archive session", fontFamily = Opcode42Mono, fontSize = 13.sp) },
-                            leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            onClick = { showMenu = false; onArchive() },
-                        )
-                    }
+                    DropdownMenuItem(
+                        text = { Text(if (showArchived) "Restore session" else "Archive session", fontFamily = Opcode42Mono, fontSize = 13.sp) },
+                        leadingIcon = {
+                            Icon(
+                                if (showArchived) Icons.Default.Unarchive else Icons.Default.Archive,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            if (showArchived) onRestore() else onArchive()
+                        },
+                        enabled = !mutationInProgress,
+                    )
                     DropdownMenuItem(
                         text = { Text("Delete session", fontFamily = Opcode42Mono, fontSize = 13.sp, color = MaterialTheme.colorScheme.error) },
                         leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp)) },
                         onClick = { showMenu = false; onDelete() },
+                        enabled = !mutationInProgress,
                     )
                 }
             }

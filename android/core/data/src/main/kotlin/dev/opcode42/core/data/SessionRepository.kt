@@ -8,10 +8,13 @@ import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.model.SessionBrowseFilter
 import dev.opcode42.core.sdk.Opcode42Client
+import dev.opcode42.core.sdk.ServerRequestTarget
 import dev.opcode42.core.sdk.V2Location
 import dev.opcode42.core.sdk.WorkspaceOption
 import dev.opcode42.core.store.AppStore
+import dev.opcode42.core.store.reduce
 import dev.opcode42.core.store.ConnectionState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -47,11 +50,12 @@ interface SessionRepository {
     suspend fun resolveLocation(directory: String): Result<V2Location>
     suspend fun workspaceOptions(project: Project): Result<List<WorkspaceOption>>
 
-    suspend fun create(directory: String?): Result<Session>
+    suspend fun create(directory: String?, requestId: String? = null): Result<Session>
     suspend fun fork(sessionId: String): Result<Session>
     suspend fun rename(sessionId: String, title: String, directory: String? = null): Result<Session>
     suspend fun archive(sessionId: String, directory: String? = null): Result<Session>
-    suspend fun delete(sessionId: String): Result<Unit>
+    suspend fun restore(sessionId: String, directory: String? = null): Result<Session>
+    suspend fun delete(sessionId: String): Result<Set<String>>
     suspend fun share(sessionId: String, directory: String? = null): Result<Session>
     suspend fun unshare(sessionId: String, directory: String? = null): Result<Session>
     suspend fun summarize(sessionId: String, model: ModelRef, directory: String? = null): Result<Unit>
@@ -150,25 +154,45 @@ class DefaultSessionRepository @Inject constructor(
         }
     }
 
-    override suspend fun create(directory: String?): Result<Session> = resultOf {
-        client.createSession(directory).also { store.dispatch(AppEvent.SessionUpdated(it)) }
+    override suspend fun create(directory: String?, requestId: String?): Result<Session> = saveMutation { target ->
+        client.v2.createSession(target, directory, id = requestId)
     }
 
-    override suspend fun fork(sessionId: String): Result<Session> = resultOf {
-        client.forkSession(sessionId).also { store.dispatch(AppEvent.SessionUpdated(it)) }
+    override suspend fun fork(sessionId: String): Result<Session> = saveMutation { target ->
+        client.v2.forkSession(target, sessionId)
     }
 
-    override suspend fun rename(sessionId: String, title: String, directory: String?): Result<Session> = resultOf {
-        client.renameSession(sessionId, title, directory).also { store.dispatch(AppEvent.SessionUpdated(it)) }
+    override suspend fun rename(sessionId: String, title: String, directory: String?): Result<Session> =
+        saveMutation { target -> client.v2.renameSession(target, sessionId, title) }
+
+    override suspend fun archive(sessionId: String, directory: String?): Result<Session> =
+        saveMutation { target -> client.v2.archiveSession(target, sessionId, archived = true) }
+
+    override suspend fun restore(sessionId: String, directory: String?): Result<Session> =
+        saveMutation { target -> client.v2.archiveSession(target, sessionId, archived = false) }
+
+    override suspend fun delete(sessionId: String): Result<Set<String>> = resultOf {
+        val target = client.v2.target()
+        client.v2.deleteSession(target, sessionId)
+        store.removeSessionTree(target.identity, sessionId)
+            ?: throw CancellationException("The active server changed")
     }
 
-    override suspend fun archive(sessionId: String, directory: String?): Result<Session> = resultOf {
-        client.archiveSession(sessionId, directory = directory).also { store.dispatch(AppEvent.SessionUpdated(it)) }
-    }
-
-    override suspend fun delete(sessionId: String): Result<Unit> = resultOf {
-        client.deleteSession(sessionId)
-        store.dispatch(AppEvent.SessionRemoved(sessionId))
+    private suspend fun saveMutation(
+        fetch: suspend (ServerRequestTarget) -> Session,
+    ): Result<Session> = resultOf {
+        val target = client.v2.target()
+        val session = fetch(target)
+        val applied = store.updateForConnection(target.identity) { current ->
+            val ids = if (current.sessionBrowseFilter?.matches(session) == true) {
+                current.listedSessionIds + session.id
+            } else {
+                current.listedSessionIds - session.id
+            }
+            reduce(current, AppEvent.SessionUpdated(session)).copy(listedSessionIds = ids)
+        }
+        if (!applied) throw CancellationException("The active server changed")
+        session
     }
 
     override suspend fun share(sessionId: String, directory: String?): Result<Session> = resultOf {
@@ -220,3 +244,9 @@ class DefaultSessionRepository @Inject constructor(
     }
 
 }
+
+private fun SessionBrowseFilter.matches(session: Session): Boolean =
+    (projectId == null || projectId == session.projectID) &&
+        (directory == null || directory == session.directory) &&
+        (archived == null || archived == (session.time?.archived != null)) &&
+        search.let { it.isNullOrBlank() || session.title?.contains(it, ignoreCase = true) == true }

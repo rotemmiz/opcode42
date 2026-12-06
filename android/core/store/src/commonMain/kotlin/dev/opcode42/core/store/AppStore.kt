@@ -33,7 +33,42 @@ class AppStore {
 
     suspend fun updateForConnection(identity: Any?, update: (AppState) -> AppState) = mutex.withLock {
         val current = _state.value
-        if (current.connectionIdentity === identity) _state.value = update(current)
+        if (current.connectionIdentity !== identity) return@withLock false
+        _state.value = update(current)
+        true
+    }
+
+    /** A V2 delete cascades to child sessions and their transcript state. */
+    suspend fun removeSessionTree(identity: Any?, sessionId: String): Set<String>? = mutex.withLock {
+        val current = _state.value
+        if (current.connectionIdentity !== identity) return@withLock null
+        val children = current.sessions.groupBy { it.parentID }
+        val deleted = mutableSetOf(sessionId)
+        val pending = ArrayDeque<String>()
+        pending.add(sessionId)
+        while (pending.isNotEmpty()) {
+            children[pending.removeFirst()].orEmpty().forEach { child ->
+                if (deleted.add(child.id)) pending.add(child.id)
+            }
+        }
+        val deletedMessages = deleted.flatMapTo(mutableSetOf()) { id ->
+            current.messages[id].orEmpty().map { it.id }
+        }
+        for (id in deleted) statusRefreshes.remove(id)
+        _state.value = current.copy(
+            sessions = current.sessions.filterNot { it.id in deleted },
+            listedSessionIds = current.listedSessionIds - deleted,
+            messages = current.messages - deleted,
+            parts = current.parts.filterValues { entries -> entries.none { it.sessionID in deleted } },
+            permissions = current.permissions - deleted,
+            questions = current.questions - deleted,
+            historyCursors = current.historyCursors - deleted,
+            sessionStatus = current.sessionStatus - deleted,
+            retryAttempts = current.retryAttempts - deleted,
+            optimisticMessages = current.optimisticMessages - deleted,
+            diffs = current.diffs - deletedMessages,
+        )
+        deleted
     }
 
     suspend fun dispatchForConnection(identity: Any?, event: AppEvent) = updateForConnection(identity) {

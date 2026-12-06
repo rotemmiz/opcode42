@@ -17,17 +17,11 @@ import javax.inject.Singleton
 class Opcode42Client @Inject constructor(
     private val transport: HttpTransport,
 ) {
-    val v2 = V2ReadClient(transport)
+    val v2 = V2Client(transport)
 
     suspend fun discover(url: String, password: String?): ServerInfo = v2.discover(url, password)
 
     // ─── Session ──────────────────────────────────────────────────────────────
-
-    suspend fun createSession(directory: String? = null): Session = transport.post(
-        path = "/session",
-        body = buildJsonObject { directory?.let { put("directory", it) } },
-        directory = directory,
-    ) { json -> Opcode42Json.decodeFromJsonElement(Session.serializer(), json) }
 
     suspend fun sendPrompt(
         sessionId: String,
@@ -283,44 +277,12 @@ class Opcode42Client @Inject constructor(
 
     // ─── Session fork / delete ────────────────────────────────────────────────
 
-    suspend fun forkSession(sessionId: String): Session = transport.post(
-        path = "/session/$sessionId/fork",
-        body = JsonObject(emptyMap()),
-    ) { json -> Opcode42Json.decodeFromJsonElement(Session.serializer(), json) }
-
-    suspend fun deleteSession(sessionId: String) = transport.delete("/session/$sessionId")
-
     /** POST /session/{id}/abort — interrupt a running agent turn. Returns true if it was aborted. */
     suspend fun abortSession(sessionId: String, directory: String? = null): Boolean = transport.post(
         path = "/session/$sessionId/abort",
         body = JsonObject(emptyMap()),
         directory = directory,
     ) { json -> (json as? JsonPrimitive)?.booleanOrNull ?: false }
-
-    /** PATCH /session/{id} — rename (set the title). Returns the updated session. */
-    suspend fun renameSession(sessionId: String, title: String, directory: String? = null): Session = transport.patch(
-        path = "/session/$sessionId",
-        body = buildJsonObject { put("title", title) },
-        directory = directory,
-    ) { json -> Opcode42Json.decodeFromJsonElement(Session.serializer(), json) }
-
-    /**
-     * PATCH /session/{id} — archive the session by setting `time.archived` to a
-     * finite Unix-ms timestamp. opencode has NO un-archive path: archived is set-only
-     * (a JSON null/absent for archived is a no-op), so we only ever set it
-     * (session.ts:731-732, groups/session.ts:46-54). Returns the updated session.
-     */
-    suspend fun archiveSession(
-        sessionId: String,
-        archivedAt: Long = System.currentTimeMillis(),
-        directory: String? = null,
-    ): Session = transport.patch(
-        path = "/session/$sessionId",
-        body = buildJsonObject {
-            put("time", buildJsonObject { put("archived", archivedAt) })
-        },
-        directory = directory,
-    ) { json -> Opcode42Json.decodeFromJsonElement(Session.serializer(), json) }
 
     /** POST /session/{id}/summarize — compact the context using the given model. */
     suspend fun summarizeSession(sessionId: String, model: ModelRef, directory: String? = null): Boolean = transport.post(
