@@ -1,0 +1,749 @@
+{
+  "oracle": "v2.4.5",
+  "provenance": {
+    "platform": "darwin-arm64",
+    "binary_sha256": "946d56e33f6887931a8b4a77169084ac9efe8da5865d3f4f5b71cfb9f38d726d"
+  },
+  "probes": [
+    {
+      "name": "discovery",
+      "method": "GET",
+      "path": "/api/info",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "version": "2.4.5",
+        "pid": 4242,
+        "hostname": "fixture-host",
+        "urls": [
+          "http://127.0.0.1:4096"
+        ],
+        "paths": {
+          "tmp": "/fixture/server-tmp"
+        },
+        "capabilities": {
+          "persistentPty": true
+        }
+      }
+    },
+    {
+      "name": "unauthorized",
+      "method": "GET",
+      "path": "/api/info",
+      "status": 401,
+      "media_type": "application/json",
+      "www_authenticate": "Basic realm=\"Secure Area\"",
+      "body": {
+        "_tag": "UnauthorizedError",
+        "message": "Authentication required"
+      }
+    },
+    {
+      "name": "event-connected",
+      "method": "GET",
+      "path": "/api/event",
+      "status": 200,
+      "media_type": "text/event-stream",
+      "event": {
+        "id": "evt_tui_connected",
+        "type": "server.connected",
+        "data": {
+          "stream": "stream_tui_bootstrap"
+        }
+      },
+      "sse_fields": {}
+    },
+    {
+      "name": "resolve-location",
+      "method": "GET",
+      "path": "/api/location?location%5Bdirectory%5D=%2Ffixture%2FTUI+project+%CE%BB%2Fnested+scope+%2B+%CE%BB",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "directory": "/fixture/TUI project λ/nested scope + λ",
+        "project": {
+          "id": "tui_fixture_project",
+          "directory": "/fixture/TUI project λ",
+          "canonical": "/fixture/TUI project λ"
+        }
+      }
+    },
+    {
+      "name": "session-list-first",
+      "method": "GET",
+      "path": "/api/session?limit=2&order=desc&directory=%2Ffixture%2FTUI+project+%CE%BB%2Fnested+scope+%2B+%CE%BB",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": [
+          {
+            "id": "ses_tui_archived",
+            "projectID": "tui_fixture_project",
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "time": {
+              "created": 1730000000103,
+              "updated": 1730000000104,
+              "archived": 1730000000104
+            },
+            "title": "Newer archived root",
+            "subpath": "nested scope + λ",
+            "location": {
+              "directory": "/fixture/TUI project λ/nested scope + λ"
+            }
+          },
+          {
+            "id": "ses_tui_child",
+            "parentID": "ses_tui_recent",
+            "projectID": "tui_fixture_project",
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "time": {
+              "created": 1730000000102,
+              "updated": 1730000000102
+            },
+            "title": "Newer child",
+            "subpath": "nested scope + λ",
+            "location": {
+              "directory": "/fixture/TUI project λ/nested scope + λ"
+            }
+          }
+        ],
+        "cursor": {
+          "previous": "cursor_session_list_first_previous",
+          "next": "cursor_session_list_first_next"
+        }
+      }
+    },
+    {
+      "name": "session-list-next",
+      "method": "GET",
+      "path": "/api/session?cursor=cursor_session_list_first_next",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": [
+          {
+            "id": "ses_tui_recent",
+            "projectID": "tui_fixture_project",
+            "agent": "build",
+            "model": {
+              "id": "tui-bootstrap",
+              "providerID": "fixture",
+              "variant": "fixture-variant"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 12,
+              "output": 4,
+              "reasoning": 1,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "time": {
+              "created": 1730000000008,
+              "updated": 1730000000101
+            },
+            "title": "Latest eligible root",
+            "subpath": "nested scope + λ",
+            "location": {
+              "directory": "/fixture/TUI project λ/nested scope + λ"
+            }
+          },
+          {
+            "id": "ses_tui_source",
+            "projectID": "tui_fixture_project",
+            "agent": "build",
+            "model": {
+              "id": "tui-bootstrap",
+              "providerID": "fixture",
+              "variant": "fixture-variant"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 12,
+              "output": 4,
+              "reasoning": 1,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "time": {
+              "created": 1730000000000,
+              "updated": 1730000000100
+            },
+            "title": "TUI transcript fixture",
+            "subpath": "nested scope + λ",
+            "location": {
+              "directory": "/fixture/TUI project λ/nested scope + λ"
+            }
+          }
+        ],
+        "cursor": {
+          "previous": "cursor_session_list_next_previous",
+          "next": "cursor_session_list_next_next"
+        }
+      }
+    },
+    {
+      "name": "continue-root",
+      "method": "GET",
+      "path": "/api/session?limit=1&order=desc&directory=%2Ffixture%2FTUI+project+%CE%BB%2Fnested+scope+%2B+%CE%BB&parentID=null&archived=false",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": [
+          {
+            "id": "ses_tui_recent",
+            "projectID": "tui_fixture_project",
+            "agent": "build",
+            "model": {
+              "id": "tui-bootstrap",
+              "providerID": "fixture",
+              "variant": "fixture-variant"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 12,
+              "output": 4,
+              "reasoning": 1,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "time": {
+              "created": 1730000000008,
+              "updated": 1730000000101
+            },
+            "title": "Latest eligible root",
+            "subpath": "nested scope + λ",
+            "location": {
+              "directory": "/fixture/TUI project λ/nested scope + λ"
+            }
+          }
+        ],
+        "cursor": {
+          "previous": "cursor_continue_root_previous",
+          "next": "cursor_continue_root_next"
+        }
+      }
+    },
+    {
+      "name": "session-detail",
+      "method": "GET",
+      "path": "/api/session/ses_tui_source",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": {
+          "id": "ses_tui_source",
+          "projectID": "tui_fixture_project",
+          "agent": "build",
+          "model": {
+            "id": "tui-bootstrap",
+            "providerID": "fixture",
+            "variant": "fixture-variant"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 12,
+            "output": 4,
+            "reasoning": 1,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1730000000000,
+            "updated": 1730000000100
+          },
+          "title": "TUI transcript fixture",
+          "subpath": "nested scope + λ",
+          "location": {
+            "directory": "/fixture/TUI project λ/nested scope + λ"
+          }
+        }
+      }
+    },
+    {
+      "name": "history-first",
+      "method": "GET",
+      "path": "/api/session/ses_tui_source/message?limit=2&order=desc",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": [
+          {
+            "id": "msg_tui_source_04",
+            "time": {
+              "created": 1730000000004,
+              "completed": 1730000000004
+            },
+            "type": "assistant",
+            "agent": "build",
+            "model": {
+              "id": "tui-bootstrap",
+              "providerID": "fixture",
+              "variant": "fixture-variant"
+            },
+            "content": [
+              {
+                "type": "reasoning",
+                "text": "Fixture reasoning"
+              },
+              {
+                "type": "text",
+                "text": "Second fixture reply"
+              }
+            ],
+            "finish": "stop",
+            "cost": 0,
+            "tokens": {
+              "input": 12,
+              "output": 4,
+              "reasoning": 1,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          {
+            "id": "msg_tui_source_03",
+            "time": {
+              "created": 1730000000003
+            },
+            "text": "Second fixture prompt",
+            "type": "user"
+          }
+        ],
+        "cursor": {
+          "previous": "cursor_history_first_previous",
+          "next": "cursor_history_first_next"
+        }
+      }
+    },
+    {
+      "name": "history-next",
+      "method": "GET",
+      "path": "/api/session/ses_tui_source/message?cursor=cursor_history_first_next",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": [
+          {
+            "id": "msg_tui_source_02",
+            "time": {
+              "created": 1730000000002,
+              "completed": 1730000000002
+            },
+            "type": "assistant",
+            "agent": "build",
+            "model": {
+              "id": "tui-bootstrap",
+              "providerID": "fixture",
+              "variant": "fixture-variant"
+            },
+            "content": [
+              {
+                "type": "reasoning",
+                "text": "Fixture reasoning"
+              },
+              {
+                "type": "text",
+                "text": "First fixture reply"
+              }
+            ],
+            "finish": "stop",
+            "cost": 0,
+            "tokens": {
+              "input": 12,
+              "output": 4,
+              "reasoning": 1,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          {
+            "id": "msg_tui_source_01",
+            "time": {
+              "created": 1730000000001
+            },
+            "text": "First fixture prompt",
+            "type": "user"
+          }
+        ],
+        "cursor": {
+          "previous": "cursor_history_next_previous",
+          "next": "cursor_history_next_next"
+        }
+      }
+    },
+    {
+      "name": "full-fork",
+      "method": "POST",
+      "path": "/api/session/ses_tui_source/fork",
+      "request_body": {},
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": {
+          "id": "ses_tui_full_fork",
+          "fork": {
+            "sessionID": "ses_tui_source",
+            "boundary": {
+              "type": "through",
+              "messageID": "msg_tui_source_04"
+            }
+          },
+          "projectID": "tui_fixture_project",
+          "agent": "build",
+          "model": {
+            "id": "tui-bootstrap",
+            "providerID": "fixture",
+            "variant": "fixture-variant"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1730000000105,
+            "updated": 1730000000105
+          },
+          "title": "TUI transcript fixture (fork #1)",
+          "subpath": "nested scope + λ",
+          "location": {
+            "directory": "/fixture/TUI project λ/nested scope + λ"
+          }
+        }
+      }
+    },
+    {
+      "name": "full-fork-detail",
+      "method": "GET",
+      "path": "/api/session/ses_tui_full_fork",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": {
+          "id": "ses_tui_full_fork",
+          "fork": {
+            "sessionID": "ses_tui_source",
+            "boundary": {
+              "type": "through",
+              "messageID": "msg_tui_source_04"
+            }
+          },
+          "projectID": "tui_fixture_project",
+          "agent": "build",
+          "model": {
+            "id": "tui-bootstrap",
+            "providerID": "fixture",
+            "variant": "fixture-variant"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1730000000105,
+            "updated": 1730000000106
+          },
+          "title": "TUI transcript fixture (fork #1)",
+          "subpath": "nested scope + λ",
+          "location": {
+            "directory": "/fixture/TUI project λ/nested scope + λ"
+          }
+        }
+      }
+    },
+    {
+      "name": "full-fork-history",
+      "method": "GET",
+      "path": "/api/session/ses_tui_full_fork/message",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": [
+          {
+            "id": "msg_tui_full_fork_04",
+            "time": {
+              "created": 1730000000004,
+              "completed": 1730000000004
+            },
+            "type": "assistant",
+            "agent": "build",
+            "model": {
+              "id": "tui-bootstrap",
+              "providerID": "fixture",
+              "variant": "fixture-variant"
+            },
+            "content": [
+              {
+                "type": "reasoning",
+                "text": "Fixture reasoning"
+              },
+              {
+                "type": "text",
+                "text": "Second fixture reply"
+              }
+            ],
+            "finish": "stop",
+            "cost": 0,
+            "tokens": {
+              "input": 12,
+              "output": 4,
+              "reasoning": 1,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          {
+            "id": "msg_tui_full_fork_03",
+            "time": {
+              "created": 1730000000003
+            },
+            "text": "Second fixture prompt",
+            "type": "user"
+          },
+          {
+            "id": "msg_tui_full_fork_02",
+            "time": {
+              "created": 1730000000002,
+              "completed": 1730000000002
+            },
+            "type": "assistant",
+            "agent": "build",
+            "model": {
+              "id": "tui-bootstrap",
+              "providerID": "fixture",
+              "variant": "fixture-variant"
+            },
+            "content": [
+              {
+                "type": "reasoning",
+                "text": "Fixture reasoning"
+              },
+              {
+                "type": "text",
+                "text": "First fixture reply"
+              }
+            ],
+            "finish": "stop",
+            "cost": 0,
+            "tokens": {
+              "input": 12,
+              "output": 4,
+              "reasoning": 1,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          {
+            "id": "msg_tui_full_fork_01",
+            "time": {
+              "created": 1730000000001
+            },
+            "text": "First fixture prompt",
+            "type": "user"
+          }
+        ],
+        "cursor": {
+          "previous": "cursor_full_fork_history_previous",
+          "next": "cursor_full_fork_history_next"
+        }
+      }
+    },
+    {
+      "name": "anchored-fork",
+      "method": "POST",
+      "path": "/api/session/ses_tui_source/fork",
+      "request_body": {
+        "before": "msg_tui_source_03"
+      },
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": {
+          "id": "ses_tui_anchored_fork",
+          "fork": {
+            "sessionID": "ses_tui_source",
+            "boundary": {
+              "type": "before",
+              "messageID": "msg_tui_source_03"
+            }
+          },
+          "projectID": "tui_fixture_project",
+          "agent": "build",
+          "model": {
+            "id": "tui-bootstrap",
+            "providerID": "fixture",
+            "variant": "fixture-variant"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1730000000107,
+            "updated": 1730000000107
+          },
+          "title": "TUI transcript fixture (fork #1)",
+          "subpath": "nested scope + λ",
+          "location": {
+            "directory": "/fixture/TUI project λ/nested scope + λ"
+          }
+        }
+      }
+    },
+    {
+      "name": "anchored-fork-detail",
+      "method": "GET",
+      "path": "/api/session/ses_tui_anchored_fork",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": {
+          "id": "ses_tui_anchored_fork",
+          "fork": {
+            "sessionID": "ses_tui_source",
+            "boundary": {
+              "type": "before",
+              "messageID": "msg_tui_source_03"
+            }
+          },
+          "projectID": "tui_fixture_project",
+          "agent": "build",
+          "model": {
+            "id": "tui-bootstrap",
+            "providerID": "fixture",
+            "variant": "fixture-variant"
+          },
+          "cost": 0,
+          "tokens": {
+            "input": 0,
+            "output": 0,
+            "reasoning": 0,
+            "cache": {
+              "read": 0,
+              "write": 0
+            }
+          },
+          "time": {
+            "created": 1730000000107,
+            "updated": 1730000000108
+          },
+          "title": "TUI transcript fixture (fork #1)",
+          "subpath": "nested scope + λ",
+          "location": {
+            "directory": "/fixture/TUI project λ/nested scope + λ"
+          }
+        }
+      }
+    },
+    {
+      "name": "anchored-fork-history",
+      "method": "GET",
+      "path": "/api/session/ses_tui_anchored_fork/message",
+      "status": 200,
+      "media_type": "application/json",
+      "body": {
+        "data": [
+          {
+            "id": "msg_tui_anchored_fork_02",
+            "time": {
+              "created": 1730000000002,
+              "completed": 1730000000002
+            },
+            "type": "assistant",
+            "agent": "build",
+            "model": {
+              "id": "tui-bootstrap",
+              "providerID": "fixture",
+              "variant": "fixture-variant"
+            },
+            "content": [
+              {
+                "type": "reasoning",
+                "text": "Fixture reasoning"
+              },
+              {
+                "type": "text",
+                "text": "First fixture reply"
+              }
+            ],
+            "finish": "stop",
+            "cost": 0,
+            "tokens": {
+              "input": 12,
+              "output": 4,
+              "reasoning": 1,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          {
+            "id": "msg_tui_anchored_fork_01",
+            "time": {
+              "created": 1730000000001
+            },
+            "text": "First fixture prompt",
+            "type": "user"
+          }
+        ],
+        "cursor": {
+          "previous": "cursor_anchored_fork_history_previous",
+          "next": "cursor_anchored_fork_history_next"
+        }
+      }
+    }
+  ]
+}
