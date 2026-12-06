@@ -17,7 +17,7 @@ case "${1:-}" in
         test_class=DaemonSmokeTest
         : "${ANDROID_E2E_PORT:?Set ANDROID_E2E_PORT to the port of a disposable local daemon}"
         ;;
-    v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-events|v2-events-tool|v2-usability)
+    v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-events|v2-events-tool|v2-usability|v2-media-active-fold)
         mode=v2
         test_class=OpenCodeV2SmokeTest
         case "$1" in
@@ -29,6 +29,7 @@ case "${1:-}" in
             v2-decisions) test_class=OpenCodeV2DecisionsTest; fixture_profile=decisions ;;
             v2-media) test_class=OpenCodeV2MediaTest; fixture_profile=media ;;
             v2-usability) test_class=OpenCodeV2UsabilityTest; fixture_profile=stream ;;
+            v2-media-active-fold) test_class=OpenCodeV2ActiveFoldTest; fixture_profile=media-active-fold ;;
             v2-workspace) test_class=OpenCodeV2WorkspaceTest; fixture_profile=workspace ;;
             v2-pty) test_class=OpenCodeV2TerminalTest ;;
             v2-persistent-pty) test_class=OpenCodeV2PersistentTerminalTest ;;
@@ -36,7 +37,7 @@ case "${1:-}" in
         esac
         : "${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
         ;;
-    *) echo "Usage: $0 {v2|v2-write|v2-stream|v2-events|v2-events-tool|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-usability|mock|live} [test_method]" >&2; exit 2 ;;
+    *) echo "Usage: $0 {v2|v2-write|v2-stream|v2-events|v2-events-tool|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-usability|v2-media-active-fold|mock|live} [test_method]" >&2; exit 2 ;;
 esac
 
 if [[ "$("${device[@]}" get-state)" != device ]]; then
@@ -44,16 +45,58 @@ if [[ "$("${device[@]}" get-state)" != device ]]; then
     exit 1
 fi
 
+if [[ "$test_class" == OpenCodeV2ActiveFoldTest ]]; then
+    # The console changes the emulator's hinge sensor. Start only on an open foldable.
+    if [[ "$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" != 1 ]] ||
+        ! "${device[@]}" shell cmd device_state state | grep -E "^Committed state:.*name='OPENED'" >/dev/null; then
+        echo "The active fold journey needs an open foldable Android emulator." >&2
+        exit 1
+    fi
+fi
+
 output_dir="${ANDROID_E2E_OUTPUT_DIR:-${TMPDIR:-/tmp}}"
 mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd)"
 results="$(mktemp -d "$output_dir/opcode42-android-e2e.XXXXXXXX")"
 echo "Android E2E output: $results"
+fold_size=
+if [[ "$test_class" == OpenCodeV2ActiveFoldTest ]]; then
+    fold_size="$("${device[@]}" shell wm size | tr -d '\r' | sed -n 's/^Override size: //p')"
+    fold_size="${fold_size:-reset}"
+fi
+restore_fold_posture() {
+    [[ -n "$fold_size" ]] || return 0
+    if [[ "$instrumentation_finished" != 1 ]]; then
+        "${device[@]}" shell am force-stop "$PACKAGE" >/dev/null 2>&1 || true
+    fi
+    local current attempt posture_restored=0 size_restored=0
+    if "${device[@]}" emu unfold >> "$results/posture-controller.log" 2>&1; then
+        for ((attempt = 0; attempt < 16; attempt++)); do
+            if "${device[@]}" shell cmd device_state state | grep -E "^Committed state:.*name='OPENED'" >/dev/null; then
+                posture_restored=1
+                break
+            fi
+            sleep 0.25
+        done
+    fi
+    current="$("${device[@]}" shell wm size | tr -d '\r' | sed -n 's/^Override size: //p')" || current=unavailable
+    if [[ "${current:-reset}" != "$fold_size" ]]; then
+        "${device[@]}" shell wm size "$fold_size" >> "$results/posture-controller.log" 2>&1 || true
+    fi
+    if current="$("${device[@]}" shell wm size | tr -d '\r' | sed -n 's/^Override size: //p')" &&
+       [[ "${current:-reset}" == "$fold_size" ]]; then
+        size_restored=1
+    else
+        echo "Unable to restore the foldable's original wm size override ($fold_size)." >&2
+    fi
+    [[ "$posture_restored" == 1 && "$size_restored" == 1 ]]
+}
+
 usability_snapshot=
-usability_finished=0
+instrumentation_finished=0
 restore_usability_settings() {
     [[ -n "$usability_snapshot" && -f "$usability_snapshot" ]] || return 0
-    if [[ "$usability_finished" != 1 ]]; then
+    if [[ "$instrumentation_finished" != 1 ]]; then
         "${device[@]}" shell am force-stop "$PACKAGE" >/dev/null 2>&1 || true
     fi
     local namespace key original current failed=0
@@ -89,6 +132,10 @@ recorder_pid=
 cleanup() {
     local status=$?
     restore_usability_settings || status=1
+    if ! restore_fold_posture; then
+        echo "Unable to restore foldable geometry and posture. See $results/posture-controller.log." >&2
+        status=1
+    fi
     if [[ -n "$recorder_bridge_pid" ]]; then
         if [[ "$recorder_pid" =~ ^[0-9]+$ ]]; then
             "${device[@]}" shell kill -INT "$recorder_pid" >/dev/null 2>&1 || true
@@ -212,13 +259,33 @@ shell_arg() {
     printf "'%s'" "$escaped"
 }
 
+relay_instrumentation() {
+    if [[ "$test_class" != OpenCodeV2ActiveFoldTest ]]; then
+        cat
+        return
+    fi
+    local line command
+    while IFS= read -r line; do
+        printf '%s\n' "$line"
+        case "${line%$'\r'}" in
+            'E2E request emulator fold') command=fold ;;
+            'E2E request emulator unfold') command=unfold ;;
+            *) continue ;;
+        esac
+        {
+            printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$command"
+            "${device[@]}" emu "$command"
+        } >> "$results/posture-controller.log" 2>&1
+    done
+}
+
 run_instrumentation() {
     local selected_class="$1" log="$2" extra_args="${3:-}"
     local started
     started="$(date '+%m-%d %H:%M:%S.000')"
     if ! "${device[@]}" shell "am instrument -w -r --no-window-animation \
         -e class $(shell_arg "$selected_class") -e url $(shell_arg "$base_url") \
-        $extra_args $TEST_PACKAGE/androidx.test.runner.AndroidJUnitRunner" | tee "$log" ||
+        $extra_args $TEST_PACKAGE/androidx.test.runner.AndroidJUnitRunner" | relay_instrumentation | tee "$log" ||
         ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$log"; then
         "${device[@]}" exec-out screencap -p > "$results/device.png" || true
         "${device[@]}" logcat -d -t "$started" > "$results/logcat.txt" || true
@@ -261,7 +328,7 @@ if [[ "$test_class" == OpenCodeV2UsabilityTest ]]; then
     usability_snapshot="$results/android-settings-before.state"
 fi
 run_instrumentation "$selector" "$results/instrumentation.log" "$connection_args"
-usability_finished=1
+instrumentation_finished=1
 
 if [[ "$test_class" == OpenCodeV2SmokeTest && -z "${2:-}" ]]; then
     # Exercise a fresh app process against the settings saved by the first phase.

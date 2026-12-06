@@ -29,6 +29,7 @@ SESSION_ID = "ses_android_v2_read"
 PAGE_SIZE = 20
 TIMESTAMP = 1730000000000
 STREAM_DELAYS_MS = (350, 6_000, 6_000)
+ACTIVE_FOLD_DELAYS_MS = (350, 12_000, 12_000)
 CATALOG_DELAYS_MS = (350, 1_500, 1_500)
 CATALOG_SESSION_ID = "ses_android_v2_catalog"
 CATALOG_SESSION_TITLE = "Android V2 catalog picker"
@@ -283,11 +284,12 @@ def start_push_fixture(stack, binary, config, state, output, fixture):
     return ports
 
 
-def start_stream_fixture(stack, binary, config, state, output, fixture, *, profile="stream", image_sha256=None):
+def start_stream_fixture(stack, binary, config, state, output, fixture, *, profile="stream", image_sha256=None,
+                         chunk_delays=None):
     from v2_scripted_model import WORKLOAD, scripted_model
 
     catalog = profile == "catalog"
-    delays = CATALOG_DELAYS_MS if catalog else STREAM_DELAYS_MS
+    delays = chunk_delays or (CATALOG_DELAYS_MS if catalog else STREAM_DELAYS_MS)
     model = stack.enter_context(scripted_model(
         state / "provider", output / "provider.log", chunk_delays_ms=delays, image_sha256=image_sha256,
     ))
@@ -387,10 +389,13 @@ def start_decisions_fixture(stack, binary, config, state, output, fixture):
     return ports
 
 
-def start_media_fixture(stack, binary, config, state, output, fixture):
+def start_media_fixture(stack, binary, config, state, output, fixture, *, active_fold=False):
     image = Path(__file__).resolve().parents[1] / "app" / "src" / "androidTest" / "assets" / "v2-media-fixture.png"
     digest = sha256(image)
-    port, secondary = start_stream_fixture(stack, binary, config, state, output, fixture, image_sha256=digest)
+    delays = ACTIVE_FOLD_DELAYS_MS if active_fold else None
+    port, secondary = start_stream_fixture(
+        stack, binary, config, state, output, fixture, image_sha256=digest, chunk_delays=delays,
+    )
     project = fixture["stream"]["project"]
     rotation_session = "ses_android_media_rotation"
     transcript = {
@@ -452,7 +457,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oracle_file", type=Path, help="pinned release archive or verified release binary")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--profile", choices=("read", "stream", "catalog", "decisions", "workspace", "push", "media", "events", "events-tool"), default="read")
+    parser.add_argument("--profile", choices=("read", "stream", "catalog", "decisions", "workspace", "push", "media", "events", "events-tool", "media-active-fold"), default="read")
     parser.add_argument("--verify-workspace", action="store_true", help="Run the workspace recipe on the host without a device")
     args = parser.parse_args()
     if args.verify_workspace and args.profile != "workspace":
@@ -484,8 +489,10 @@ def main():
             primary, secondary = start_decisions_fixture(stack, binary, oracle["capture"], state, output, fixture)
         elif args.profile == "push":
             primary, secondary = start_push_fixture(stack, binary, oracle["capture"], state, output, fixture)
-        elif args.profile == "media":
-            primary, secondary = start_media_fixture(stack, binary, oracle["capture"], state, output, fixture)
+        elif args.profile in {"media", "media-active-fold"}:
+            primary, secondary = start_media_fixture(
+                stack, binary, oracle["capture"], state, output, fixture, active_fold=args.profile == "media-active-fold",
+            )
         elif args.profile in {"events", "events-tool"}:
             primary, secondary = start_events_fixture(
                 stack, binary, oracle["capture"], state, output, fixture, tool=args.profile == "events-tool",
