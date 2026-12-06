@@ -138,6 +138,7 @@ jobs:
           scripts/android-e2e.sh v2-media
           scripts/android-e2e.sh v2-events
           scripts/android-e2e.sh v2-events-tool
+          scripts/android-e2e.sh v2-usability
 
       - name: Upload screen recording and test logs
         if: always()
