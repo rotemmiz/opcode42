@@ -4,6 +4,7 @@ import dev.opcode42.core.model.AgentInfo
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.CommandInfo
 import dev.opcode42.core.model.FilePartInput
+import dev.opcode42.core.model.FormInfo
 import dev.opcode42.core.model.Message
 import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.Part
@@ -44,6 +45,7 @@ data class ChatSnapshot(
     val parts: Map<String, List<Part>> = emptyMap(),
     val optimistic: List<OptimisticMessage> = emptyList(),
     val permissions: List<PermissionRequest> = emptyList(),
+    val forms: List<FormInfo> = emptyList(),
     val questions: List<QuestionRequest> = emptyList(),
     val status: String = "idle",
     val retryAttempt: Int? = null,
@@ -52,6 +54,7 @@ data class ChatSnapshot(
     val completedTurns: Long = 0L,
     val turnError: String? = null,
     val inbox: List<SessionInboxItem> = emptyList(),
+    val connectionIdentity: Any? = null,
 )
 
 /**
@@ -138,7 +141,9 @@ class DefaultChatRepository @Inject constructor(
             messages = messages,
             parts = s.parts.filterValues { it.firstOrNull()?.sessionID == sessionId },
             optimistic = s.optimisticMessages[sessionId].orEmpty().filterNot { it.id in queuedIds },
-            permissions = s.permissions[sessionId] ?: emptyList(),
+            permissions = s.permissions[sessionId].orEmpty(),
+            forms = s.forms[sessionId].orEmpty(),
+            connectionIdentity = s.connectionIdentity,
             questions = s.questions[sessionId] ?: emptyList(),
             status = s.sessionStatus[sessionId] ?: "idle",
             retryAttempt = s.retryAttempts[sessionId],

@@ -21,6 +21,7 @@ class Opcode42Client @Inject constructor(
     private val catalog: V2Catalog = V2Catalog(transport),
 ) {
     val v2 = V2Client(transport)
+    val decisions = V2DecisionClient(transport)
 
     suspend fun discover(url: String, password: String?): ServerInfo = v2.discover(url, password)
 
@@ -189,26 +190,6 @@ class Opcode42Client @Inject constructor(
                 ?: emptyList()
         }
     }
-
-    // ─── Permission ───────────────────────────────────────────────────────────
-
-    suspend fun listPermissions(): List<PermissionRequest> = transport.get(
-        path = "/permission",
-        parse = { json ->
-            (json as? JsonArray)?.mapNotNull {
-                runCatching { Opcode42Json.decodeFromJsonElement(PermissionRequest.serializer(), it) }.getOrNull()
-            } ?: emptyList()
-        },
-    )
-
-    suspend fun replyPermission(requestId: String, reply: String, message: String? = null) =
-        transport.post(
-            path = "/permission/$requestId/reply",
-            body = buildJsonObject {
-                put("reply", reply)
-                if (message != null) put("message", message)
-            },
-        ) { _ -> Unit }
 
     // ─── Question ─────────────────────────────────────────────────────────────
 

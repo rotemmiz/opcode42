@@ -62,6 +62,9 @@ sealed class AppEvent {
     /** Permission / question */
     data class PermissionAsked(val permission: PermissionRequest) : AppEvent()
     data class PermissionReplied(val requestId: String) : AppEvent()
+    data class V2PermissionReplied(val sessionId: String, val requestId: String) : AppEvent()
+    data class V2FormCreated(val form: FormInfo) : AppEvent()
+    data class V2FormSettled(val sessionId: String, val formId: String) : AppEvent()
     data class QuestionAsked(val question: QuestionRequest) : AppEvent()
     data class QuestionReplied(val requestId: String) : AppEvent()
     data class QuestionRejected(val requestId: String) : AppEvent()
@@ -84,9 +87,10 @@ data class PermissionRequest(
     val metadata: JsonObject? = null,
     val always: List<String> = emptyList(),
     val tool: QuestionTool? = null,
+    val message: String? = null,
 ) {
     val title: String? get() = permission.takeIf { it.isNotBlank() }
-    val description: String? get() = patterns.joinToString(", ").takeIf { it.isNotBlank() }
+    val description: String? get() = message ?: patterns.joinToString(", ").takeIf { it.isNotBlank() }
 }
 
 @Serializable

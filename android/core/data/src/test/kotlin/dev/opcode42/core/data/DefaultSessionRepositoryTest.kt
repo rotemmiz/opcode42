@@ -3,13 +3,13 @@ package dev.opcode42.core.data
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.PermissionRequest
-import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.SessionBrowseFilter
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.sdk.BaseUrlProvider
 import dev.opcode42.core.sdk.HttpTransport
 import dev.opcode42.core.sdk.Opcode42Client
 import dev.opcode42.core.store.AppStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -213,62 +213,82 @@ class DefaultSessionRepositoryTest {
         return """{"data":{"id":"$id","title":"$title","location":{"directory":"/resolved"},"time":{"created":1$archiveField}}}"""
     }
 
-    @Test fun reconcilePending_replacesStoreWithDaemonTruth() = runTest {
-        // Seed the store with two pending permissions (as if two PermissionAsked SSE events
-        // had arrived). The daemon now reports only one of them — the stale request must be
-        // cleared (reconcile replaces, not merges).
-        store.dispatch(AppEvent.PermissionAsked(PermissionRequest(id = "per_1", sessionID = "ses_1", permission = "bash")))
-        store.dispatch(AppEvent.PermissionAsked(PermissionRequest(id = "per_2", sessionID = "ses_1", permission = "read")))
+    @Test fun reconcilePendingReplacesOnlyTheRequestedSessionsState() = runTest {
+        store.dispatch(AppEvent.PermissionAsked(PermissionRequest(id = "per_1", sessionID = "ses_1", permission = "read")))
+        store.dispatch(AppEvent.PermissionAsked(PermissionRequest(id = "per_2", sessionID = "ses_2", permission = "read")))
 
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl!!
-                return when {
-                    url.encodedPath == "/permission" -> MockResponse().setBody(
-                        """[{"id":"per_1","sessionID":"ses_1","permission":"bash","patterns":[],"always":[],"metadata":{}}]""",
-                    )
-                    url.encodedPath == "/question" -> MockResponse().setBody("[]")
-                    else -> MockResponse().setResponseCode(404)
-                }
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/session/ses_1/permission" -> json("""{"data":[]}""")
+                "/api/session/ses_1/form" -> json("""{"data":[{"id":"frm_1","title":"Continue","sessionID":"ses_1",
+                    "fields":[{"key":"note","type":"string"}]}]}""")
+                else -> MockResponse().setResponseCode(404)
             }
         }
 
-        val result = repo.reconcilePending()
-
-        assertTrue(result.isSuccess)
-        val perms = store.state.value.permissions
-        assertEquals(listOf("ses_1"), perms.keys.toList())
-        assertEquals(listOf("per_1"), perms["ses_1"]?.map { it.id })
+        assertTrue(repo.reconcilePending("ses_1").isSuccess)
+        assertTrue(store.state.value.permissions["ses_1"].orEmpty().isEmpty())
+        assertEquals("per_2", store.state.value.permissions.getValue("ses_2").single().id)
+        assertEquals("frm_1", store.state.value.forms.getValue("ses_1").single().id)
     }
 
-    @Test fun reconcilePending_survives404OnOneEndpoint() = runTest {
-        // An older daemon build 404s /permission; the reconcile must still run /question and
-        // dispatch its result. The failed call yields emptyList() via getOrDefault, so the
-        // permissions map is emptied (replace semantics), not left stale.
-        store.dispatch(AppEvent.PermissionAsked(PermissionRequest(id = "per_1", sessionID = "ses_1", permission = "bash")))
-        store.dispatch(AppEvent.QuestionAsked(QuestionRequest(id = "qst_1", sessionID = "ses_2")))
-
+    @Test fun failedPermissionReadDoesNotClearTheLastKnownPendingDecision() = runTest {
+        store.dispatch(AppEvent.PermissionAsked(PermissionRequest(id = "per_1", sessionID = "ses_1", permission = "read")))
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl!!
-                return when {
-                    url.encodedPath == "/permission" -> MockResponse().setResponseCode(404).setBody("not found")
-                    url.encodedPath == "/question" -> MockResponse().setBody(
-                        """[{"id":"qst_1","sessionID":"ses_2","questions":[{"question":"Continue?","header":"h","options":[{"label":"Yes"}]}]}]""",
-                    )
-                    else -> MockResponse().setResponseCode(404)
-                }
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/session/ses_1/form" -> json("""{"data":[]}""")
+                else -> MockResponse().setResponseCode(503)
             }
         }
 
-        val result = repo.reconcilePending()
-
-        assertTrue(result.isSuccess)
-        // permissions: the 404 → emptyList() → replace empties the map (stale per_1 is gone).
-        assertTrue(store.state.value.permissions.isEmpty())
-        // questions: /question succeeded → the daemon's list replaces the store's map.
-        val qs = store.state.value.questions
-        assertEquals(listOf("ses_2"), qs.keys.toList())
-        assertEquals(listOf("qst_1"), qs["ses_2"]?.map { it.id })
+        assertTrue(repo.reconcilePending("ses_1").isFailure)
+        assertEquals("per_1", store.state.value.permissions.getValue("ses_1").single().id)
     }
+    @Test fun pendingReadMergesDistinctStreamEventsAndDoesNotDuplicateAPermission() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val response = CompletableDeferred<Unit>()
+        val old = PermissionRequest(id = "per_old", sessionID = "ses_1", permission = "read")
+        val pending = PermissionRequest(id = "per_pending", sessionID = "ses_1", permission = "write")
+        val streamed = PermissionRequest(id = "per_new", sessionID = "ses_1", permission = "read")
+        val read = launch {
+            store.refreshPermissions("ses_1", null) {
+                started.complete(Unit)
+                response.await()
+                listOf(old, pending, streamed)
+            }
+        }
+
+        started.await()
+        store.dispatch(AppEvent.PermissionAsked(streamed))
+        store.dispatch(AppEvent.V2PermissionReplied("ses_1", "per_old"))
+        response.complete(Unit)
+        read.join()
+        store.dispatch(AppEvent.PermissionAsked(streamed))
+
+        assertEquals(listOf(pending, streamed), store.state.value.permissions.getValue("ses_1"))
+    }
+
+    @Test fun staleRenderedDecisionCannotPostToTheNewConnection() = runTest {
+        val previousConnection = Any()
+        val answer = kotlinx.serialization.json.buildJsonObject {}
+        assertTrue(repo.replyPermission(previousConnection, "ses_1", "per_1", "always").isFailure)
+        assertTrue(repo.replyForm(previousConnection, "ses_1", "frm_1", answer).isFailure)
+        assertTrue(repo.cancelForm(previousConnection, "ses_1", "frm_1").isFailure)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun reconnectClearsSettledRailPermissionsFromTheLocation() = runTest {
+        val id = "ses_unopened"
+        store.dispatch(AppEvent.SessionUpdated(Session(id = id, directory = "/work")))
+        store.dispatch(AppEvent.PermissionAsked(PermissionRequest(id = "per_old", sessionID = id, permission = "read")))
+        server.enqueue(json("""{"location":{"directory":"/work"},"data":[]}"""))
+
+        assertTrue(repo.reconcileRailPermissions("/work").isSuccess)
+
+        val request = server.takeRequest()
+        assertEquals("/api/permission/request", request.requestUrl?.encodedPath)
+        assertEquals("/work", request.requestUrl?.queryParameter("location[directory]"))
+        assertTrue(store.state.value.permissions[id].orEmpty().isEmpty())
+    }
+
 }

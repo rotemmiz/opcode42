@@ -303,7 +303,9 @@ fun AdaptiveChatScreen(
                 onShowArchived = sessionListViewModel::setShowArchived,
                 onFork = forkSession,
                 onDelete = deleteSession,
-                onReplyPermission = { id, reply -> sessionListViewModel.replyPermission(id, reply) },
+                onReplyPermission = { connection, sessionId, requestId, reply ->
+                    sessionListViewModel.replyPermission(connection, sessionId, requestId, reply)
+                },
                 onReplyQuestion = { id, answers ->
                     sessionListViewModel.replyQuestion(id, answers)
                 },
@@ -555,7 +557,7 @@ internal fun NavRailPane(
     onShowArchived: (Boolean) -> Unit,
     onFork: (String) -> Unit,
     onDelete: (String) -> Unit,
-    onReplyPermission: (String, String) -> Unit,
+    onReplyPermission: (Any?, String, String, String) -> Unit,
     onReplyQuestion: (String, List<List<String>>) -> Unit,
     onSkipQuestion: (String) -> Unit,
     onCollapse: () -> Unit,

@@ -75,6 +75,7 @@ data class SessionListUiState(
     val statuses: Map<String, String> = emptyMap(),
     /** sessionID → first pending permission request, for inline Approve/Deny in the menu. */
     val pendingPermissions: Map<String, PermissionRequest> = emptyMap(),
+    val decisionConnection: Any? = null,
     /** sessionID → first pending question, for an inline reply field in the menu. */
     val pendingQuestions: Map<String, QuestionRequest> = emptyMap(),
     /**
@@ -257,7 +258,11 @@ class SessionListViewModel @Inject constructor(
             projectSessionList(
                 SessionInputs(inputs.sessions, inputs.status, inputs.permissions, inputs.questions),
                 showArchived, query, filter,
-            ).copy(projects = inputs.projects, hasMore = inputs.hasMore)
+            ).copy(
+                projects = inputs.projects,
+                hasMore = inputs.hasMore,
+                decisionConnection = inputs.connectionIdentity,
+            )
         }.combine(location) { projected, selection ->
             projected.copy(location = selection)
         }.combine(_status) { projected, status ->
@@ -281,6 +286,7 @@ class SessionListViewModel @Inject constructor(
             connectionProvider.activeFlow.collect { active ->
                 workspaceJob?.cancel()
                 loadJob?.cancel()
+                permissionsJob?.cancel()
                 _status.value = ListStatus()
                 _query.value = ""
                 _filter.value = SessionFilter.All
@@ -299,7 +305,11 @@ class SessionListViewModel @Inject constructor(
                 val generation = connectionProvider.active?.generation ?: return@collect
                 val reconnect = connectedGeneration === generation
                 connectedGeneration = generation
-                if (reconnect || _status.value.error != null) loadSessions()
+                if (reconnect || _status.value.error != null) {
+                    loadSessions()
+                } else {
+                    refreshRailPermissions()
+                }
             }
         }
     }
@@ -367,6 +377,16 @@ class SessionListViewModel @Inject constructor(
                 fetchSessions(append)
             }
             _status.value = ListStatus(error = result.exceptionOrNull()?.toUserMessage())
+            if (result.isSuccess) refreshRailPermissions()
+        }
+    }
+
+    private var permissionsJob: Job? = null
+
+    private fun refreshRailPermissions() {
+        permissionsJob?.cancel()
+        permissionsJob = viewModelScope.launch {
+            sessionRepo.reconcileRailPermissions(location.value.resolvedDirectory)
         }
     }
 
@@ -441,10 +461,13 @@ class SessionListViewModel @Inject constructor(
     // opening it. The store maps drop the request on the *Replied/*Rejected event.
 
     /** Approve or deny a session's pending permission from the menu. */
-    fun replyPermission(requestId: String, reply: String, message: String? = null) {
+    fun replyPermission(connectionIdentity: Any?, sessionId: String, requestId: String, reply: String) {
         viewModelScope.launch {
-            sessionRepo.replyPermission(requestId, reply, message)
-                .onFailure { if (!it.isNotFound()) emitError("reply", it) }
+            sessionRepo.replyPermission(connectionIdentity, sessionId, requestId, reply)
+                .onFailure {
+                    if (it.isNotFound()) sessionRepo.reconcilePending(sessionId)
+                    else emitError("reply", it)
+                }
         }
     }
 

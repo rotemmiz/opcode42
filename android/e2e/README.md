@@ -20,6 +20,8 @@ Use `scripts/android-e2e.sh v2-stream` with the same environment and Go installe
 
 Use `scripts/android-e2e.sh v2-catalog` with the same environment and Go installed to verify the chat pickers. The APK opens a seeded session, selects the named model, variant, and agent, and sends one prompt to the local scripted provider. The test reads the session and completed assistant message from OpenCode to verify all three selections, the reply, and token usage.
 
+Use `scripts/android-e2e.sh v2-decisions` with the same OpenCode archive and device configuration to exercise forms and permissions on two release servers. The fixture seeds matching session, form, and permission IDs through the captured native APIs, with different form labels and permission resources. The APK submits a typed answer and saves an approval on the first endpoint, then switches to the second endpoint with a form still pending on the first. Server reads verify that cancelling the corresponding form and denying the permission on the second endpoint preserve the first endpoint’s pending form and saved approval. While the second session stays open, the test posts a new form through the native API and the APK receives it through SSE, copies an external link, and submits a verified acknowledgment.
+
 The API 35 Android E2E workflow gates the V2 connection, read, session-management, and streaming journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
 
 ## Historical V1 fixture suite
