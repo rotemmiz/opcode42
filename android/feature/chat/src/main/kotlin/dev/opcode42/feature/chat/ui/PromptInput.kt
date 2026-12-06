@@ -4,7 +4,6 @@ import dev.opcode42.core.design.theme.*
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,6 +52,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -69,29 +69,8 @@ import dev.opcode42.core.model.ServerFileSuggestion
 import dev.opcode42.feature.chat.commands.PaletteEntry
 import dev.opcode42.feature.chat.commands.filterByQuery
 import dev.opcode42.feature.chat.commands.parseSlashCommand
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
-import java.util.UUID
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-private const val MAX_FILE_BYTES = 10 * 1024 * 1024  // 10 MB OOM guard
-private const val MAX_PALETTE_ROWS = 20               // panel scrolls past this
-
-/** Bundles a file part with the human-readable name shown in the chip. */
-private data class PendingAttachment(val part: FilePartInput, val name: String, val id: UUID = UUID.randomUUID())
-
-private fun InputStream.readAttachment(): ByteArray? {
-    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-    val output = ByteArrayOutputStream()
-    while (output.size() <= MAX_FILE_BYTES) {
-        val count = read(buffer, 0, minOf(buffer.size, MAX_FILE_BYTES - output.size() + 1))
-        if (count < 0) return output.toByteArray()
-        output.write(buffer, 0, count)
-    }
-    return null
-}
+private const val MAX_PALETTE_ROWS = 20
 
 // Trailing @-mention token at the caret end: "see @src/ht" → "src/ht".
 private val MentionRegex = Regex("""(?:^|\s)@(\S*)$""")
@@ -107,7 +86,9 @@ internal fun mergeTranscript(base: String, spoken: String): String =
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PromptInput(
+internal fun PromptInput(
+    draft: PromptDraft,
+    onPickAttachment: () -> Unit,
     onSend: (String, List<FilePartInput>, () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
@@ -119,18 +100,15 @@ fun PromptInput(
     workspaceScope: Any? = null,
     externalDraft: String? = null,
     onExternalDraftConsumed: () -> Unit = {},
-    onDraftChanged: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    var text by remember { mutableStateOf("") }
-    var mentions by remember(workspaceScope) { mutableStateOf<List<ServerMention>>(emptyList()) }
-    fun updateText(updated: String) {
-        mentions = updateServerMentions(text, updated, mentions)
-        text = updated
-    }
-    var pendingAttachments by remember { mutableStateOf<List<PendingAttachment>>(emptyList()) }
+    SideEffect { draft.bindWorkspace(workspaceScope) }
+    val text = draft.field.text
+    val mentions = draft.mentions(workspaceScope)
+    val pendingAttachments = draft.attachments
+    fun updateText(updated: String) = draft.edit(draft.field.copy(
+        text = updated, selection = TextRange(updated.length), composition = null,
+    ), workspaceScope)
     // `baseText` advances as each utterance is finalized: live partials append to
     // it, then the final commits and becomes the new anchor for the next utterance.
     // `preDictationText` is the field as it was before the mic was tapped — what
@@ -143,17 +121,12 @@ fun PromptInput(
     // the caller via onExternalDraftConsumed so a fresh value can be set later.
     LaunchedEffect(externalDraft) {
         if (externalDraft != null) {
-            mentions = emptyList()
-            text = externalDraft
+            draft.updateMentions(workspaceScope, emptyList())
+            updateText(externalDraft)
             baseText = externalDraft
             onExternalDraftConsumed()
         }
     }
-    // Mirror the field into the host so the StashSheet can stash the current draft.
-    // SideEffect (not LaunchedEffect) avoids cancelling/restarting a coroutine on
-    // every backspace; the host must treat this as a non-observing write.
-    SideEffect { onDraftChanged(text) }
-
     // `/cmd` (and `/cmd args…`) is active while the text starts with a slash and
     // has no newline. The command name (before the first space) drives palette
     // filtering; the remainder becomes the args string passed to runCommand.
@@ -176,36 +149,6 @@ fun PromptInput(
             currentSearch(mentionQuery)
         } else {
             emptyList()
-        }
-    }
-
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch(Dispatchers.IO) {
-            val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-            val stream = context.contentResolver.openInputStream(uri) ?: return@launch
-            val bytes = stream.use { it.readAttachment() }
-            if (bytes == null) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Attachments must be 10 MB or smaller", Toast.LENGTH_SHORT).show()
-                }
-                return@launch
-            }
-            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            val dataUrl = "data:$mime;base64,$b64"
-            val name = context.contentResolver.query(
-                uri,
-                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                null, null, null,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            } ?: uri.lastPathSegment ?: "file"
-
-            withContext(Dispatchers.Main) {
-                pendingAttachments = pendingAttachments + PendingAttachment(
-                    FilePartInput(mime = mime, url = dataUrl, name = name), name,
-                )
-            }
         }
     }
 
@@ -275,7 +218,8 @@ fun PromptInput(
                     val start = match.range.first + (match.value.length - match.value.trimStart().length)
                     val token = "@${file.path}"
                     updateText(text.substring(0, start) + token + " ")
-                    mentions = mentions + ServerMention(file, start until start + token.length)
+                    draft.updateMentions(workspaceScope, draft.mentions(workspaceScope) +
+                        ServerMention(file, start until start + token.length))
                 },
             )
             enabled && filteredCommands.isNotEmpty() -> CommandPanel(
@@ -287,8 +231,8 @@ fun PromptInput(
                     val argumentStart = sentText.length - slashArgs.length
                     val referenced = mentions.mapNotNull { it.attachment(sentText, argumentStart) }
                     onPickEntry(entry, slashArgs, sentFiles.map { it.part } + referenced) {
-                        if (text == sentText) updateText("")
-                        if (entry is PaletteEntry.Daemon) pendingAttachments = pendingAttachments - sentFiles.toSet()
+                        if (draft.field.text == sentText) updateText("")
+                        if (entry is PaletteEntry.Daemon) draft.attachments = draft.attachments - sentFiles.toSet()
                     }
                 },
             )
@@ -303,13 +247,11 @@ fun PromptInput(
                 itemsIndexed(
                     pendingAttachments,
                     key = { _, att -> att.id.toString() },
-                ) { idx, att ->
+                ) { _, att ->
                     AttachmentChip(
                         name = att.name,
                         onRemove = {
-                            pendingAttachments = pendingAttachments
-                                .toMutableList()
-                                .also { it.removeAt(idx) }
+                            draft.attachments = draft.attachments.filterNot { it.id == att.id }
                         },
                     )
                 }
@@ -344,7 +286,7 @@ fun PromptInput(
         ) {
             // Leading: + (attach) — default 48dp IconButton, vertically centered.
             IconButton(
-                onClick = { filePicker.launch("*/*") },
+                onClick = onPickAttachment,
                 enabled = enabled,
                 modifier = Modifier.size(48.dp),
             ) {
@@ -359,8 +301,8 @@ fun PromptInput(
             // Text field — fills the remaining width; top-aligned so wrapped lines
             // grow upward while the icon row stays anchored at the bottom.
             BasicTextField(
-                value = text,
-                onValueChange = ::updateText,
+                value = draft.field,
+                onValueChange = { draft.edit(it, workspaceScope) },
                 modifier = Modifier
                     .weight(1f)
                     .testTag("chat-prompt")
@@ -444,8 +386,8 @@ fun PromptInput(
                             val leading = sentText.length - sentText.trimStart().length
                             val referenced = mentions.mapNotNull { it.attachment(sentText, leading) }
                             onSend(sentText.trim(), sentFiles.map { it.part } + referenced) {
-                                if (text == sentText) updateText("")
-                                pendingAttachments = pendingAttachments - sentFiles.toSet()
+                                if (draft.field.text == sentText) updateText("")
+                                draft.attachments = draft.attachments - sentFiles.toSet()
                             }
                         }
                     },

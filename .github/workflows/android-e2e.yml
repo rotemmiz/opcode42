@@ -135,6 +135,7 @@ jobs:
           scripts/android-e2e.sh v2-pty
           scripts/android-e2e.sh v2-persistent-pty
           scripts/android-e2e.sh v2-push
+          scripts/android-e2e.sh v2-media
 
       - name: Upload screen recording and test logs
         if: always()

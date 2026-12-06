@@ -283,13 +283,13 @@ def start_push_fixture(stack, binary, config, state, output, fixture):
     return ports
 
 
-def start_stream_fixture(stack, binary, config, state, output, fixture, *, profile):
+def start_stream_fixture(stack, binary, config, state, output, fixture, *, profile="stream", image_sha256=None):
     from v2_scripted_model import WORKLOAD, scripted_model
 
     catalog = profile == "catalog"
     delays = CATALOG_DELAYS_MS if catalog else STREAM_DELAYS_MS
     model = stack.enter_context(scripted_model(
-        state / "provider", output / "provider.log", chunk_delays_ms=delays,
+        state / "provider", output / "provider.log", chunk_delays_ms=delays, image_sha256=image_sha256,
     ))
     if catalog:
         configure_catalog(model)
@@ -387,6 +387,41 @@ def start_decisions_fixture(stack, binary, config, state, output, fixture):
     return ports
 
 
+def start_media_fixture(stack, binary, config, state, output, fixture):
+    image = Path(__file__).resolve().parents[1] / "app" / "src" / "androidTest" / "assets" / "v2-media-fixture.png"
+    digest = sha256(image)
+    port, secondary = start_stream_fixture(stack, binary, config, state, output, fixture, image_sha256=digest)
+    project = fixture["stream"]["project"]
+    rotation_session = "ses_android_media_rotation"
+    transcript = {
+        "info": {
+            "id": rotation_session,
+            "projectID": project["id"],
+            "title": "Android rotation fixture",
+            "location": {"directory": project["canonical"]},
+            "cost": 0,
+            "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+            "time": {"created": TIMESTAMP, "updated": TIMESTAMP + PAGE_SIZE},
+        },
+        "messages": [
+            {
+                "id": f"msg_android_rotation_{index:02}",
+                "type": "user",
+                "text": f"Rotation transcript {index:02}\nFollow the stable scroll anchor across display rotation.",
+                "files": [],
+                "time": {"created": TIMESTAMP + index},
+            }
+            for index in range(1, PAGE_SIZE + 1)
+        ],
+    }
+    request(port, "POST", "/api/experimental/session/import", transcript)
+    history = request(port, "GET", f"/api/session/{rotation_session}/message?limit={PAGE_SIZE}&order=asc")["data"]
+    if [entry["id"] for entry in history] != [entry["id"] for entry in transcript["messages"]]:
+        raise RuntimeError("The rotation fixture history was not preserved")
+    fixture["media"] = {"image_sha256": digest, "image_mime_type": "image/png", "rotation_session": rotation_session}
+    return port, secondary
+
+
 def stop(signum, frame):
     raise SystemExit(0)
 
@@ -395,7 +430,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oracle_file", type=Path, help="pinned release archive or verified release binary")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--profile", choices=("read", "stream", "catalog", "decisions", "workspace", "push"), default="read")
+    parser.add_argument("--profile", choices=("read", "stream", "catalog", "decisions", "workspace", "push", "media"), default="read")
     parser.add_argument("--verify-workspace", action="store_true", help="Run the workspace recipe on the host without a device")
     args = parser.parse_args()
     if args.verify_workspace and args.profile != "workspace":
@@ -427,6 +462,8 @@ def main():
             primary, secondary = start_decisions_fixture(stack, binary, oracle["capture"], state, output, fixture)
         elif args.profile == "push":
             primary, secondary = start_push_fixture(stack, binary, oracle["capture"], state, output, fixture)
+        elif args.profile == "media":
+            primary, secondary = start_media_fixture(stack, binary, oracle["capture"], state, output, fixture)
         else:
             primary, secondary = start_stream_fixture(
                 stack, binary, oracle["capture"], state, output, fixture, profile=args.profile,

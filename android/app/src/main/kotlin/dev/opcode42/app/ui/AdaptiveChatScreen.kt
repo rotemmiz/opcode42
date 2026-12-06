@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +32,7 @@ import androidx.compose.material3.*
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -188,6 +190,10 @@ fun AdaptiveChatScreen(
     val sessionListState by sessionListViewModel.uiState.collectAsStateWithLifecycle()
     val chatUiState by chatViewModel.uiState.collectAsStateWithLifecycle()
     val chatCommands by chatViewModel.commands.collectAsStateWithLifecycle()
+    // Both rail layouts host the same transcript at different composition locations.
+    val transcriptState = rememberLazyListState()
+    val stickToBottom = rememberSaveable(sessionId) { mutableStateOf(true) }
+    val pickAttachment = rememberPromptAttachmentPicker(chatViewModel)
 
     // A tapped CHANGES row opens the diff viewer for that file; null = closed.
     var openDiff by remember { mutableStateOf<SnapshotFileDiff?>(null) }
@@ -393,6 +399,9 @@ fun AdaptiveChatScreen(
     val chat: @Composable (infoContent: (@Composable () -> Unit)?) -> Unit = { infoContent ->
         ChatScreen(
             sessionId = sessionId,
+            listState = transcriptState,
+            onPickAttachment = pickAttachment,
+            stickToBottom = stickToBottom,
             onOpenTerminal = onOpenTerminal,
             onOpenPersistentTerminal = onOpenPersistentTerminal,
             onNavigateToSession = { id ->
@@ -424,6 +433,12 @@ fun AdaptiveChatScreen(
             infoPanelWidth = infoPanelWidth(layout),
             viewModel = chatViewModel,
         )
+    }
+
+    // Moving the chat between rail layouts retains the editor and its focus target.
+    val currentChat by rememberUpdatedState(chat)
+    val movableChat = remember {
+        movableContentOf<(@Composable () -> Unit)?> { info -> currentChat(info) }
     }
 
     // The inline rail: a single pane that MORPHS between the open 220dp rail and the
@@ -506,7 +521,7 @@ fun AdaptiveChatScreen(
                             )
                         },
                 ) {
-                    chat(null)
+                    movableChat(null)
                 }
             }
             // Wider windows: the sessions rail sits BESIDE the chat (outside it), so the
@@ -526,7 +541,7 @@ fun AdaptiveChatScreen(
                     label = "chatSwap",
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) { _ ->
-                    chat(infoSlot)
+                    movableChat(infoSlot)
                 }
             }
         }

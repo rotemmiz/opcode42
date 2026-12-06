@@ -1,5 +1,7 @@
 package dev.opcode42.feature.chat
 
+import android.content.ContentResolver
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,6 +15,8 @@ import dev.opcode42.core.sdk.HttpException
 import dev.opcode42.core.store.ConnectionState
 import dev.opcode42.core.store.OptimisticMessage
 import dev.opcode42.feature.chat.data.StashStore
+import dev.opcode42.feature.chat.ui.PromptDraft
+import dev.opcode42.feature.chat.ui.readPromptAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
@@ -21,11 +25,13 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
 import java.util.UUID
 import javax.inject.Inject
 
@@ -102,6 +108,23 @@ class ChatViewModel @Inject constructor(
 
     /** Local-only stash store, exposed for the `/stash` sheet to read/write drafts. */
     val stash: StashStore = stashStore
+
+    // Keep unsent attachment bytes and editing state in memory for this navigation entry.
+    internal val composerDraft = PromptDraft()
+    internal var lastAnnouncedForm: Pair<Any?, String>? = null
+
+    internal fun attachFile(resolver: ContentResolver, uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val attachment = withContext(Dispatchers.IO) { readPromptAttachment(resolver, uri) }
+                composerDraft.attachments += attachment
+            } catch (cause: IOException) {
+                _events.trySend(ChatEvent.ShowError(cause.message ?: "Could not read the attachment."))
+            } catch (_: SecurityException) {
+                _events.trySend(ChatEvent.ShowError("Permission to read the attachment was lost."))
+            }
+        }
+    }
 
     private val sessionId: String = checkNotNull(savedStateHandle["sessionId"])
 

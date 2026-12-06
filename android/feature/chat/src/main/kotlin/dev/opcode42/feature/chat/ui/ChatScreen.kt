@@ -12,8 +12,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Unarchive
@@ -74,6 +74,8 @@ import kotlinx.coroutines.delay
 @Composable
 fun ChatScreen(
     sessionId: String,
+    listState: LazyListState,
+    stickToBottom: MutableState<Boolean>,
     onRenameSession: (String) -> Unit,
     onForkSession: () -> Unit,
     onArchiveSession: () -> Unit,
@@ -100,6 +102,7 @@ fun ChatScreen(
     sessionMutationInProgress: Boolean = false,
     onExportTranscript: () -> Unit = {},
     infoPanelWidth: androidx.compose.ui.unit.Dp = 320.dp,
+    onPickAttachment: () -> Unit,
     /**
      * Multi-pane sidebar slot: when [infoContent] is non-null the chat hosts the context
      * sidebar inside its own Scaffold content, so the top bar spans the chat area (stream
@@ -130,7 +133,6 @@ fun ChatScreen(
     val selectedAgent by viewModel.selectedAgent.collectAsStateWithLifecycle()
     val selectedVariant by viewModel.selectedVariant.collectAsStateWithLifecycle()
     val currentModelVariants by viewModel.currentModelVariants.collectAsStateWithLifecycle()
-    val listState = rememberLazyListState()
 
     val animatedWidth by androidx.compose.animation.core.animateDpAsState(
         targetValue = if (infoContent != null && infoPanelOpen) infoPanelWidth else 0.dp,
@@ -162,8 +164,7 @@ fun ChatScreen(
     //  3. Scrolling up moves off index 0 and stops the snap; returning to the bottom resumes
     //     it. Only user drags/flings reach onPostScroll — our snap does not — so new content
     //     never overrides where the user scrolled to.
-    val stickToBottom = remember(uiState.session?.id) { mutableStateOf(true) }
-    val autoScrollConnection = remember(stickToBottom) {
+    val autoScrollConnection = remember(listState, stickToBottom) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 stickToBottom.value =
@@ -172,11 +173,7 @@ fun ChatScreen(
             }
         }
     }
-    // Key on stickToBottom (not listState): it is re-created — and reset to true — when the
-    // session id changes (including the initial null → id transition), so the collector must
-    // relaunch to read the live state object. Keying on the stable listState would freeze this
-    // coroutine onto the first state instance, so scroll-up could never stop the snap.
-    LaunchedEffect(stickToBottom) {
+    LaunchedEffect(listState, stickToBottom) {
         snapshotFlow { uiState.messages.size + uiState.optimisticMessages.size }
             .collect { if (stickToBottom.value) listState.scrollToItem(0) }
     }
@@ -190,8 +187,10 @@ fun ChatScreen(
     val replyingForm by viewModel.replyingForm.collectAsStateWithLifecycle()
     val replyingPermission by viewModel.replyingPermission.collectAsStateWithLifecycle()
 
-    LaunchedEffect(pendingForm?.id) {
-        if (pendingForm != null) {
+    LaunchedEffect(decisionConnection, pendingForm?.id) {
+        val form = pendingForm?.let { decisionConnection to it.id }
+        if (form != null && form != viewModel.lastAnnouncedForm) {
+            viewModel.lastAnnouncedForm = form
             stickToBottom.value = true
             listState.requestScrollToItem(0)
         }
@@ -229,10 +228,7 @@ fun ChatScreen(
     var diffTurn by remember { mutableStateOf<String?>(null) }
     var showTimelineSheet by remember { mutableStateOf(false) }
     var showStashSheet by remember { mutableStateOf(false) }
-    // Mirrored from PromptInput for StashSheet "Add current". Held WITHOUT `by`
-    // so typing never invalidates ChatScreen — the provider is only read inside
-    // the sheet's click handler (same pattern as AdaptiveChatScreen's railProgress).
-    val composerDraft = remember { mutableStateOf("") }
+    val composerDraft = viewModel.composerDraft
     // Outbound channel: a draft loaded from the StashSheet flows back into the
     // composer. Cleared (→ null) by PromptInput once applied.
     var stashLoadDraft by remember { mutableStateOf<String?>(null) }
@@ -338,6 +334,8 @@ fun ChatScreen(
                 }
             }
             PromptInput(
+                draft = composerDraft,
+                onPickAttachment = onPickAttachment,
                 onSend = { text, attachments, accepted ->
                     viewModel.sendPrompt(text, attachments, draftDirectory, onAccepted = accepted)
                 },
@@ -361,7 +359,6 @@ fun ChatScreen(
                 },
                 externalDraft = stashLoadDraft,
                 onExternalDraftConsumed = { stashLoadDraft = null },
-                onDraftChanged = { composerDraft.value = it },
             )
         }
     }
@@ -898,7 +895,7 @@ fun ChatScreen(
         if (showStashSheet) {
             StashSheet(
                 store = viewModel.stash,
-                composerDraftProvider = { composerDraft.value },
+                composerDraftProvider = { composerDraft.field.text },
                 onLoad = { draft -> stashLoadDraft = draft },
                 onDismiss = { showStashSheet = false },
             )
