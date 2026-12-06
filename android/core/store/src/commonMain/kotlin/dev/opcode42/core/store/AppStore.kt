@@ -87,6 +87,8 @@ class AppStore {
             permissions = current.permissions - deleted,
             forms = current.forms - deleted,
             questions = current.questions - deleted,
+            revertRevisions = current.revertRevisions - deleted,
+            historyEpochs = current.historyEpochs - deleted,
             historyCursors = current.historyCursors - deleted,
             sessionStatus = current.sessionStatus - deleted,
             retryAttempts = current.retryAttempts - deleted,

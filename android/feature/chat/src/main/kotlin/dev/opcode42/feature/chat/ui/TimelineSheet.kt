@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
@@ -37,35 +38,32 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.opcode42.core.model.Message
+import dev.opcode42.core.model.SessionRevert
 import dev.opcode42.core.model.Part
 import dev.opcode42.core.model.TextPart
 
-/**
- * The `/timeline` sheet — lists the session's turns (user + assistant) oldest→newest
- * with a "Revert to here" action per row. Revert undoes a message's effects and
- * restores the prior session state (`POST /session/{id}/revert`, openapi
- * `session.revert`); the server returns the updated [dev.opcode42.core.model.Session],
- * which the caller applies to the store and then reloads the message list.
- *
- * The preview text is the turn's [TextPart]s joined (tool calls and patch parts are
- * omitted — the timeline is a turn-level navigator, not a transcript), end-ellipsized
- * so the start of the prompt stays visible. A confirmation dialog guards the revert
- * (it truncates the session); the caller dismisses the sheet on confirm.
- */
+/** Review one turn's changes or stage a revert at a user message boundary. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TimelineSheet(
     messages: List<Message>,
-    onRevert: (messageId: String) -> Unit,
+    staged: SessionRevert?,
+    reverting: Boolean,
+    onStageRevert: (messageId: String, files: Boolean) -> Unit,
+    onClearRevert: (SessionRevert) -> Unit,
+    onCommitRevert: (SessionRevert) -> Unit,
+    onShowDiff: (messageId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val rows = remember(messages) {
         messages
-            .filter { it.role == "user" || it.role == "assistant" }
+            .filter { it.role == "user" }
             .sortedBy { it.time.created }
     }
     var pendingRevert by remember { mutableStateOf<Message?>(null) }
+    var includeFiles by remember { mutableStateOf(true) }
+    var confirmingCommit by remember { mutableStateOf<SessionRevert?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -90,6 +88,17 @@ fun TimelineSheet(
                 color = OnSurfaceFaint,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
             )
+            if (staged != null) {
+                Text(
+                    text = "Revert staged",
+                    color = OnSurface,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+                Row(Modifier.padding(horizontal = 8.dp)) {
+                    TextButton(onClick = { onClearRevert(staged) }, enabled = !reverting) { Text("Clear revert") }
+                    TextButton(onClick = { confirmingCommit = staged }, enabled = !reverting) { Text("Commit revert") }
+                }
+            }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -99,7 +108,12 @@ fun TimelineSheet(
                 items(rows, key = { it.id }) { msg ->
                     TimelineRow(
                         message = msg,
-                        onRevert = { pendingRevert = msg },
+                        canStage = staged == null && !reverting,
+                        onRevert = {
+                            includeFiles = true
+                            pendingRevert = msg
+                        },
+                        onShowDiff = { onShowDiff(msg.id) },
                     )
                     HorizontalDivider(color = Hairline)
                 }
@@ -111,33 +125,54 @@ fun TimelineSheet(
         AlertDialog(
             onDismissRequest = { pendingRevert = null },
             containerColor = SurfaceContainerHigh,
-            title = { Text("Revert to here", color = OnSurface, fontWeight = FontWeight.SemiBold) },
+            title = { Text("Stage revert", color = OnSurface, fontWeight = FontWeight.SemiBold) },
             text = {
-                Text(
-                    text = "Revert this session to this turn? Everything after it will be undone.",
-                    color = OnSurfaceVariant,
-                    fontSize = 13.sp,
-                )
+                Column {
+                    Text("Review or clear the staged revert before committing it.")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = includeFiles, onCheckedChange = { includeFiles = it })
+                        Text("Restore files changed by these turns")
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         pendingRevert = null
-                        onRevert(target.id)
+                        onStageRevert(target.id, includeFiles)
                     },
-                ) { Text("Revert", color = Error) }
+                ) { Text("Stage", color = Error) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingRevert = null }) { Text("Cancel", color = OnSurfaceVariant) }
             },
         )
     }
+    confirmingCommit?.let { confirmed ->
+        AlertDialog(
+            onDismissRequest = { confirmingCommit = null },
+            title = { Text("Commit staged revert") },
+            text = { Text("Remove the selected turn and all later turns from this session?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmingCommit = null
+                    onCommitRevert(confirmed)
+                }) { Text("Commit", color = Error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingCommit = null }) { Text("Cancel") }
+            },
+        )
+    }
+
 }
 
 @Composable
 private fun TimelineRow(
     message: Message,
+    canStage: Boolean,
     onRevert: () -> Unit,
+    onShowDiff: () -> Unit,
 ) {
     val preview = remember(message.parts) { previewText(message.parts) }
     val isUser = message.role == "user"
@@ -188,16 +223,10 @@ private fun TimelineRow(
                 )
             }
         }
-        Text(
-            text = "Revert to here",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = LinkCyan,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onRevert)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-        )
+        Column {
+            TextButton(onClick = onShowDiff) { Text("Changes") }
+            TextButton(onClick = onRevert, enabled = canStage) { Text("Revert to here") }
+        }
     }
 }
 

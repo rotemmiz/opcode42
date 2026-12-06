@@ -26,6 +26,11 @@ sealed class AppEvent {
     /** Session */
     data class SessionUpdated(val session: Session) : AppEvent()
     data class SessionRemoved(val sessionId: String) : AppEvent()
+    data class V2RevertChanged(
+        val sessionId: String,
+        val staged: SessionRevert? = null,
+        val committed: Boolean = false,
+    ) : AppEvent()
     data class SessionStatus(val sessionId: String, val status: String, val retryAttempt: Int? = null) : AppEvent()
 
     data class V2InboxEnqueued(val item: SessionInboxItem) : AppEvent()

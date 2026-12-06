@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Difference
+import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material3.*
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
@@ -206,6 +207,16 @@ fun AdaptiveChatScreen(
     LaunchedEffect(sessionListState.error) {
         sessionListState.error?.let { sessionSnackbar.showSnackbar(it) }
     }
+    val transcriptTransfer = rememberTranscriptTransfer(
+        connectionIdentity = sessionListViewModel::transcriptConnectionIdentity,
+        exportTranscript = sessionListViewModel::exportTranscript,
+        importTranscript = sessionListViewModel::importTranscript,
+        onImported = { session ->
+            sessionListViewModel.loadSessions()
+            onNavigateToSession(session.id)
+        },
+        onError = { sessionSnackbar.showSnackbar(it) },
+    )
 
     val windowSize = currentWindowAdaptiveInfo().windowSizeClass
     val layout = remember(windowSize.windowWidthSizeClass, windowSize.windowHeightSizeClass) {
@@ -310,6 +321,11 @@ fun AdaptiveChatScreen(
                     sessionListViewModel.replyQuestion(id, answers)
                 },
                 onSkipQuestion = sessionListViewModel::rejectQuestion,
+                onImportTranscript = {
+                    val location = sessionListState.location
+                    transcriptTransfer.openImport(location.resolvedDirectory ?: location.directoryToResolve)
+                },
+                transcriptTransferBusy = transcriptTransfer.busy,
                 onCollapse = onCollapse,
                 onExpand = onExpand,
                 // Dismiss the menu first (closes the overlay drawer / collapses a non-persistent
@@ -386,6 +402,7 @@ fun AdaptiveChatScreen(
             onArchiveSession = { archiveSession(sessionId) },
             onRestoreSession = { sessionListViewModel.restoreSession(sessionId) },
             onDeleteSession = { deleteSession(sessionId) },
+            onExportTranscript = { transcriptTransfer.share(sessionId) },
             sessionMutationInProgress = sessionId in sessionListState.mutatingSessions,
             draftDirectory = sessionListState.location.resolvedDirectory,
             draftLocationPending = sessionListState.location.needsResolution,
@@ -560,6 +577,8 @@ internal fun NavRailPane(
     onReplyPermission: (Any?, String, String, String) -> Unit,
     onReplyQuestion: (String, List<List<String>>) -> Unit,
     onSkipQuestion: (String) -> Unit,
+    onImportTranscript: () -> Unit,
+    transcriptTransferBusy: Boolean,
     onCollapse: () -> Unit,
     onExpand: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -651,6 +670,10 @@ internal fun NavRailPane(
         ) {
             NavRow(Icons.Outlined.ChatBubbleOutline, "Conversation", active = true, progress = progress, onClick = {})
             NavRow(Icons.AutoMirrored.Filled.FormatListBulleted, "Tasks", active = false, progress = progress, onClick = onOpenTasksBoard)
+            NavRow(
+                Icons.Outlined.FileOpen, "Import transcript", active = false, progress = progress,
+                enabled = !transcriptTransferBusy, onClick = onImportTranscript,
+            )
         }
         HorizontalDivider(color = Hairline, thickness = 1.dp, modifier = Modifier.padding(horizontal = 10.dp))
 
@@ -764,6 +787,7 @@ private fun NavRow(
     label: String,
     active: Boolean,
     progress: () -> Float,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val accent = Secondary
@@ -772,7 +796,7 @@ private fun NavRow(
         Modifier
             .fillMaxWidth()
             .height(40.dp)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             // Active highlight — ONE shape that resizes from a full-width pill (open) into the
             // centered square (collapsed); see railActiveHighlight. No cross-fade of two boxes.
             .railActiveHighlight(active = active, progress = progress, container = container, accent = accent),

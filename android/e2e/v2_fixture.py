@@ -54,7 +54,7 @@ def initialize_workspace(workspace, env):
 
 
 @contextlib.contextmanager
-def server(binary, config, state, log, project, *, model_config=None):
+def server(binary, config, state, log, project, *, model_config=None, prepare=None):
     workspace = state / project
     tmp = state / "tmp"
     tmp.mkdir(parents=True)
@@ -73,6 +73,8 @@ def server(binary, config, state, log, project, *, model_config=None):
     if model_config is not None:
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(model_config)
     initialize_workspace(workspace, env)
+    if prepare is not None:
+        workspace = prepare(workspace, env)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -355,8 +357,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oracle_file", type=Path, help="pinned release archive or verified release binary")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--profile", choices=("read", "stream", "catalog", "decisions"), default="read")
+    parser.add_argument("--profile", choices=("read", "stream", "catalog", "decisions", "workspace"), default="read")
+    parser.add_argument("--verify-workspace", action="store_true", help="Run the workspace recipe on the host without a device")
     args = parser.parse_args()
+    if args.verify_workspace and args.profile != "workspace":
+        parser.error("--verify-workspace requires --profile workspace")
     oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
     machine = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
     host = f"{platform.system().lower()}-{machine}"
@@ -374,7 +379,11 @@ def main():
         else:
             binary = install_binary(archive, metadata, state)
         fixture = {"oracle": ORACLE, "binary_sha256": sha256(binary)}
-        if args.profile == "read":
+        if args.profile == "workspace":
+            from v2_workspace_fixture import start_workspace_fixture, verify_workspace_fixture
+
+            primary, secondary = start_workspace_fixture(stack, server, binary, oracle["capture"], state, output, fixture)
+        elif args.profile == "read":
             primary, secondary = start_read_fixture(stack, binary, oracle["capture"], state, output, fixture)
         elif args.profile == "decisions":
             primary, secondary = start_decisions_fixture(stack, binary, oracle["capture"], state, output, fixture)
@@ -383,6 +392,10 @@ def main():
                 stack, binary, oracle["capture"], state, output, fixture, profile=args.profile,
             )
         (output / "v2-fixture.json").write_text(json.dumps(fixture, indent=2) + "\n")
+        if args.verify_workspace:
+            verify_workspace_fixture(primary, secondary, output, fixture)
+            print(f"Workspace verification passed. See {output / 'workspace-evidence.json'}.")
+            return
         ready = output / "connections.tmp"
         ready.write_text(f"{primary}\n{secondary or ''}\n{PASSWORD}\n")
         ready.rename(output / "connections")

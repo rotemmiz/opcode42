@@ -1,5 +1,6 @@
 package dev.opcode42.core.sdk
 
+import dev.opcode42.core.model.CommandInfo
 import dev.opcode42.core.model.FilePartInput
 import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.Opcode42Json
@@ -10,6 +11,9 @@ import dev.opcode42.core.model.Project
 import dev.opcode42.core.model.ProjectTime
 import dev.opcode42.core.model.ServerInfo
 import dev.opcode42.core.model.Session
+import dev.opcode42.core.model.SessionRevert
+import dev.opcode42.core.model.SnapshotFileDiff
+import dev.opcode42.core.model.VcsInfo
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 import java.io.IOException
@@ -68,6 +72,85 @@ class V2Client internal constructor(private val transport: HttpTransport) {
                 WorkspaceOption(directory, directory.substringAfterLast('/'))
             }
         }
+
+    suspend fun commands(target: ServerRequestTarget, directory: String? = null): List<CommandInfo> =
+        transport.readV2(target, "/api/command", locationQuery(directory)) { json ->
+            json.jsonObject.getValue("data").jsonArray.map { item ->
+                val command = item.jsonObject
+                CommandInfo(command.string("name"), command.optionalString("description"))
+            }
+        }
+
+    suspend fun runCommand(
+        target: ServerRequestTarget,
+        sessionId: String,
+        name: String,
+        text: String,
+        attachments: List<FilePartInput> = emptyList(),
+        delivery: PromptDelivery? = null,
+    ) = transport.postV2NoContent(target, "/api/session/$sessionId/command", buildJsonObject {
+        put("name", name)
+        put("text", text)
+        delivery?.let { put("delivery", it.wire) }
+        if (attachments.isNotEmpty()) put("files", encodeV2Files(attachments))
+    })
+
+    suspend fun findFiles(
+        target: ServerRequestTarget,
+        query: String,
+        directory: String? = null,
+        type: V2FileType? = null,
+        limit: Int? = null,
+    ): List<V2FileEntry> = transport.readV2(target, "/api/fs/find", buildMap {
+        putAll(locationQuery(directory))
+        put("query", query)
+        type?.let { put("type", it.wire) }
+        limit?.let { put("limit", it.toString()) }
+    }) { it.decodeV2Files() }
+
+    suspend fun listFiles(
+        target: ServerRequestTarget,
+        directory: String? = null,
+        path: String? = null,
+    ): List<V2FileEntry> = transport.readV2(target, "/api/fs/list", buildMap {
+        putAll(locationQuery(directory))
+        path?.let { put("path", it) }
+    }) { it.decodeV2Files() }
+
+    suspend fun vcsInfo(target: ServerRequestTarget, directory: String? = null): VcsInfo =
+        transport.readV2(target, "/api/vcs", locationQuery(directory)) { json ->
+            val branch = json.jsonObject.getValue("data").jsonObject.getValue("branch").jsonObject
+            VcsInfo(branch.optionalString("current"), branch.optionalString("default"))
+        }
+
+    suspend fun vcsStatus(target: ServerRequestTarget, directory: String? = null): List<SnapshotFileDiff> =
+        transport.readV2(target, "/api/vcs/status", locationQuery(directory)) { it.decodeV2Diffs(includePatch = false) }
+
+    suspend fun vcsBranches(
+        target: ServerRequestTarget,
+        directory: String? = null,
+        search: String? = null,
+        limit: Int? = null,
+    ): List<String> = transport.readV2(target, "/api/vcs/branch", buildMap {
+        putAll(locationQuery(directory))
+        search?.let { put("search", it) }
+        limit?.let { put("limit", it.toString()) }
+    }) { it.jsonObject.getValue("data").jsonArray.map { branch -> branch.jsonPrimitive.content } }
+
+    suspend fun vcsDiff(
+        target: ServerRequestTarget,
+        directory: String? = null,
+        mode: V2VcsDiffMode = V2VcsDiffMode.Working,
+        base: String? = null,
+        context: Int? = null,
+        untracked: V2Untracked? = null,
+    ): List<SnapshotFileDiff> = transport.readV2(target, "/api/vcs/diff", buildMap {
+        putAll(locationQuery(directory))
+        put("mode", mode.wire)
+        base?.let { put("base", it) }
+        context?.let { put("context", it.toString()) }
+        untracked?.let { put("untracked", it.wire) }
+    }) { it.decodeV2Diffs(includePatch = true) }
 
     suspend fun sessions(
         target: ServerRequestTarget,
@@ -185,6 +268,61 @@ class V2Client internal constructor(private val transport: HttpTransport) {
             target, "/api/session/$sessionId/message",
             if (cursor == null) mapOf("limit" to PAGE_SIZE, "order" to "desc") else mapOf("cursor" to cursor),
         ) { page(it) { message -> decodeV2Message(sessionId, message.jsonObject) } }
+
+    /** File changes for the turns starting at the given user messages. */
+    suspend fun compact(target: ServerRequestTarget, sessionId: String) {
+        transport.postV2(target, "/api/session/$sessionId/compact", buildJsonObject {}) { Unit }
+    }
+
+    suspend fun sessionDiff(
+        target: ServerRequestTarget,
+        sessionId: String,
+        from: String? = null,
+        to: String? = null,
+        context: Int? = null,
+    ): List<SnapshotFileDiff> = transport.readV2(target, "/api/session/$sessionId/diff", buildMap {
+        from?.let { put("from", it) }
+        to?.let { put("to", it) }
+        context?.let { put("context", it.toString()) }
+    }) { it.decodeV2Diffs(includePatch = true) }
+
+    suspend fun stageRevert(
+        target: ServerRequestTarget,
+        sessionId: String,
+        messageId: String,
+        files: Boolean? = null,
+    ): SessionRevert = transport.postV2(target, "/api/session/$sessionId/revert/stage", buildJsonObject {
+        put("messageID", messageId)
+        files?.let { put("files", it) }
+    }) { Opcode42Json.decodeFromJsonElement(SessionRevert.serializer(), it.jsonObject.getValue("data")) }
+
+    suspend fun clearRevert(target: ServerRequestTarget, sessionId: String) =
+        transport.deleteV2(target, "/api/session/$sessionId/revert")
+
+    suspend fun commitRevert(target: ServerRequestTarget, sessionId: String) =
+        transport.postV2NoContent(target, "/api/session/$sessionId/revert/commit")
+
+    /** Unwrap the native transcript without decoding it through Android's chat view models. */
+    suspend fun exportSession(target: ServerRequestTarget, sessionId: String, sanitize: Boolean? = null): JsonObject =
+        transport.readV2(
+            target, "/api/experimental/session/$sessionId/export",
+            sanitize?.let { mapOf("sanitize" to it.toString()) }.orEmpty(),
+            maxDecodedBytes = 10L * 1024 * 1024 + 64 * 1024,
+        ) { it.jsonObject.getValue("data").jsonObject }
+
+    suspend fun importSession(
+        target: ServerRequestTarget,
+        transcript: JsonObject,
+        directory: String? = null,
+    ): Session {
+        val body = if (directory == null) transcript else buildJsonObject {
+            transcript.forEach { (key, value) -> put(key, value) }
+            put("location", buildJsonObject { put("directory", directory) })
+        }
+        return transport.postV2(target, "/api/experimental/session/import", body) {
+            decodeV2Session(it.jsonObject.getValue("data"))
+        }
+    }
 
     private fun locationQuery(directory: String?) =
         directory?.let { mapOf("location[directory]" to it) }.orEmpty()

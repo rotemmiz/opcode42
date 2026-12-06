@@ -10,6 +10,7 @@ import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.Opcode42Json
 import dev.opcode42.core.model.PromptDelivery
 import dev.opcode42.core.model.SessionInboxItem
+import dev.opcode42.core.model.SessionRevert
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.KSerializer
@@ -54,6 +55,17 @@ internal fun parseV2StreamFrame(raw: String): V2StreamFrame? {
             AppEvent.PermissionAsked(it.toPermissionRequest())
         }
         "permission.replied" -> data.text("requestID")?.let { AppEvent.V2PermissionReplied(sessionId, it) }
+        "session.revert.staged" -> {
+            val value = data["revert"] as? JsonObject ?: return V2StreamFrame(id)
+            val staged = try {
+                Opcode42Json.decodeFromJsonElement(SessionRevert.serializer(), value)
+            } catch (_: SerializationException) {
+                return V2StreamFrame(id)
+            }
+            AppEvent.V2RevertChanged(sessionId, staged)
+        }
+        "session.revert.cleared" -> AppEvent.V2RevertChanged(sessionId)
+        "session.revert.committed" -> AppEvent.V2RevertChanged(sessionId, committed = true)
         "session.inbox.enqueued" -> inboxEnqueued(envelope, data, sessionId)
         "session.inbox.delivered", "session.inbox.cancelled" -> data.text("inboxID")?.let {
             AppEvent.V2InboxResolved(sessionId, it, delivered = type == "session.inbox.delivered")

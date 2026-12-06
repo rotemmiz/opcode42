@@ -97,6 +97,7 @@ fun ChatScreen(
     draftDirectory: String? = null,
     draftLocationPending: Boolean = false,
     sessionMutationInProgress: Boolean = false,
+    onExportTranscript: () -> Unit = {},
     infoPanelWidth: androidx.compose.ui.unit.Dp = 320.dp,
     /**
      * Multi-pane sidebar slot: when [infoContent] is non-null the chat hosts the context
@@ -114,6 +115,13 @@ fun ChatScreen(
     }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val workspaceConnection = uiState.decisionConnection
+    val workspaceDirectory = if (isDraft) draftDirectory else uiState.session?.directory
+    LaunchedEffect(workspaceConnection, workspaceDirectory, draftLocationPending) {
+        if (isDraft && workspaceConnection != null && !draftLocationPending) {
+            viewModel.loadDraftWorkspace(workspaceConnection, workspaceDirectory)
+        }
+    }
     val commands by viewModel.commands.collectAsStateWithLifecycle()
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val agents by viewModel.agents.collectAsStateWithLifecycle()
@@ -214,10 +222,10 @@ fun ChatScreen(
     var showOverflow by remember { mutableStateOf(false) }
     var pickerTarget by remember { mutableStateOf<PickerTarget?>(null) }
     var showRenameDialog by remember { mutableStateOf(false) }
-    var showShareDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showArchiveConfirm by remember { mutableStateOf(false) }
     var showDiffViewer by remember { mutableStateOf(false) }
+    var diffTurn by remember { mutableStateOf<String?>(null) }
     var showTimelineSheet by remember { mutableStateOf(false) }
     var showStashSheet by remember { mutableStateOf(false) }
     // Mirrored from PromptInput for StashSheet "Add current". Held WITHOUT `by`
@@ -247,12 +255,15 @@ fun ChatScreen(
         }
         override fun openTerminal() { sessionDirectory?.let { onOpenTerminal(it) } }
         override fun openInfo() { showInfoSheet = true }
-        override fun openDiffViewer() { showDiffViewer = true }
+        override fun openDiffViewer() {
+            diffTurn = null
+            showDiffViewer = true
+        }
         override fun openTimeline() { showTimelineSheet = true }
         override fun renameSession() { if (canManageSession) showRenameDialog = true }
         override fun forkSession() { if (canManageSession) onForkSession() }
         override fun summarize() = viewModel.summarize()
-        override fun shareSession() { showShareDialog = true }
+        override fun shareSession() = onExportTranscript()
         override fun archiveSession() { if (archiveAvailable) showArchiveConfirm = true }
         override fun deleteSession() { if (canManageSession) showDeleteConfirm = true }
     }
@@ -263,9 +274,6 @@ fun ChatScreen(
     // The strip shows the user's explicit pick if any, else the last-run state from the stream.
     val catalogError by viewModel.catalogError.collectAsStateWithLifecycle()
     val defaultModel by viewModel.defaultModel.collectAsStateWithLifecycle()
-    LaunchedEffect(isDraft, draftDirectory, draftLocationPending) {
-        if (isDraft && !draftLocationPending) viewModel.loadDraftWorkspace(draftDirectory)
-    }
 
     val agentId = selectedAgent ?: uiState.session?.agent ?: uiState.agentMode
     val displayAgent = agents.firstOrNull { it.id == agentId }?.name ?: agentId
@@ -337,11 +345,17 @@ fun ChatScreen(
                 busy = uiState.sessionStatus in activeTurnStatuses,
                 onStop = { viewModel.abort() },
                 paletteEntries = paletteEntries,
-                onSearchFiles = { query -> viewModel.searchFiles(query) },
-                onPickEntry = { entry, args ->
+                onSearchFiles = { query -> viewModel.searchFiles(query, draftDirectory) },
+                workspaceScope = workspaceConnection to workspaceDirectory,
+                onPickEntry = { entry, args, attachments, accepted ->
                     when (entry) {
-                        is PaletteEntry.Builtin -> entry.command.execute(commandActions)
-                        is PaletteEntry.Daemon -> viewModel.runCommand(entry.name, args)
+                        is PaletteEntry.Builtin -> {
+                            entry.command.execute(commandActions)
+                            accepted()
+                        }
+                        is PaletteEntry.Daemon -> viewModel.runCommand(
+                            workspaceConnection, entry.name, args, attachments, draftDirectory, accepted,
+                        )
                     }
                 },
                 externalDraft = stashLoadDraft,
@@ -481,7 +495,6 @@ fun ChatScreen(
                             expanded = showOverflow,
                             onDismiss = { showOverflow = false },
                             isDraft = isDraft,
-                            isShared = uiState.session?.share != null,
                             isArchived = archived,
                             canManageSession = canManageSession,
                             onStash = {
@@ -505,7 +518,7 @@ fun ChatScreen(
                             },
                             onShare = {
                                 showOverflow = false
-                                showShareDialog = true
+                                onExportTranscript()
                             },
                             onArchiveOrRestore = {
                                 showOverflow = false
@@ -781,18 +794,7 @@ fun ChatScreen(
             )
         }
 
-        if (showShareDialog) {
-            ShareSessionDialog(
-                url = uiState.session?.share?.url,
-                onShare = { viewModel.shareSession() },
-                onUnshare = {
-                    viewModel.unshareSession()
-                    showShareDialog = false
-                },
-                onCopy = { url -> clipboard.setText(AnnotatedString(url)) },
-                onDismiss = { showShareDialog = false },
-            )
-        }
+
 
         if (showArchiveConfirm) {
             ConfirmActionDialog(
@@ -859,19 +861,31 @@ fun ChatScreen(
         }
 
         if (showDiffViewer) {
+            val requestedTurn = diffTurn
+            val diffs by androidx.compose.runtime.produceState<Result<List<SnapshotFileDiff>>?>(null, requestedTurn) {
+                value = viewModel.reviewDiff(requestedTurn)
+            }
             DiffListSheet(
-                diffs = uiState.diffs,
-                changedFiles = uiState.changedFiles,
+                title = if (requestedTurn == null) "Working-tree changes" else "Turn changes",
+                result = diffs,
                 onDismiss = { showDiffViewer = false },
             )
         }
 
         if (showTimelineSheet) {
+            LaunchedEffect(workspaceConnection) { viewModel.refreshTimeline() }
+            val reverting by viewModel.isReverting.collectAsStateWithLifecycle()
             TimelineSheet(
                 messages = uiState.messages,
-                onRevert = { messageId ->
-                    viewModel.revertToMessage(messageId)
+                staged = uiState.session?.revert,
+                reverting = reverting,
+                onStageRevert = { messageId, files -> viewModel.stageRevert(workspaceConnection, messageId, files) },
+                onClearRevert = { staged -> viewModel.clearRevert(workspaceConnection, staged) },
+                onCommitRevert = { staged -> viewModel.commitRevert(workspaceConnection, staged) },
+                onShowDiff = { messageId ->
+                    diffTurn = messageId
                     showTimelineSheet = false
+                    showDiffViewer = true
                 },
                 onDismiss = { showTimelineSheet = false },
             )
@@ -893,7 +907,6 @@ private fun OverflowMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     isDraft: Boolean,
-    isShared: Boolean,
     isArchived: Boolean,
     canManageSession: Boolean,
     onStash: () -> Unit,
@@ -944,7 +957,7 @@ private fun OverflowMenu(
             onClick = onSummarize,
         )
         DropdownMenuItem(
-            text = { Text(if (isShared) "Sharing… (manage)" else "Share session", color = OnSurface, fontFamily = Opcode42Mono, fontSize = 13.sp) },
+            text = { Text("Export transcript", color = OnSurface, fontFamily = Opcode42Mono, fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, tint = OnSurfaceVariant, modifier = Modifier.size(16.dp)) },
             onClick = onShare,
         )

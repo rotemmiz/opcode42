@@ -33,7 +33,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * Tests the optimistic-send rollback and the idempotent diff fetch that moved out of
+ * Tests optimistic-send rollback, transcript loading and diff review implemented outside
  * `ChatViewModel` into [DefaultChatRepository]. Real REST client over a [MockWebServer] + real
  * [AppStore].
  */
@@ -270,6 +270,24 @@ class DefaultChatRepositoryTest {
         assertEquals(listOf("mid", "new"), repo.observe("s1").first().messages.map { it.id })
     }
 
+    @Test fun reconnectDropsRemovedTurnsFromAnOverlappingHistoryPage() = runTest {
+        val session = """{"data":{"id":"ses1","location":{"directory":"/work"}}}"""
+        server.enqueue(json(session))
+        server.enqueue(json("""{"data":[
+          {"id":"msg_later","type":"user","time":{"created":2},"text":"removed"},
+          {"id":"msg_earlier","type":"user","time":{"created":1},"text":"retained"}
+        ],"cursor":{}}"""))
+        assertTrue(repo.loadMessages("ses1", null).isSuccess)
+
+        server.enqueue(json(session))
+        server.enqueue(json("""{"data":[
+          {"id":"msg_earlier","type":"user","time":{"created":1},"text":"retained"}
+        ],"cursor":{}}"""))
+        assertTrue(repo.loadMessages("ses1", null).isSuccess)
+
+        assertEquals(listOf("msg_earlier"), repo.observe("ses1").first().messages.map { it.id })
+    }
+
     @Test fun loadMessages_doesNotOverwriteAnOverlappingMutation() = runTest {
         val readingPage = CompletableDeferred<Unit>()
         val releasePage = CountDownLatch(1)
@@ -319,25 +337,31 @@ class DefaultChatRepositoryTest {
         assertEquals(2, status.retryAttempt)
     }
 
-    @Test fun loadDiff_isIdempotent_secondCallHitsNoNetwork() = runTest {
-        server.enqueue(MockResponse().setBody("[]")) // only one diff response is provided
+    @Test fun turnDiffUsesOnlyTheSelectedUserMessage() = runTest {
+        store.updateForConnection(null) { state ->
+            val messages = listOf(
+                Message("msg_user", "ses1", "user", MessageTime(1), emptyList()),
+                Message("msg_assistant", "ses1", "assistant", MessageTime(2), emptyList()),
+                Message("msg_next", "ses1", "user", MessageTime(3), emptyList()),
+            )
+            state.copy(messages = mapOf("ses1" to messages))
+        }
+        server.enqueue(json("""{"data":[]}"""))
 
-        repo.loadDiff("ses1", "msg1", "/dir")
-        // Second call sees msg1 already in store.diffs and must short-circuit (no second request).
-        repo.loadDiff("ses1", "msg1", "/dir")
+        assertTrue(repo.turnDiff("ses1", "msg_user").getOrThrow().isEmpty())
 
-        assertEquals(1, server.requestCount)
-        assertTrue(store.state.value.diffs.containsKey("msg1"))
+        val request = server.takeRequest().requestUrl
+        assertEquals("/api/session/ses1/diff", request?.encodedPath)
+        assertEquals("msg_user", request?.queryParameter("from"))
+        assertEquals(null, request?.queryParameter("to"))
     }
 
-    @Test fun loadDiff_storesEmptyOnFailureToStopRetries() = runTest {
-        server.enqueue(MockResponse().setResponseCode(500).setBody("nope"))
+    @Test fun turnDiffFailureRemainsVisibleAndCanBeRetried() = runTest {
+        server.enqueue(MockResponse().setResponseCode(503).setBody("unavailable"))
+        server.enqueue(json("""{"data":[]}"""))
 
-        val result = repo.loadDiff("ses1", "msg1", "/dir")
-
-        assertTrue(result.isFailure)
-        // An empty entry is recorded so the auto-loader won't retry this message forever.
-        assertTrue(store.state.value.diffs.containsKey("msg1"))
-        assertFalse(store.state.value.diffs["msg1"]!!.isNotEmpty())
+        assertTrue(repo.turnDiff("ses1", "msg_user").isFailure)
+        assertTrue(repo.turnDiff("ses1", "msg_user").isSuccess)
+        assertEquals(2, server.requestCount)
     }
 }

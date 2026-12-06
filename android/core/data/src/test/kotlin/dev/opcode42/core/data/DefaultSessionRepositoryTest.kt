@@ -3,6 +3,8 @@ package dev.opcode42.core.data
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.PermissionRequest
+import dev.opcode42.core.model.QuestionRequest
+import dev.opcode42.core.model.SessionRevert
 import dev.opcode42.core.model.SessionBrowseFilter
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.sdk.BaseUrlProvider
@@ -289,6 +291,19 @@ class DefaultSessionRepositoryTest {
         assertEquals("/api/permission/request", request.requestUrl?.encodedPath)
         assertEquals("/work", request.requestUrl?.queryParameter("location[directory]"))
         assertTrue(store.state.value.permissions[id].orEmpty().isEmpty())
+    }
+
+    @Test fun commitRevertRejectsAChangedBoundaryWithoutWriting() = runTest {
+        val displayed = SessionRevert("msg_old")
+        store.dispatch(AppEvent.SessionUpdated(Session(id = "ses1", revert = displayed)))
+        server.enqueue(json(
+            """{"data":{"id":"ses1","location":{"directory":"/work"},"revert":{"messageID":"msg_new"}}}""",
+        ))
+
+        assertTrue(repo.commitRevert(null, "ses1", displayed).isFailure)
+        assertEquals(1, server.requestCount)
+        assertEquals("GET", server.takeRequest().method)
+        assertEquals("msg_new", store.state.value.sessions.single().revert?.messageId)
     }
 
 }

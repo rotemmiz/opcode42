@@ -22,6 +22,15 @@ data class Session(
     val version: String? = null,
     val agent: String? = null,
     @Transient val model: ModelRef? = null,
+    val revert: SessionRevert? = null,
+)
+
+@Serializable
+data class SessionRevert(
+    @SerialName("messageID") val messageId: String,
+    @SerialName("partID") val partId: String? = null,
+    val snapshot: String? = null,
+    val files: List<SnapshotFileDiff>? = null,
 )
 
 @Serializable

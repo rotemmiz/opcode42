@@ -127,7 +127,7 @@ class ChatViewModel @Inject constructor(
     val defaultModel: StateFlow<ModelRef?> = _defaultModel.asStateFlow()
     private var pickerLoad: Job? = null
     private var pickerDirectory: String? = null
-    private var draftWorkspace: Pair<Boolean, String?> = false to null
+    private var draftWorkspace: Pair<Any?, String?>? = null
 
     /** Working-tree changes (`git status`) for the session directory; refreshed on idle. */
     private val _changedFiles = MutableStateFlow<List<SnapshotFileDiff>>(emptyList())
@@ -336,53 +336,19 @@ class ChatViewModel @Inject constructor(
             }
             viewModelScope.launch {
                 chatRepo.observe(sessionId)
-                    .map { it.completedTurns }
+                    .map { it.completedTurns to it.historyRevision }
                     .distinctUntilChanged()
                     .drop(1)
                     .collect { loadMessages() }
             }
-            // C4 — Watch for new PatchParts and load diff content for each one not yet fetched.
-            // Parts are keyed by messageID (live SSE parts supersede REST-loaded parts). The repo's
-            // loadDiff is idempotent and fire-and-forget; we still pre-filter already-loaded diffs
-            // (from the snapshot) to avoid spawning no-op coroutines on every streaming delta.
-            //
-            // Performance: this collector fires on EVERY SSE delta (≈60/s during a turn). The
-            // original implementation iterated all messages × parts and launched a coroutine per
-            // unfilled PatchPart on every delta — burning a CPU core + hitting the diffInFlight
-            // sync lock hundreds of times a second while streaming. The auto-load only needs to
-            // run when the part set actually changes (in practice: when the session settles to
-            // idle), so we gate on the session status AND dedupe consecutive snapshots by a
-            // stable signature of the pending PatchPart messageID set.
-            viewModelScope.launch {
-                var lastSignature: String? = null
-                chatRepo.observe(sessionId).collect { snap ->
-                    // Skip during active streaming — the part set is in flux, the diff fetcher
-                    // would race the stream, and launching coroutines per delta is the CPU
-                    // burn this whole guard exists to prevent. "idle"/unknown/initial load all
-                    // fall through; "busy"/"running"/"retry" are the streaming states.
-                    if (snap.status in activeTurnStatuses) return@collect
-                    val dir = snap.session?.directory ?: return@collect
-                    // Build the set of PatchPart messageIDs that still need a diff fetch.
-                    val pending = snap.messages.flatMap { msg ->
-                        val parts = snap.parts[msg.id] ?: msg.parts
-                        parts.filterIsInstance<PatchPart>()
-                            .filter { it.messageID !in snap.diffs }
-                            .map { it.messageID }
-                    }.distinct()
-                    val signature = pending.joinToString(",")
-                    if (signature == lastSignature) return@collect // same parts; nothing new
-                    lastSignature = signature
-                    pending.forEach { messageId ->
-                        viewModelScope.launch { chatRepo.loadDiff(sessionId, messageId, dir) }
-                    }
-                }
-            }
+
         }
     }
 
-    fun loadDraftWorkspace(directory: String?) {
-        if (!isDraft || draftWorkspace == (true to directory)) return
-        draftWorkspace = true to directory
+    fun loadDraftWorkspace(identity: Any?, directory: String?) {
+        if (!isDraft || draftWorkspace == (identity to directory)) return
+        draftWorkspace = identity to directory
+        _commands.value = emptyList()
         _providers.value = emptyList()
         _agents.value = emptyList()
         _defaultModel.value = null
@@ -547,8 +513,8 @@ class ChatViewModel @Inject constructor(
     }
 
     /** @-mention picker — fuzzy file search in the session directory. */
-    suspend fun searchFiles(query: String): List<String> =
-        chatRepo.searchFiles(query, directory)
+    suspend fun searchFiles(query: String, draftDirectory: String?): List<ServerFileSuggestion> =
+        chatRepo.searchFiles(query, directory ?: draftDirectory)
             .onFailure { android.util.Log.w("ChatVM", "findFiles failed", it) }
             .getOrDefault(emptyList())
 
@@ -573,10 +539,40 @@ class ChatViewModel @Inject constructor(
     }
 
     /** Slash palette — run a command by name with the trailing arguments. */
-    fun runCommand(name: String, arguments: String) {
+    fun runCommand(
+        identity: Any?,
+        name: String,
+        arguments: String,
+        attachments: List<FilePartInput>,
+        draftDirectory: String?,
+        onAccepted: () -> Unit,
+    ) {
         viewModelScope.launch {
-            chatRepo.runCommand(sessionId, name, arguments, directory)
-                .onFailure { emitError("command", it) }
+            if (_isSending.value) return@launch
+            _isSending.value = true
+            try {
+                val targetSession = if (isDraft) {
+                    val requestId = draftCreateIds.getOrPut(draftDirectory) {
+                        "ses_${UUID.randomUUID().toString().replace("-", "")}"
+                    }
+                    if (identity == null) return@launch
+                    sessionRepo.create(draftDirectory, requestId, identity).getOrElse {
+                        emitError("create session", it)
+                        return@launch
+                    }
+                } else null
+                chatRepo.runCommand(identity, targetSession?.id ?: sessionId, name, arguments, attachments)
+                    .onSuccess {
+                        onAccepted()
+                        if (targetSession != null) {
+                            draftCreateIds.remove(draftDirectory)
+                            _navigateToSession.trySend(targetSession.id)
+                        }
+                    }
+                    .onFailure { emitError("command", it) }
+            } finally {
+                _isSending.value = false
+            }
         }
     }
 
@@ -601,46 +597,49 @@ class ChatViewModel @Inject constructor(
         return ref.copy(variant = variant)
     }
 
-    /** Overflow → Summarize: compact the context. No-op (logged) if no model is known yet. */
     fun summarize() {
-        val model = effectiveModel() ?: run {
-            android.util.Log.w("ChatVM", "summarize skipped: no model selected or running")
-            return
-        }
-        viewModelScope.launch {
-            sessionRepo.summarize(sessionId, model, directory)
-                .onFailure { emitError("summarize", it) }
-        }
-    }
-
-    /**
-     * `/timeline` → Revert to a turn: `POST /session/{id}/revert` undoes the message's
-     * effects and restores the prior state. The returned [Session] is applied to the store
-     * by the repository; we then reload this session's messages so the stream reflects the
-     * truncated transcript rather than the pre-revert history.
-     */
-    fun revertToMessage(messageId: String) {
         if (isDraft) return
         viewModelScope.launch {
-            sessionRepo.revert(sessionId, messageId, directory = directory)
-                .onSuccess { loadMessages() }
-                .onFailure { emitError("revert", it) }
+            sessionRepo.summarize(sessionId).onFailure { emitError("summarize", it) }
         }
     }
 
-    /** Overflow → Share: publish a link; the returned session (with share.url) updates the store. */
-    fun shareSession() {
-        viewModelScope.launch {
-            sessionRepo.share(sessionId, directory)
-                .onFailure { emitError("share", it) }
+    suspend fun reviewDiff(userMessageId: String?): Result<List<SnapshotFileDiff>> =
+        if (userMessageId == null) {
+            directory?.let { chatRepo.vcsDiff(it) } ?: Result.success(emptyList())
+        } else {
+            chatRepo.turnDiff(sessionId, userMessageId)
         }
-    }
 
-    /** Revoke the shared link; the returned session updates the store. */
-    fun unshareSession() {
+    private val _isReverting = MutableStateFlow(false)
+    val isReverting: StateFlow<Boolean> = _isReverting.asStateFlow()
+
+    fun stageRevert(identity: Any?, messageId: String, files: Boolean) =
+        updateRevert { sessionRepo.stageRevert(identity, sessionId, messageId, files) }
+
+    fun clearRevert(identity: Any?, expected: SessionRevert) =
+        updateRevert { sessionRepo.clearRevert(identity, sessionId, expected) }
+
+    fun commitRevert(identity: Any?, expected: SessionRevert) =
+        updateRevert { sessionRepo.commitRevert(identity, sessionId, expected) }
+
+    fun refreshTimeline() = loadMessages()
+
+    private fun updateRevert(request: suspend () -> Result<Unit>) {
+        if (isDraft || _isReverting.value) return
+        _isReverting.value = true
         viewModelScope.launch {
-            sessionRepo.unshare(sessionId, directory)
-                .onFailure { emitError("unshare", it) }
+            try {
+                request().onSuccess {
+                    directory?.let { root ->
+                        vcsDiffLock.withLock { vcsDiffCache = null }
+                        chatRepo.vcsStatus(root).onSuccess { _changedFiles.value = it }
+                    }
+                    loadMessages()
+                }.onFailure { emitError("revert", it) }
+            } finally {
+                _isReverting.value = false
+            }
         }
     }
 
