@@ -11,6 +11,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
@@ -18,6 +19,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -77,7 +79,7 @@ class HttpTransport @Inject constructor(
         followSslRedirects(false)
     }.build()
 
-    // V2 fork has no retry ID. A response can be lost after the server accepts a write.
+    // Several V2 writes have no retry ID. A response can be lost after a write is accepted.
     private val scopedWriteClient = scopedClient.newBuilder()
         .retryOnConnectionFailure(false)
         .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
@@ -88,6 +90,8 @@ class HttpTransport @Inject constructor(
         followRedirects(false)
         followSslRedirects(false)
     }.build()
+
+    private val ptyTicketClient = scopedStreamingClient.newBuilder().retryOnConnectionFailure(false).build()
 
     internal fun requestTarget(): ServerRequestTarget =
         baseUrlProvider.requestTarget() ?: throw NotConfiguredException()
@@ -116,22 +120,41 @@ class HttpTransport @Inject constructor(
         path: String,
         body: JsonObject?,
         query: Map<String, String> = emptyMap(),
+        headers: Map<String, String> = emptyMap(),
         parse: (JsonElement) -> T,
     ): T {
-        val payload = body?.toString()?.toRequestBody(JSON_MEDIA) ?: ByteArray(0).toRequestBody()
-        return jsonV2(v2Request(target, path, query).post(payload).build(), parse)
+        val request = v2Request(target, path, query).apply {
+            headers.forEach { (name, value) -> header(name, value) }
+        }.post(body.toV2WriteBody()).build()
+        return jsonV2(request, parse)
     }
 
-    internal suspend fun postV2NoContent(target: ServerRequestTarget, path: String, body: JsonObject? = null) {
-        val payload = body?.toString()?.toRequestBody(JSON_MEDIA) ?: ByteArray(0).toRequestBody()
-        requireNoContent(v2Request(target, path).post(payload).build())
-    }
+    internal suspend fun <T> putV2(
+        target: ServerRequestTarget,
+        path: String,
+        body: JsonObject,
+        query: Map<String, String> = emptyMap(),
+        parse: (JsonElement) -> T,
+    ): T = jsonV2(v2Request(target, path, query).put(body.toV2WriteBody()).build(), parse)
+
+    internal suspend fun postV2NoContent(target: ServerRequestTarget, path: String, body: JsonObject? = null) =
+        requireNoContent(v2Request(target, path).post(body.toV2WriteBody()).build())
 
     internal suspend fun patchV2(target: ServerRequestTarget, path: String, body: JsonObject) =
-        requireNoContent(v2Request(target, path).patch(body.toString().toRequestBody(JSON_MEDIA)).build())
+        requireNoContent(v2Request(target, path).patch(body.toV2WriteBody()).build())
 
-    internal suspend fun deleteV2(target: ServerRequestTarget, path: String) =
-        requireNoContent(v2Request(target, path).delete().build())
+    internal suspend fun deleteV2(target: ServerRequestTarget, path: String, query: Map<String, String> = emptyMap()) =
+        requireNoContent(v2Request(target, path, query).delete(null.toV2WriteBody()).build())
+
+    internal fun ptyWebSocket(
+        target: ServerRequestTarget,
+        path: String,
+        query: Map<String, String>,
+        listener: WebSocketListener,
+    ): WebSocket {
+        val request = v2Request(target, path, query).removeHeader("Authorization").removeHeader("Accept").build()
+        return ptyTicketClient.newWebSocket(request, listener)
+    }
 
     private fun v2Request(
         target: ServerRequestTarget,
@@ -326,5 +349,16 @@ class HttpTransport @Inject constructor(
          * through both `PathUnescape` (the header) and `QueryUnescape` (the `?directory=` query).
          */
         fun enc(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    }
+}
+
+/** Stop OkHttp response follow-ups as well as connection-failure retries for V2 writes. */
+private fun JsonObject?.toV2WriteBody(): RequestBody {
+    val body = this?.toString()?.toRequestBody(JSON_MEDIA) ?: ByteArray(0).toRequestBody()
+    return object : RequestBody() {
+        override fun contentType() = body.contentType()
+        override fun contentLength() = body.contentLength()
+        override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+        override fun isOneShot() = true
     }
 }

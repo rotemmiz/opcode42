@@ -4,10 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -17,6 +21,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -31,15 +37,28 @@ fun TerminalScreen(
     viewModel: TerminalViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(directory) { viewModel.connect(directory) }
+    val status by viewModel.status.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        "Terminal",
-                        fontFamily = FontFamily.Monospace,
-                    )
+                    Column {
+                        Text("Terminal", fontFamily = FontFamily.Monospace)
+                        Text(status.message, modifier = Modifier.testTag("terminal-status"), fontSize = 11.sp)
+                    }
+                },
+                actions = {
+                    if (status.canReconnect) {
+                        IconButton(onClick = viewModel::reconnect) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Reconnect terminal", tint = Color.White)
+                        }
+                    }
+                    if (status.canClose) {
+                        IconButton(onClick = { viewModel.closeShell(onBack) }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close shell", tint = Color.White)
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -64,11 +83,15 @@ fun TerminalScreen(
             val scrollState = rememberScrollState()
             val density = LocalDensity.current
 
-            // Auto-scroll to the bottom whenever the emulator mutates (revision bumps).
-            // Snap rather than animate: revision bumps on every PTY chunk, and a fast-scrolling
-            // shell would otherwise restart the scroll animation many times per second (jank).
-            LaunchedEffect(viewModel.revision) {
-                scrollState.scrollTo(scrollState.maxValue)
+            var followTail by remember { mutableStateOf(true) }
+            LaunchedEffect(scrollState) {
+                snapshotFlow { scrollState.isScrollInProgress to (scrollState.value == scrollState.maxValue) }
+                    .collect { (scrolling, atEnd) ->
+                        if (scrolling || atEnd) followTail = atEnd
+                    }
+            }
+            LaunchedEffect(viewModel.revision, scrollState.maxValue, followTail) {
+                if (followTail) scrollState.scrollTo(scrollState.maxValue)
             }
 
             // Estimate visible rows/cols from the viewport and report to the daemon
@@ -82,8 +105,9 @@ fun TerminalScreen(
                     .fillMaxWidth()
                     .onSizeChanged { size ->
                         if (charWidthPx > 0f && rowHeightPx > 0f) {
-                            val cols = (size.width / charWidthPx).toInt()
-                            val rows = (size.height / rowHeightPx).toInt()
+                            val inset = with(density) { 16.dp.toPx() }
+                            val cols = ((size.width - inset) / charWidthPx).toInt()
+                            val rows = ((size.height - inset) / rowHeightPx).toInt()
                             viewModel.resize(rows, cols)
                         }
                     }
@@ -97,12 +121,16 @@ fun TerminalScreen(
                         fontSize = 12.sp,
                         color = Color(0xFF00FF00),
                         style = Opcode42Typography.terminal,
+                        softWrap = false,
                     )
                 }
             }
 
             // Input row
             var input by remember { mutableStateOf("") }
+            fun sendLine() {
+                if (viewModel.sendInput(input + "\r")) input = ""
+            }
             HorizontalDivider(color = Color(0xFF333333), thickness = 1.dp)
             Row(
                 Modifier
@@ -125,14 +153,16 @@ fun TerminalScreen(
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp,
                     ),
-                    singleLine = false,
+                    enabled = status.connected,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { sendLine() }),
+                    singleLine = true,
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFF00FF00)),
                 )
                 IconButton(
-                    onClick = {
-                        viewModel.sendInput(input + "\r")
-                        input = ""
-                    },
+                    onClick = ::sendLine,
+                    enabled = status.connected,
+                    modifier = Modifier.testTag("terminal-send"),
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.Send,

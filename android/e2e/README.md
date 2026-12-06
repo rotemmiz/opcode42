@@ -34,6 +34,10 @@ python3 android/e2e/v2_fixture.py /path/to/opencode-darwin-arm64.zip "$workspace
 
 The host run writes `workspace-evidence.json` and exits. Omit `--verify-workspace` to leave the two seeded servers available to a device runner through the `connections` file.
 
+Use `scripts/android-e2e.sh v2-pty` to exercise the standard terminal. The test resizes the viewport, checks Unicode output across reconnect, and verifies that OpenCode retains the exit code until the app removes the terminal.
+
+Use `scripts/android-e2e.sh v2-persistent-pty` for the session-owned terminal on a host where OpenCode advertises `persistentPty`. The test detaches and reopens the same shell, checks that output is replayed once, verifies a viewport resize, and explicitly closes the shell. A second client can view the shell without taking control from the current controller.
+
 The API 35 Android E2E workflow gates the V2 connection, read, session-management, and streaming journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
 
 ## Historical V1 fixture suite
