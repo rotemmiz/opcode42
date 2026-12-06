@@ -66,11 +66,15 @@ def server(binary, config, state, log, project, *, model_config=None, prepare=No
         "USER": "opcode42-android-fixture",
         "LOGNAME": "opcode42-android-fixture",
         "CI": "1",
-        config["password_env"]: PASSWORD,
         "OPENCODE_DISABLE_AUTOUPDATE": "true",
         "OPENCODE_DISABLE_MODELS_FETCH": "true",
         **{f"XDG_{key}_HOME": str(state / key.lower()) for key in ("CONFIG", "DATA", "STATE", "CACHE")},
     }
+    expected_version = config.get("version", ORACLE.removeprefix("v"))
+    password_env = config["password_env"]
+    if password_env in env or password_env == "OPENCODE_CONFIG_CONTENT":
+        raise ValueError(f"password_env must not replace the fixture environment: {password_env}")
+    env[password_env] = PASSWORD
     if model_config is not None:
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(model_config)
     initialize_workspace(workspace, env)
@@ -98,7 +102,7 @@ def server(binary, config, state, log, project, *, model_config=None, prepare=No
                 if ready["status"] != 200 or ready["media_type"] != "application/json":
                     raise RuntimeError(f"Unexpected readiness response: {ready}")
                 info = ready["body"]
-                if info["version"] != ORACLE.removeprefix("v") or info["pid"] != daemon.pid:
+                if info["version"] != expected_version or info["pid"] != daemon.pid:
                     raise RuntimeError(f"Unexpected server identity: {info}")
                 break
             else:

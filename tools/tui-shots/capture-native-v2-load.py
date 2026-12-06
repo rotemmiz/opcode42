@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive the released-server TUI through live output, resize and SSE recovery."""
+"""Exercise V2 output, resize and SSE recovery against a pinned release or local candidate."""
 
 import argparse
 import base64
@@ -9,7 +9,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import subprocess
 import sys
@@ -24,6 +23,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO / "conformance" / "rewrite"))
 from capture import PASSWORD, install_binary, probe, sha256
 from capture_tui_bootstrap import ORACLE, ROOT, normalize, server, scripted_model
+from terminal_daemon import select_daemon
 
 WIDTHS = [(24, 80), (40, 100), (45, 140)]
 DELAYS = (250, 6_000, 6_000)
@@ -132,7 +132,7 @@ def create_session(port, directory, session, title):
     assert created["id"] == session and created["title"] == title, created
 
 
-def prove_stream(output, directory, executable, decoder, port, proxy, module):
+def prove_stream(output, directory, executable, decoder, port, proxy, module, badge):
     session, title = "ses_tui_load_stream", "TUI load stream fixture"
     path = f"/api/session/{session}"
     create_session(port, directory, session, title)
@@ -141,7 +141,7 @@ def prove_stream(output, directory, executable, decoder, port, proxy, module):
         return session in request(port, "/api/session/active")["data"]
 
     with terminal(output, directory, executable, decoder, proxy, session) as term:
-        term.wait("attached terminal", lambda: title in term.screen and "V2 · 2.4.5" in term.screen)
+        term.wait("attached terminal", lambda: title in term.screen and badge in term.screen)
         term.send(PROMPT.encode() + b"\r")
         def partial():
             return REPLY not in term.screen and any(
@@ -164,7 +164,7 @@ def prove_stream(output, directory, executable, decoder, port, proxy, module):
             before = term.resize(*WIDTHS[2])
             term.wait("draft, session, and reconnect badge during event gap",
                       lambda: term.frame > before and DRAFT in term.screen and title in term.screen
-                      and "V2 · 2.4.5" in term.screen and "reconnecting…" in term.screen)
+                      and badge in term.screen and "reconnecting…" in term.screen)
             term.capture("gap-140x45")
             term.wait("native turn completion during the gap",
                       lambda: request(port, path)["data"].get("outcome") == "succeeded")
@@ -189,12 +189,12 @@ def prove_stream(output, directory, executable, decoder, port, proxy, module):
         return {"session_id": session, "outcome": "succeeded", "durable_messages": history, "event_connection": after}
 
 
-def prove_interrupt(output, directory, executable, decoder, port):
+def prove_interrupt(output, directory, executable, decoder, port, badge):
     session, title = "ses_tui_load_interrupt", "TUI interrupt fixture"
     path = f"/api/session/{session}"
     create_session(port, directory, session, title)
     with terminal(output, directory, executable, decoder, port, session) as term:
-        term.wait("attached terminal", lambda: title in term.screen and "V2 · 2.4.5" in term.screen)
+        term.wait("attached terminal", lambda: title in term.screen and badge in term.screen)
         term.send(b"Interrupt the active fixture reply\r")
         term.wait("session is active and advertises Escape",
                   lambda: "esc interrupt" in term.screen and session in request(port, "/api/session/active")["data"])
@@ -207,7 +207,7 @@ def prove_interrupt(output, directory, executable, decoder, port):
     return {"session": session, "keyboard": "Escape", "outcome": "interrupted"}
 
 
-def prove_shell_ack(output, directory, executable, decoder, port, fixture):
+def prove_shell_ack(output, directory, executable, decoder, port, fixture, badge):
     session, title = "ses_tui_shell_ack", "TUI shell acknowledgment fixture"
     path = f"/api/session/{session}"
     create_session(port, directory, session, title)
@@ -215,7 +215,7 @@ def prove_shell_ack(output, directory, executable, decoder, port, fixture):
     marker = directory / "shell-ack-count.txt"
     with fixture.event_proxy(port, PASSWORD, events, drop_ack_for=path + "/shell") as proxy:
         with terminal(output, directory, executable, decoder, proxy, session) as term:
-            term.wait("stock V2 session attached", lambda: title in term.screen and "V2 · 2.4.5" in term.screen)
+            term.wait("V2 session attached", lambda: title in term.screen and badge in term.screen)
             term.send(b"!")
             term.wait("shell composer opened", lambda: "exit shell mode" in term.screen)
             term.send(b"printf once >> shell-ack-count.txt; printf 'SHELL_ACK_%s\\n' DURABLE\r")
@@ -232,7 +232,7 @@ def prove_shell_ack(output, directory, executable, decoder, port, fixture):
     return {"session": session, "dropped_acknowledgments": 1, "durable_message_reads": 1, "filesystem_writes": 1}
 
 
-def prove_shell(output, directory, executable, decoder, port):
+def prove_shell(output, directory, executable, decoder, port, badge):
     session, title = "ses_tui_load_shell", "TUI load shell fixture"
     create_session(port, directory, session, title)
     scope = urlencode({"location[directory]": str(directory)})
@@ -243,7 +243,7 @@ def prove_shell(output, directory, executable, decoder, port):
         return entries[0]
 
     with terminal(output, directory, executable, decoder, port, session) as term:
-        term.wait("attached terminal", lambda: title in term.screen and "V2 · 2.4.5" in term.screen)
+        term.wait("attached terminal", lambda: title in term.screen and badge in term.screen)
         term.send(b"\x18`")
         term.wait("native shell ready", lambda: "terminal" in term.screen and "connecting" not in term.screen)
         before = active_shell()
@@ -276,7 +276,8 @@ def prove_shell(output, directory, executable, decoder, port):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="pinned OpenCode 2.4.5 release archive")
+    parser.add_argument("archive", type=Path, help="pinned OpenCode archive or candidate executable")
+    parser.add_argument("--candidate-config", type=Path, help="launch settings for a local daemon executable")
     parser.add_argument("output", type=Path)
     parser.add_argument("--journey", choices=("all", "stream", "shell"), default="all")
     parser.add_argument("--event-proxy", type=Path, default=REPO / "android" / "e2e" / "v2_event_proxy.py",
@@ -291,14 +292,12 @@ def main():
         loader.loader.exec_module(proxy_fixture)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
-    machine = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
-    host = f"{platform.system().lower()}-{machine}"
-    if host not in oracle["archives"]:
-        parser.error(f"no release archive pinned for {host}")
     with tempfile.TemporaryDirectory(prefix="opcode42-tui-v2-load-") as temp:
         state = Path(temp).resolve()
-        binary = install_binary(args.archive, oracle["archives"][host], state)
+        try:
+            daemon = select_daemon(args.archive, args.candidate_config, state)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
         executable, decoder = state / "opcode-tui", state / "terminal-screen"
         subprocess.run(["go", "build", "-o", executable, "./cmd/opcode-tui"], cwd=REPO, check=True)
         subprocess.run(["go", "build", "-o", decoder, "./tools/tui-shots/terminal-screen"], cwd=REPO, check=True)
@@ -309,9 +308,9 @@ def main():
             return directory
 
         with scripted_model(state / "provider", output / "provider.log", chunk_delays_ms=DELAYS) as model:
-            with server(binary, oracle["capture"], state / "daemon", output / "opencode.log",
+            with server(daemon.binary, daemon.settings, state / "daemon", output / "opencode.log",
                         "TUI load fixture", model_config=model, prepare=prepare) as (port, directory, _):
-                record = {"oracle": ORACLE, "binary_sha256": sha256(binary), "executable_sha256": sha256(executable)}
+                record = daemon.evidence(executable)
 
                 def save_evidence():
                     evidence = normalize(record, {str(directory): "/fixture/TUI load"})
@@ -320,13 +319,13 @@ def main():
                 if proxy_fixture is not None:
                     with proxy_fixture.event_proxy(port, PASSWORD, output / "event-proxy.jsonl") as proxy:
                         record["stream"] = prove_stream(
-                            output / "stream", directory, executable, decoder, port, proxy, proxy_fixture,
+                            output / "stream", directory, executable, decoder, port, proxy, proxy_fixture, daemon.badge,
                         )
-                    record["interrupt"] = prove_interrupt(output / "interrupt", directory, executable, decoder, port)
-                    record["shell_ack"] = prove_shell_ack(output / "shell-ack", directory, executable, decoder, port, proxy_fixture)
+                    record["interrupt"] = prove_interrupt(output / "interrupt", directory, executable, decoder, port, daemon.badge)
+                    record["shell_ack"] = prove_shell_ack(output / "shell-ack", directory, executable, decoder, port, proxy_fixture, daemon.badge)
                     save_evidence()
                 if args.journey != "stream":
-                    record["shell"] = prove_shell(output / "shell", directory, executable, decoder, port)
+                    record["shell"] = prove_shell(output / "shell", directory, executable, decoder, port, daemon.badge)
                     save_evidence()
     print(output)
 

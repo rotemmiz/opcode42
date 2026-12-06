@@ -51,6 +51,29 @@ Opcode and the released OpenCode TUI attach to separate instances of the same st
 
 Each side produces first-message and tail PNGs, a GIF, ASCII frames, the VHS input tape and log, and a JSON report verifying the served transcript. The `capture-native-v2*.py` runners cover the interactive workflows and take the pinned release archive and an output directory. The PTY and resize runners also require Pexpect. The editor and selection runner uses GNU Screen and loopback OpenSSH for its additional lanes.
 
+## Run the terminal gate against a local daemon
+
+The core and load runners default to the digest-pinned OpenCode 2.4.5 archive. To select a local executable, pass it in the same position and supply `--candidate-config`.
+
+```bash
+python3 tools/tui-shots/capture-native-v2.py /path/to/daemon /path/to/core-output --candidate-config /path/to/daemon.json
+python3 tools/tui-shots/capture-native-v2-load.py /path/to/daemon /path/to/load-output --candidate-config /path/to/daemon.json
+```
+
+This example launches the stock executable as a candidate. Set `version` to the exact version that the selected daemon returns.
+
+```json
+{
+  "version": "2.4.5",
+  "arguments": ["serve", "--port", "<port>", "--hostname", "127.0.0.1"],
+  "password_env": "OPENCODE_PASSWORD"
+}
+```
+
+Use a literal `<port>` argument so the harness can supply a disposable port. Configure the launcher to bind only to loopback and to honor the disposable Basic-auth password supplied through `password_env`. If the executable is a wrapper, have it `exec` the daemon in the same process. The harness uses isolated HOME and XDG directories and verifies the authenticated JSON version and process ID at `/api/info`.
+
+Scripted-provider lanes pass their loopback provider configuration in `OPENCODE_CONFIG_CONTENT`. A candidate launcher can translate that configuration into its daemon's settings. Both runners keep the same V2 requests and workloads and record the daemon selection, version, and daemon and TUI executable hashes in `evidence.json`.
+
 ## Native OpenTUI widget
 
 Run the widget fixture with Python, Pexpect, and the pinned release archive.

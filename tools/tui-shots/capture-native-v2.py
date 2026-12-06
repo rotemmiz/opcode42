@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture live keyboard workflows on a digest-verified V2 release."""
+"""Capture live keyboard workflows against a pinned release or local V2 candidate."""
 
 import argparse
 import copy
@@ -7,7 +7,6 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import platform
 import shlex
 import subprocess
 import sys
@@ -17,8 +16,9 @@ from urllib.parse import urlencode
 REPO = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO / "conformance" / "rewrite"))
-from capture import PASSWORD, install_binary, probe, sha256
-from capture_tui_bootstrap import ORACLE, ROOT, seed_decisions, seed_transcript, server, scripted_model
+from capture import PASSWORD, probe
+from capture_tui_bootstrap import ROOT, seed_decisions, seed_transcript, server, scripted_model
+from terminal_daemon import select_daemon, terminal_badge
 from v2_fixture import initialize_workspace
 from v2_workspace_fixture import start_workspace_fixture
 
@@ -64,13 +64,13 @@ def assert_rendered(trace, *labels, ordered=False):
             position = found + len(label)
 
 
-def attach(output, root, executable, oracle, settings):
+def attach(output, root, executable, binary, settings):
     def nested(workspace, _env):
         scope = workspace / "native scope + λ"
         scope.mkdir()
         return scope
 
-    with server(oracle, settings, root / "read-daemon", output / "read-daemon.log", "TUI preview λ",
+    with server(binary, settings, root / "read-daemon", output / "read-daemon.log", "TUI preview λ",
                 prepare=nested) as (port, directory, _env):
         location = probe(port, "GET", "/api/location", "opencode")["body"]
         seed = seed_transcript(location["project"]["id"], str(directory))
@@ -101,7 +101,7 @@ Sleep 500ms
 Ctrl+G
 Sleep 600ms
 Screenshot native-first.png''')
-        assert_rendered(output / "native-attach.ascii", "V2 · 2.4.5", "FIRST NATIVE V2 MESSAGE", "LAST NATIVE V2 MESSAGE")
+        assert_rendered(output / "native-attach.ascii", terminal_badge(settings), "FIRST NATIVE V2 MESSAGE", "LAST NATIVE V2 MESSAGE")
         capture(output, root / "pty-client", executable, f"http://127.0.0.1:{port}", directory, "native-shell",
                 ["--session", seed["info"]["id"]], r'''Ctrl+X
 Type "`"
@@ -121,9 +121,9 @@ Ctrl+C''')
 
 
 
-def prompts(output, root, executable, oracle, settings):
+def prompts(output, root, executable, binary, settings):
     with scripted_model(root / "provider", output / "provider.log", chunk_delays_ms=[150, 600, 600]) as model:
-        with server(oracle, settings, root / "prompt-daemon", output / "prompt-daemon.log", "TUI prompts λ",
+        with server(binary, settings, root / "prompt-daemon", output / "prompt-daemon.log", "TUI prompts λ",
                     model_config=model) as (port, directory, _env):
             location = probe(port, "GET", "/api/location", "opencode")["body"]
             seed = seed_transcript(location["project"]["id"], str(directory))
@@ -135,7 +135,7 @@ def prompts(output, root, executable, oracle, settings):
                 keys = f'Type "{prompt}"\nEnter\n' if not startup else ""
                 capture(output, root / f"{name}-client", executable, f"http://127.0.0.1:{port}", directory,
                         name, ["--prompt", prompt] if startup else [], f"{keys}Sleep 3s\nScreenshot {name}.png")
-                assert_rendered(output / f"{name}.ascii", prompt, "scripted turn complete", "V2 · 2.4.5")
+                assert_rendered(output / f"{name}.ascii", prompt, "scripted turn complete", terminal_badge(settings))
             existing_id = seed["info"]["id"]
             listed = probe(port, "GET", "/api/session", "opencode")["body"]["data"]
             assert len(listed) == 3, listed
@@ -156,10 +156,10 @@ def prompts(output, root, executable, oracle, settings):
             return {"fresh_sessions": sorted(observed), "unchanged_seed_messages": len(seed["messages"])}
 
 
-def decisions(output, root, executable, oracle, settings):
+def decisions(output, root, executable, binary, settings):
     recording = json.loads((ROOT / "fixtures" / "android-interactions-v2.4.5.json").read_bytes())
     records = {row["name"]: row for row in recording["http"]}
-    with server(oracle, settings, root / "decision-daemon", output / "decision-daemon.log", "TUI decisions λ") as (
+    with server(binary, settings, root / "decision-daemon", output / "decision-daemon.log", "TUI decisions λ") as (
         port, directory, _env,
     ):
         fixture = seed_decisions(port, directory, records, False)
@@ -207,10 +207,10 @@ Screenshot native-form-settled.png''')
         return {"form_answer": settled["answer"], "permission_owner_checked": True}
 
 
-def workspace_review(output, root, executable, oracle, settings):
+def workspace_review(output, root, executable, binary, settings):
     fixture = {}
     with ExitStack() as stack:
-        port, _ = start_workspace_fixture(stack, server, oracle, settings, root, output, fixture)
+        port, _ = start_workspace_fixture(stack, server, binary, settings, root, output, fixture)
         workspace = fixture["workspace"]
         directory = Path(workspace["directory"])
         session = workspace["session_id"]
@@ -268,8 +268,8 @@ Screenshot native-committed-revert.png''')
         return {"workspace_turn_committed": True, "unrelated_workspace_edit": workspace["dirty_file"]}
 
 
-def workspace_switch(output, root, executable, oracle, settings):
-    with server(oracle, settings, root / "workspace-picker", output / "picker-daemon.log", "Alpha Project + λ") as (
+def workspace_switch(output, root, executable, binary, settings):
+    with server(binary, settings, root / "workspace-picker", output / "picker-daemon.log", "Alpha Project + λ") as (
         port, primary, env,
     ):
         other = primary.parent / "Beta Project + λ"
@@ -370,9 +370,9 @@ Screenshot native-restored-draft.png''')
         return {"workspace_project_switch": True, "workspace_linked_worktree": True, "workspace_draft_restored": True}
 
 
-def prompt_controls(output, root, executable, oracle, settings):
+def prompt_controls(output, root, executable, binary, settings):
     with scripted_model(root / "controls-provider", output / "controls-provider.log") as model:
-        with server(oracle, settings, root / "controls-daemon", output / "controls-daemon.log", "TUI controls λ",
+        with server(binary, settings, root / "controls-daemon", output / "controls-daemon.log", "TUI controls λ",
                     model_config=model) as (port, directory, _):
             url = f"http://127.0.0.1:{port}"
             session = "ses_tui_inbox_fixture"
@@ -443,7 +443,8 @@ Screenshot native-composer-shell.png''')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="OpenCode 2.4.5 archive pinned in the repository")
+    parser.add_argument("archive", type=Path, help="pinned OpenCode archive or candidate executable")
+    parser.add_argument("--candidate-config", type=Path, help="launch settings for a local daemon executable")
     parser.add_argument("output", type=Path)
     workflows = parser.add_mutually_exclusive_group()
     workflows.add_argument("--only-workspace-picker", action="store_true")
@@ -451,28 +452,25 @@ def main():
     options = parser.parse_args()
     output = options.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    config = json.loads((ROOT / "oracles.json").read_text())[ORACLE]
-    machine = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
-    target = f"{platform.system().lower()}-{machine}"
-    if target not in config["archives"]:
-        parser.error(f"no OpenCode archive pinned for {target}")
     with tempfile.TemporaryDirectory(prefix="opcode42-tui-v2-terminal-") as temp:
         root = Path(temp).resolve()
-        binary = install_binary(options.archive, config["archives"][target], root)
+        try:
+            daemon = select_daemon(options.archive, options.candidate_config, root)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
         executable = root / "opcode-tui"
         subprocess.run(["go", "build", "-o", str(executable), "./cmd/opcode-tui"], cwd=REPO, check=True)
         result = {}
         if not options.only_workspace_picker and not options.only_prompt_controls:
-            attach(output, root, executable, binary, config["capture"])
-            result.update(prompts(output, root, executable, binary, config["capture"]))
-            result.update(decisions(output, root, executable, binary, config["capture"]))
-            result.update(workspace_review(output, root, executable, binary, config["capture"]))
+            attach(output, root, executable, daemon.binary, daemon.settings)
+            result.update(prompts(output, root, executable, daemon.binary, daemon.settings))
+            result.update(decisions(output, root, executable, daemon.binary, daemon.settings))
+            result.update(workspace_review(output, root, executable, daemon.binary, daemon.settings))
         if not options.only_prompt_controls:
-            result.update(workspace_switch(output, root, executable, binary, config["capture"]))
+            result.update(workspace_switch(output, root, executable, daemon.binary, daemon.settings))
         if not options.only_workspace_picker:
-            result.update(prompt_controls(output, root, executable, binary, config["capture"]))
-        (output / "evidence.json").write_text(json.dumps({"oracle": ORACLE, "binary_sha256": sha256(binary),
-                                                         "executable_sha256": sha256(executable), **result}, indent=2) + "\n")
+            result.update(prompt_controls(output, root, executable, daemon.binary, daemon.settings))
+        (output / "evidence.json").write_text(json.dumps({**daemon.evidence(executable), **result}, indent=2) + "\n")
     print(output)
 
 
