@@ -6,6 +6,7 @@ package tui
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -248,6 +249,7 @@ type Model struct {
 	// has finished so --prompt does not race ahead into the wrong session.
 	startupSessionReady bool
 	themeName           string              // active theme name (theme switcher)
+	localThemes         []theme.LocalTheme  // client configuration directory only
 	sidebarHidden       bool                // right sidebar visibility (toggle: ctrl+x b)
 	streamWidth         int                 // transient: stream column width when the sidebar is shown
 	leader              bool                // ctrl+x leader pressed, awaiting the chord key
@@ -562,6 +564,9 @@ func newModel(cfg Config, native bool) Model {
 	// (OPENCODE_TUI_CONFIG / tui.json / opencode.json) onto flags + defaults.
 	if native {
 		m.clientCLI, _ = loadNativeCLIConfig()
+		if configDir := nativeCLIConfigDir(); configDir != "" {
+			m.localThemes = theme.LoadLocalThemes(filepath.Join(configDir, "themes"))
+		}
 	} else {
 		m.applyTUIFileConfig(loadMergedTUIConfig(cfg.TUIConfigPath, cfg.Directory))
 	}
@@ -639,7 +644,7 @@ func newModel(cfg Config, native bool) Model {
 	if cfg.Theme != "" {
 		defName = cfg.Theme
 	}
-	def, _ := theme.ByNameForMode(defName, m.termDark)
+	def, _ := m.themePalette(defName, m.termDark)
 	m = m.applyTheme(defName, def)
 	if native {
 		m = m.applyNativeCLIConfig()
@@ -682,6 +687,13 @@ func newModel(cfg Config, native bool) Model {
 // it matches the elevated composer box — not stream Bg — avoiding a
 // white/foreign slab when themes switch (especially light).
 func (m Model) applyTheme(name string, p theme.Palette) Model {
+	// Render caches use the name, so switching modes of the same theme can
+	// otherwise retain output styled with the previous palette.
+	if name == m.themeName && p != m.styles.P {
+		clear(m.mdCache)
+		clear(m.mdBlockCache)
+		clear(m.diffCache)
+	}
 	m.themeName = name
 	m.styles = theme.New(p)
 	txt := lipgloss.NewStyle().Foreground(p.Fg).Background(p.BgElev)
@@ -823,7 +835,7 @@ func (m Model) applyThemeForMode(name string, dark bool) Model {
 	case "opcode42-dark", "opcode42-light", "":
 		name = pickDefaultTheme(dark)
 	}
-	if p, ok := theme.ByNameForMode(name, dark); ok {
+	if p, ok := m.themePalette(name, dark); ok {
 		return m.applyTheme(name, p)
 	}
 	return m

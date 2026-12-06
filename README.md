@@ -125,6 +125,20 @@ go run ./cmd/opcode-tui --url http://127.0.0.1:4096
 
 Use the password prompt or `OPENCODE_PASSWORD` for authentication. `/workspaces` selects a project or worktree, and `/sessions` opens saved history. The terminal capture guide has the released-server verification commands. [TUI capture guide](tools/tui-shots/README.md)
 
+### Custom TUI themes
+
+Place `ocean.json` in `$XDG_CONFIG_HOME/opencode/themes/` or, when `XDG_CONFIG_HOME` is unset, `~/.config/opencode/themes/`. Restart the TUI, then choose `ocean` in `/themes`, pass `--theme ocean`, or set it in `cli.json` next to the themes directory.
+
+```json
+{
+  "theme": { "name": "ocean", "mode": "system" }
+}
+```
+
+Use `dark` or `light` to lock the mode. An explicit `--theme` overrides the configured name. Built-in names take precedence over files with the same name.
+
+The loader accepts the flat OpenCode `defs` and `theme` format and maps the main, diff, syntax, and Markdown colors from OpenCode 2.4.5 `base`/`dark`/`light` themes, including hue and color references. Component state and contextual surfaces such as `@dialog` stay under Opcode42's styling. Theme files are read from the client configuration directory. [OpenCode theme directories](https://opencode.ai/docs/cli/theme/) · [Pinned V2 theme schema](https://github.com/anomalyco/opencode/blob/891bb1ba27226896e237752663fa4d9e5067ed1d/packages/theme/src/tui/schema.ts)
+
 ## Testing
 
 ```sh

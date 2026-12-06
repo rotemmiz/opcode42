@@ -15,7 +15,9 @@ func (m Model) applyNativeCLIConfig() Model {
 	}
 	name := m.themeName
 	if cfg.Theme.Name != "" && m.cfg.Theme == "" {
-		name = cfg.Theme.Name
+		if _, ok := m.themePalette(cfg.Theme.Name, m.termDark); ok {
+			name = cfg.Theme.Name
+		}
 	}
 	if name != m.themeName || cfg.Theme.Mode != "" {
 		m = m.applyThemeForMode(name, m.termDark)

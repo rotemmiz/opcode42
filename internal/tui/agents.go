@@ -108,9 +108,26 @@ func (m Model) cycleAgent(dir int) Model {
 	return m
 }
 
+func (m Model) themePalette(name string, dark bool) (theme.Palette, bool) {
+	for _, local := range m.localThemes {
+		if local.Name == name {
+			return local.ForMode(dark), true
+		}
+	}
+	return theme.ByNameForMode(name, dark)
+}
+
+func (m Model) themeChoices() []theme.Named {
+	palettes := theme.PalettesForMode(!m.nativeMode || m.termDark)
+	for _, local := range m.localThemes {
+		palettes = append(palettes, theme.Named{Name: local.Name, Palette: local.ForMode(m.termDark)})
+	}
+	return palettes
+}
+
 // themeSelIndex is the position of the active theme in the registry.
 func (m Model) themeSelIndex() int {
-	for i, n := range theme.Palettes() {
+	for i, n := range m.themeChoices() {
 		if n.Name == m.themeName {
 			return i
 		}

@@ -13,7 +13,6 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/rotemmiz/opcode42/internal/mdns"
-	"github.com/rotemmiz/opcode42/internal/tui/theme"
 	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
@@ -358,7 +357,7 @@ func (m Model) modalItems() (title string, rows []string, footer string) {
 		}
 		return "Agents", rows, "enter select · esc close"
 	case modalThemes:
-		for _, n := range theme.Palettes() {
+		for _, n := range m.themeChoices() {
 			mark := "  "
 			if n.Name == m.themeName {
 				mark = "● " // the active theme
@@ -836,7 +835,7 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 		}
 	case modalThemes:
 		m.modal = modalNone
-		if ps := theme.Palettes(); m.modalSel < len(ps) {
+		if ps := m.themeChoices(); m.modalSel < len(ps) {
 			m = m.applyTheme(ps[m.modalSel].Name, ps[m.modalSel].Palette)
 			m.status = "theme · " + m.themeName
 			m.persist() // remember the theme across runs

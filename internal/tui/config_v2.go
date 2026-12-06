@@ -41,18 +41,21 @@ type nativeCLIConfig struct {
 	} `json:"diffs"`
 }
 
-func loadNativeCLIConfig() (nativeCLIConfig, error) {
+func nativeCLIConfigDir() string {
 	configHome := os.Getenv("XDG_CONFIG_HOME")
 	if configHome == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			configHome = filepath.Join(home, ".config")
 		}
 	}
-	var configDir string
-	if configHome != "" {
-		configDir = filepath.Join(configHome, "opencode")
+	if configHome == "" {
+		return ""
 	}
-	return loadNativeCLIConfigFrom(configDir, os.Getenv("OPENCODE_CLI_CONFIG_CONTENT"))
+	return filepath.Join(configHome, "opencode")
+}
+
+func loadNativeCLIConfig() (nativeCLIConfig, error) {
+	return loadNativeCLIConfigFrom(nativeCLIConfigDir(), os.Getenv("OPENCODE_CLI_CONFIG_CONTENT"))
 }
 
 // loadNativeCLIConfigFrom reads the global file and applies the inline overlay.
