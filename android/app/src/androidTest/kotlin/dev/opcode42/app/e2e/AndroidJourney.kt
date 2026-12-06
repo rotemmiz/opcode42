@@ -199,6 +199,9 @@ abstract class AndroidJourney {
             clickDocumentsRow("Downloads")
         }
         clickDocumentsRow(filename)
+        // Some DocumentsUI builds select the row first and return it only after confirmation.
+        val confirm = By.res(Pattern.compile(".*\\.documentsui:id/action_menu_select")).enabled(true)
+        if (device.wait(Until.hasObject(confirm), 2_000)) clickTarget(confirm)
     }
 
     private fun clickDocumentsRow(text: String) {
