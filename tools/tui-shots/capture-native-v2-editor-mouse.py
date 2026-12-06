@@ -39,7 +39,7 @@ EDIT_SECOND = "Second line preserved"
 EDIT_SUFFIX = " and keyed after return"
 TAIL = "Mouse transcript tail"
 COPY_TITLE = "Mouse copy target"
-COPY_TEXT = COPY_TITLE + "\nExact clipboard text λ"
+COPY_TEXT = COPY_TITLE + "\nExact clipboard text λ · 日本語 ✅"
 REPLY = "scripted turn complete"
 OSC52 = re.compile(rb"\x1b\]52;[^;]*;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)")
 
@@ -56,6 +56,8 @@ def terminal(output, directory, executable, renderer, port, session, *, settings
     command = [str(executable), "--no-anim", "--no-discover", "--url", f"http://127.0.0.1:{port}",
                "--dir", str(directory), "--session", session, "--theme", "opcode42-dark"]
     environment = {**os.environ, **scoped}
+    if scoped.get("COLORTERM") == "truecolor":
+        environment.pop("NO_COLOR", None)
     if ssh is None:
         environment.pop("SSH_CONNECTION", None)
         environment.pop("SSH_TTY", None)
@@ -121,10 +123,8 @@ printf '%s\\n%s\\n' "$edited" {shlex.quote(EDIT_SECOND)} > "$1"
 
 def xy(screen, text, *, within=None):
     for y, line in enumerate(screen.splitlines(), 1):
-        start = line.find(text)
-        if start < 0:
-            continue
-        if within is None or (within[0] < start < within[1]):
+        start = line.find(text) if within is None else line.find(text, within[0] + 1, within[1])
+        if start >= 0:
             return start + 1, y
     return None
 
@@ -214,39 +214,56 @@ def select_mouse_mode(term, action, state):
 def verify_mouse(output, directory, executable, renderer, port):
     session = "ses_tui_mouse_fixture"
     mouse_seed(port, directory, session)
-    with terminal(output, directory, executable, renderer, port, session) as term:
-        term.wait("tail visible on attach", lambda: TAIL in term.screen and "V2 · 2.4.5" in term.screen)
-        term.capture("wheel-before")
-        term.send(b"\x1b[<64;14;9M" * 5)
-        term.wait("SGR wheel moves away from the transcript tail",
-                  lambda: TAIL not in term.screen and "Mouse transcript response" in term.screen)
-        term.capture("wheel-after")
+    output.mkdir()
+    sizes = ((24, 80), (40, 100), (45, 140))
+    color = {"COLORTERM": "truecolor", "CLICOLOR_FORCE": "1"}
+    for rows, cols in sizes:
+        path = output / f"{cols}x{rows}"
+        with terminal(path, directory, executable, renderer, port, session, settings=color) as term:
+            term.wait("tail visible on attach", lambda: TAIL in term.screen and "V2 · 2.4.5" in term.screen)
+            if term.size != (rows, cols):
+                frame = term.resize(rows, cols)
+                term.wait("resized transcript and tail visible", lambda: term.frame > frame and TAIL in term.screen)
+            verify_mouse_copy(term)
+            assert {b"1003", b"1006"} <= terminal_mouse_modes(raw_since(term, 0), b"h")
+            if (rows, cols) == sizes[0]:
+                select_mouse_mode(term, "Enable", b"l")
+                select_mouse_mode(term, "Disable", b"h")
+    return {"session": session, "sgr_scroll": True, "sgr_hover_select": True,
+            "sgr_copy_click": True, "osc52_text": COPY_TEXT,
+            "terminal_sizes_columns_rows": [[cols, rows] for rows, cols in sizes],
+            "palette_search": "terminal text selection", "palette_result_count": 1,
+            "enter_released_and_restored_sgr_mouse_modes": [1003, 1006]}
 
-        term.send(b"\x18g")
-        term.wait("timeline and target row visible", lambda: "Timeline" in term.screen and COPY_TITLE in term.screen)
-        x, y = xy(term.screen, COPY_TITLE, within=modal_bounds(term.screen))
-        before = term.frame
-        term.send(f"\x1b[<35;{x};{y}M".encode())
-        term.wait("mouse movement drew a fresh selection", lambda: "Timeline" in term.screen and term.frame > before)
-        # Mouse motion selects a row without activating it. Enter opens that
-        # row's actions; the OSC52 payload verifies which row was selected.
-        term.send(b"\r")
-        term.wait("selected timeline row actions", lambda: "Message Actions" in term.screen and "Copy  message text" in term.screen)
-        term.capture("selected-message")
-        checkpoint = term.raw.tell()
-        click(term, "Copy  message text")
-        term.wait("clicked Copy issued OSC52", lambda: OSC52.search(raw_since(term, checkpoint)))
-        payload = OSC52.findall(raw_since(term, checkpoint))
-        assert list(map(base64.b64decode, payload)) == [COPY_TEXT.encode()], payload
-        term.capture("copied")
 
-        assert {b"1003", b"1006"} <= terminal_mouse_modes(raw_since(term, 0), b"h")
-        select_mouse_mode(term, "Enable", b"l")
-        select_mouse_mode(term, "Disable", b"h")
-        return {"session": session, "sgr_scroll": True, "sgr_hover_select": True,
-                "sgr_copy_click": True, "osc52_text": COPY_TEXT,
-                "palette_search": "terminal text selection", "palette_result_count": 1,
-                "enter_released_and_restored_sgr_mouse_modes": [1003, 1006]}
+def verify_mouse_copy(term):
+    term.capture("wheel-before")
+    term.send(b"\x1b[<64;14;9M" * 5)
+    term.wait("SGR wheel moves away from the transcript tail",
+              lambda: TAIL not in term.screen and "Mouse transcript response" in term.screen)
+    term.capture("wheel-after")
+
+    term.send(b"\x18g")
+
+    def target():
+        bounds = modal_bounds(term.screen)
+        return xy(term.screen, COPY_TITLE, within=bounds) if bounds else None
+
+    term.wait("target row visible inside the timeline", lambda: "Timeline" in term.screen and target())
+    x, y = target()
+    before = term.frame
+    term.send(f"\x1b[<35;{x};{y}M".encode())
+    term.wait("mouse movement drew a fresh selection", lambda: "Timeline" in term.screen and term.frame > before)
+    # Enter opens the hovered row's actions. The clipboard payload identifies the row.
+    term.send(b"\r")
+    term.wait("selected timeline row actions", lambda: "Message Actions" in term.screen and "Copy  message text" in term.screen)
+    term.capture("selected-message")
+    checkpoint = term.raw.tell()
+    click(term, "Copy  message text")
+    term.wait("clicked Copy issued OSC52", lambda: OSC52.search(raw_since(term, checkpoint)))
+    payload = OSC52.findall(raw_since(term, checkpoint))
+    assert list(map(base64.b64decode, payload)) == [COPY_TEXT.encode()], payload
+    term.capture("copied")
 
 
 def verify_terminal_selection(output, directory, executable, renderer, port):
