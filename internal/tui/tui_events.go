@@ -93,7 +93,7 @@ func (m Model) executeTUICommand(name string) (Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		return m, loadSessionsCmd(m.ctx, m.client)
 	case "session.new":
-		return m, newSessionCmd(m.ctx, m.client)
+		return m, m.createSession()
 	case "session.share":
 		return m.shareOrCopyLink()
 	case "session.interrupt":
@@ -102,7 +102,7 @@ func (m Model) executeTUICommand(name string) (Model, tea.Cmd) {
 		}
 		m.status = "interrupting…"
 		m = m.rerenderChrome()
-		return m, abortSessionCmd(m.ctx, m.client, m.cfg.SessionID)
+		return m, m.abortSession(m.cfg.SessionID)
 	case "session.compact":
 		return m.compactSession()
 	case "session.page.up":

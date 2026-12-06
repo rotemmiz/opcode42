@@ -382,8 +382,9 @@ func TestSidebar_FooterHasGreenDot(t *testing.T) {
 	}
 }
 
-// TestSidebar_RepoBranchWrapsWithoutEllipsis pins the cwd + branch footer:
-// long paths wrap inside the sidebar instead of truncating with "…".
+// TestSidebar_RepoBranchWrapsWithoutEllipsis pins the cwd:branch footer:
+// path and branch share one soft-wrapped line (plan 08c `~/path:branch`),
+// never two separate rows, and never truncate with "…".
 func TestSidebar_RepoBranchWrapsWithoutEllipsis(t *testing.T) {
 	longDir := filepath.Join(t.TempDir(), "users-rotemmiz-git-opcode42-super-long-path-segment")
 	if err := os.MkdirAll(longDir, 0o755); err != nil {
@@ -400,15 +401,25 @@ func TestSidebar_RepoBranchWrapsWithoutEllipsis(t *testing.T) {
 	if strings.Contains(plain, "…") {
 		t.Fatalf("sidebar cwd/branch should wrap, not ellipsize:\n%s", plain)
 	}
-	// Soft-wrap may split the branch across lines — check head + tail.
-	if !strings.Contains(plain, "feature/very-long-branch") {
+	if !strings.Contains(plain, "opcode42") || !strings.Contains(plain, "path-segment") {
+		t.Fatalf("sidebar missing path content:\n%s", plain)
+	}
+	// Soft-wrap may break mid-token; require path:branch join + branch pieces.
+	if !strings.Contains(plain, "path-segment:feature/") {
+		t.Fatalf("sidebar should render path:branch (got no path-segment:feature/):\n%s", plain)
+	}
+	if !strings.Contains(plain, "feature/very-long") {
 		t.Fatalf("sidebar missing branch head:\n%s", plain)
 	}
 	if !strings.Contains(plain, "for-wrap") && !strings.Contains(plain, "wrap") {
 		t.Fatalf("sidebar missing branch tail:\n%s", plain)
 	}
-	if !strings.Contains(plain, "opcode42") || !strings.Contains(plain, "path-segment") {
-		t.Fatalf("sidebar missing path content:\n%s", plain)
+	// Branch must not appear as its own footer row with no path prefix.
+	for _, line := range strings.Split(plain, "\n") {
+		trim := strings.TrimSpace(line)
+		if trim == "feature/very-long-branch-name-for-wrap" {
+			t.Fatalf("branch rendered on its own line (want path:branch):\n%s", plain)
+		}
 	}
 }
 

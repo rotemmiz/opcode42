@@ -79,6 +79,7 @@ func (m Model) cycleAgent(dir int) Model {
 	if len(list) == 0 {
 		return m
 	}
+	m.nativeAgentPicked = m.nativeMode
 	cur := -1
 	for i, a := range list {
 		if a.name == m.agent {

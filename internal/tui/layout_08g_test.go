@@ -11,14 +11,17 @@ import (
 // Plan 08g: empty session composer is a tall chrome stack (pad + textarea +
 // blank + mode line + hint), not a one-line strip + separate status bar.
 func TestComposer_EmptySessionIsTall(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "anthropic", Model: "claude-sonnet-4", SessionID: "ses_1"})
+	m := New(Config{
+		URL: "http://x", Provider: "anthropic", Model: "claude-sonnet-4",
+		SessionID: "ses_1", Directory: "/Users/rotemmiz/git/opcode42_1",
+	})
 	m.screen = ScreenSession
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 100, Height: 40})
 	view := stripANSI(m.composerView())
 	if h := lipgloss.Height(m.composerView()); h < 4 {
 		t.Fatalf("empty composer height = %d, want ≥ 4 (pad+input+gap+mode+hint)\n%s", h, view)
 	}
-	for _, want := range []string{"Build", "claude-sonnet-4", "anthropic", "ctrl+p", "commands"} {
+	for _, want := range []string{"Build", "claude-sonnet-4", "anthropic", "ctrl+p", "commands", "/Users/rotemmiz/git/opcode42_1"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("composer missing %q\n%s", want, view)
 		}

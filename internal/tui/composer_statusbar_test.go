@@ -44,32 +44,30 @@ func TestStatusBar_OwnBackgroundDistinctFromComposer(t *testing.T) {
 	}
 }
 
-// TestStatusBar_ExitMode asserts plan 17 §F2: two ctrl+c presses on an empty
-// composer enter and confirm an exit guard — the first shows the "Exit" mode
-// chip in red and an "press ctrl+c again to exit" hint; the second quits. Any
-// other key cancels the guard. Mirrors opencode footer.ts:987-1006.
+// TestStatusBar_ExitMode asserts the two-press ctrl+c quit guard: first press
+// shows the hint (no red "Exit" chip), second quits. Any other key cancels.
 func TestStatusBar_ExitMode(t *testing.T) {
 	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 
-	// First ctrl+c arms the guard: composer mode line shows Exit + hint row.
 	armed, _ := step(t, m, key("ctrl+c"))
 	if !armed.exiting {
 		t.Fatal("first ctrl+c on empty composer should arm the exit guard")
 	}
 	view := stripANSI(armed.composerView())
-	if !strings.Contains(view, "Exit") {
-		t.Fatalf("armed composer should show the Exit mode\nview: %s", view)
+	if strings.Contains(view, "Exit") {
+		t.Fatalf("armed composer must not show a red Exit chip\nview: %s", view)
 	}
 	if !strings.Contains(view, "press ctrl+c again to exit") {
 		t.Fatalf("armed composer should show the exit hint\nview: %s", view)
 	}
-	// The chip's mode color must be red (opencode footer.view.tsx:392-394).
-	if got, want := armed.modeColor(armed.styles.P), armed.styles.P.Red; got != want {
-		t.Fatalf("exit modeColor = %q, want Red %q", got, want)
+	if got, want := armed.modeColor(armed.styles.P), armed.styles.P.Blue; got != want {
+		t.Fatalf("armed modeColor = %q, want Build blue %q (not Red)", got, want)
+	}
+	if armed.modeName() != "Build" {
+		t.Fatalf("armed modeName = %q, want Build", armed.modeName())
 	}
 
-	// Second ctrl+c quits (tea.Quit is the cmd).
 	_, quitCmd := step(t, armed, key("ctrl+c"))
 	if quitCmd == nil {
 		t.Fatal("second ctrl+c should quit (non-nil cmd)")
@@ -77,13 +75,8 @@ func TestStatusBar_ExitMode(t *testing.T) {
 }
 
 // TestStatusBar_ExitMode_CancelledByKey asserts the armed exit guard is
-// cancelled by any non-ctrl+c keypress (opencode footer.ts:684-692
-// handleInputClear resets exit on input activity) and by the 5s exitTickMsg.
-// Each sub-case uses a fresh Model because the bubbles textarea shares its
-// buffer via a pointer, so typing into one Model's composer mutates another's
-// input — a fresh model keeps the two cases independent.
+// cancelled by any non-ctrl+c keypress and by the 5s exitTickMsg.
 func TestStatusBar_ExitMode_CancelledByKey(t *testing.T) {
-	// Typing a character cancels the guard.
 	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	armed, _ := step(t, m, key("ctrl+c"))
@@ -94,11 +87,10 @@ func TestStatusBar_ExitMode_CancelledByKey(t *testing.T) {
 	if cancelled.exiting {
 		t.Fatal("a non-ctrl+c keypress should cancel the armed exit guard")
 	}
-	if strings.Contains(stripANSI(cancelled.composerView()), "Exit") {
-		t.Fatal("composer should drop the Exit mode after the guard is cancelled")
+	if strings.Contains(stripANSI(cancelled.composerView()), "press ctrl+c again to exit") {
+		t.Fatal("composer should drop the exit hint after the guard is cancelled")
 	}
 
-	// The exitTickMsg (5s timeout) also cancels the guard.
 	m2 := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m2, _ = step(t, m2, tea.WindowSizeMsg{Width: 80, Height: 24})
 	armed2, _ := step(t, m2, key("ctrl+c"))
@@ -108,6 +100,37 @@ func TestStatusBar_ExitMode_CancelledByKey(t *testing.T) {
 	timed, _ := step(t, armed2, exitTickMsg{})
 	if timed.exiting {
 		t.Fatal("exitTickMsg should cancel the armed exit guard")
+	}
+}
+
+// TestStatusBar_ExitMode_CancelledByCtrlX pins clearing the exit guard on
+// ctrl+x (leader arm) without leaving a stale hint in the footer cache.
+func TestStatusBar_ExitMode_CancelledByCtrlX(t *testing.T) {
+	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m.screen = ScreenSession
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	armed, _ := step(t, m, key("ctrl+c"))
+	if !armed.exiting {
+		t.Fatal("setup: first ctrl+c should arm the exit guard")
+	}
+	footer := stripANSI(armed.footerRendered)
+	if !strings.Contains(footer, "press ctrl+c again to exit") {
+		t.Fatalf("armed footer should show the exit hint:\n%s", footer)
+	}
+	if strings.Contains(footer, "Exit") {
+		t.Fatalf("armed footer must not show Exit:\n%s", footer)
+	}
+
+	cleared, _ := step(t, armed, key("ctrl+x"))
+	if cleared.exiting {
+		t.Fatal("ctrl+x should clear the exit guard")
+	}
+	if !cleared.leader {
+		t.Fatal("ctrl+x should arm the leader (which-key)")
+	}
+	footer = stripANSI(cleared.footerRendered)
+	if strings.Contains(footer, "press ctrl+c again to exit") {
+		t.Fatalf("footer still shows exit hint after ctrl+x:\n%s", footer)
 	}
 }
 

@@ -3,16 +3,19 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import platform
+import subprocess
 import sys
 import tempfile
 from urllib.parse import quote_plus, urlencode
 
 sys.dont_write_bytecode = True
-from capture import ROOT, install_binary, probe, sha256
+from capture import PASSWORD, ROOT, install_binary, probe, sha256
 sys.path.insert(0, str(ROOT.parents[1] / "android" / "e2e"))
-from v2_fixture import server
+from v2_fixture import seed_decisions, server
+from v2_scripted_model import scripted_model
 
 ORACLE = "v2.4.5"
 SOURCE = "ses_tui_source"
@@ -210,10 +213,18 @@ def location_ref(location):
     return {"directory": location["directory"]}
 
 
+def go_live_check(test, port, directory):
+    env = dict(os.environ, OPCODE42_TUI_FIXTURE_URL=f"http://127.0.0.1:{port}",
+               OPCODE42_TUI_FIXTURE_DIRECTORY=str(directory), OPCODE42_TUI_FIXTURE_PASSWORD=PASSWORD)
+    subprocess.run(["go", "test", "./internal/tui", "-run", f"^{test}$", "-count=1", "-v"],
+                   cwd=ROOT.parents[1], env=env, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oracle_file", type=Path, help="pinned release archive or executable")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--check-tui-sdk", action="store_true", help="also replay startup through the Go TUI adapter")
     args = parser.parse_args()
     oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
     machine = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
@@ -238,6 +249,20 @@ def main():
                 "provenance": {"platform": host, "binary_sha256": sha256(binary)},
                 "probes": capture(port, directory),
             }
+            if args.check_tui_sdk:
+                go_live_check("TestNativeStartupAgainstReleasedServer", port, directory)
+                go_live_check("TestNativePTYAgainstReleasedServer", port, directory)
+        if args.check_tui_sdk:
+            decisions = json.loads((ROOT / "fixtures" / "android-interactions-v2.4.5.json").read_bytes())
+            records = {row["name"]: row for row in decisions["http"]}
+            with server(binary, oracle["capture"], state / "decisions-daemon", state / "decisions-daemon.log",
+                        "TUI decisions",) as (port, directory, _env):
+                seed_decisions(port, directory, records, False)
+                go_live_check("TestNativeDecisionOwnershipAgainstReleasedServer", port, directory)
+            with scripted_model(state / "provider", state / "provider.log", chunk_delays_ms=[30, 40, 50]) as model:
+                with server(binary, oracle["capture"], state / "scripted-daemon", state / "scripted-daemon.log",
+                            "TUI scripted project", model_config=model) as (port, directory, _env):
+                    go_live_check("TestNativePromptStreamingAgainstReleasedServer", port, directory)
     args.output.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
 
 

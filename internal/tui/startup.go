@@ -33,7 +33,7 @@ func (m Model) applyStartupSessionArgs(sessions []Session) (Model, tea.Cmd) {
 	if m.cfg.Fork && !m.startupForkDone && m.cfg.SessionID != "" {
 		m.startupForkDone = true
 		// Session route completes on forkedMsg — do not mark ready yet.
-		return m, forkSessionCmd(m.ctx, m.client, m.cfg.SessionID, "", "")
+		return m, m.forkSession(m.cfg.SessionID, "", "")
 	}
 	m.startupSessionReady = true
 	return m, nil

@@ -40,7 +40,7 @@ over the opencode HTTP, SSE, and WebSocket protocol.
 
 **SDKs** — generated from the OpenAPI contract: Go · Kotlin · Swift
 
-**TUI** — Go Bubble Tea v2, pure HTTP+SSE client (dogfood + visual-diff vs opencode TUI)
+**TUI** — Go Bubble Tea client for native OpenCode 2.4.5 REST, SSE and terminal WebSocket workflows
 
 **Conformance** — self-diff gate vs real opencode; required-green on every API change
 
@@ -114,6 +114,16 @@ docker run -d -p 4096:4096 -e OPENCODE_SERVER_PASSWORD=secret \
 ```
 
 Service unit templates live under [`packaging/`](packaging/): a hardened systemd unit (`packaging/systemd/opcode42.service`) and a macOS launchd agent (`packaging/launchd/dev.opcode42.daemon.plist`). For remote access, prefer Tailscale, an SSH tunnel, or a TLS-terminating reverse proxy (SSE needs unbuffered proxying) over an open port — see [`plans/13-remote-ops.md`](plans/13-remote-ops.md).
+
+## Run Opcode TUI with OpenCode V2
+
+With a released OpenCode 2.4.5 server listening on port 4096, launch the TUI from the repository root.
+
+```sh
+go run ./cmd/opcode-tui --url http://127.0.0.1:4096
+```
+
+Use the password prompt or `OPENCODE_PASSWORD` for authentication. `/workspaces` selects a project or worktree, and `/sessions` opens saved history. The terminal capture guide has the released-server verification commands. [TUI capture guide](tools/tui-shots/README.md)
 
 ## Testing
 

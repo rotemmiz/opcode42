@@ -61,6 +61,7 @@ type diffState struct {
 	open     bool
 	loading  bool
 	err      error
+	turnID   string
 	source   diffSource         // session or working tree (ctrl+x s)
 	leader   bool               // ctrl+x pressed inside the reviewer, awaiting the chord key
 	gen      int                // load generation: a stale diffLoadedMsg is discarded
@@ -113,9 +114,9 @@ func (m Model) openDiff() (Model, tea.Cmd) {
 		m.status = "open a session to review its diff"
 		return m, nil
 	}
-	m.diff = diffState{open: true, loading: true, source: sourceWorkingTree, showTree: !m.diffTreeHidden, folded: map[int]bool{}}
-	m.diff.gen = 1
-	return m, loadDiffCmd(m.ctx, m.client, m.cfg.SessionID, m.diffDirectory(), sourceWorkingTree, m.diff.gen)
+	m.diff = diffState{open: true, loading: true, source: sourceWorkingTree, showTree: !m.diffTreeHidden,
+		unified: m.clientCLI.Diffs.View == "unified", folded: map[int]bool{}}
+	return m.reloadDiff()
 }
 
 // diffDirectory is the workspace path for GET /vcs/diff. Prefer the session's
@@ -133,14 +134,15 @@ func (m Model) diffDirectory() string {
 // because the file set changes entirely between sources (a stale folded[idx]
 // would wrongly collapse the new set's same-indexed file).
 func (m Model) reloadDiff() (Model, tea.Cmd) {
-	m.diff.gen++
+	m.diffSequence++
+	m.diff.gen = m.diffSequence
 	m.diff.loading = true
 	m.diff.err = nil
 	m.diff.files = nil
 	m.diff.treeRows = nil
 	m.diff.sel, m.diff.scroll = 0, 0
 	m.diff.folded = map[int]bool{}
-	return m, loadDiffCmd(m.ctx, m.client, m.cfg.SessionID, m.diffDirectory(), m.diff.source, m.diff.gen)
+	return m, m.requestDiff(m.diff.source, m.diff.turnID)
 }
 
 // handleDiffKey routes keys while the diff reviewer is open.

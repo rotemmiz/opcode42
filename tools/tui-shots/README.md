@@ -1,52 +1,34 @@
 # Opcode42 TUI screenshot harness
 
 Deterministic, repeatable screenshots of `opcode-tui` for design-system
-reference and visual-diff regression against the opencode TUI. No LLM calls:
-a fixed session (reusing opencode's `fixture-session.json`) is imported into
-a sandboxed opencode daemon, and `opcode-tui` attaches to it as a pure HTTP+SSE
-client. Scenes are numbered identically to opencode's reference harness so
-frames line up 1:1 for side-by-side comparison.
+reference and visual-diff regression against the OpenCode TUI. The harness
+imports `fixture-session.json` into an isolated OpenCode 2.4.5 daemon and attaches
+`opcode-tui` over V2. Stored transcript scenes run without model calls.
 
 ## Architecture
 
 ```
-fixture-session.json   (opencode's hand-built session: reasoning, md, tools, diff, todos)
+fixture-session.json   (stored reasoning, Markdown, tools, diffs and tasks)
        │
-       │   opencode import  (into isolated state/, XDG-sandboxed)
+       │   opencode session import  (isolated V2 server)
        ▼
-  opencode serve --port 4199   (headless API server, no LLM calls)
+  opencode serve  (loopback, disposable port and state)
        │
-       │   HTTP + SSE
+       │   V2 HTTP and SSE
        ▼
-  opcode-tui --url http://127.0.0.1:4199 --session ses_00… --theme opcode42-dark/light
+  opcode-tui --url "$OPCODE_CAPTURE_URL" --session ses_00… --theme opcode42-dark/light
        │
        │   VHS tapes
        ▼
   out/opcode42-{dark,light}/NN-scene.png
 ```
 
-**Why opencode as the daemon?** `opcode-tui` is a pure HTTP+SSE client (plan 08
-architecture). It owns no agent state — the daemon is the source of truth.
-opencode is wire-compatible, so pointing `opcode-tui` at an opencode daemon
-seeded with the *same* fixture that opencode's reference harness uses gives
-identical content in both front-ends. This is the most honest path to 1:1
-visual parity.
-
-**Theme pinning:** `opcode-tui` now accepts `--theme <name>` (added in plan 08c
-M3), which overrides the KV-pinned or auto-detected theme for deterministic
-capture. The harness also writes a sandboxed `tui-kv.json` for belt-and-
-suspenders determinism.
-
-**v2 re-baseline (plan 08e §A4):** every tape now passes `--no-anim` so the
-splash logo shimmer and bg-pulse field freeze at their peak frame
-(`logoPeakFrame`) instead of landing on a random animation frame. This is
-the structural determinism fix the v2 canvas requires: the logo is now painted
-per-cell onto the canvas (§B1) and the bg-pulse breathes (§B2), so without
-`--no-anim` a capture would depend on which animation tick the screenshot
-caught. `capture.sh` also creates the gitignored `fixture-empty/` dir marker
-(the 00-splash tape points the TUI at it so no session auto-opens).
+Each tape pins `--theme` and `--no-anim`. The splash lane opens a fresh TUI
+against the same daemon. Session scenes select the seeded session explicitly.
 
 ## Quick start
+
+Place OpenCode 2.4.5 on `PATH` before running the scene capture.
 
 ```bash
 cd tools/tui-shots
@@ -56,6 +38,18 @@ cd tools/tui-shots
 ```
 
 Output lands in `out/opcode42-{dark,light}/`.
+
+## Pinned transcript comparison
+
+From the repository root, use the pinned OpenCode 2.4.5 executable.
+
+```bash
+bash tools/tui-shots/capture-pinned.sh /path/to/opencode-2.4.5 /path/to/output
+```
+
+Opcode and the released OpenCode TUI attach to separate instances of the same stock V2 server. Both import the same transcript fixture into isolated local state. The script checks the version and verifies the executable’s SHA-256 where the oracle manifest pins it.
+
+Each side produces first-message and tail PNGs, a GIF, ASCII frames, the VHS input tape and log, and a JSON report verifying the served transcript. The `capture-native-v2*.py` runners cover the interactive workflows and take the pinned release archive and an output directory. The PTY and resize runners also require Pexpect. The editor and selection runner uses GNU Screen and loopback OpenSSH for its additional lanes.
 
 ## Side-by-side compare
 
@@ -104,14 +98,13 @@ opcode-tui also uses `Ctrl+X` as leader key:
 ## Adding scenes
 
 - New scene: add keystrokes + `Screenshot out/NN-name.png` to a tape in `tapes/`.
-- New content: edit `fixture-session.json` directly (it's a hand-built JSON);
-  delete `state/data/` and re-run `capture.sh` to force a re-import.
+- New content: edit `fixture-session.json` directly. Each capture imports it into fresh state.
 
 ## Requirements
 
 - `vhs` (+ `ttyd`, `ffmpeg`) — install with `brew install vhs`
-- `opencode` ≥ 1.15.12 — `npm install -g opencode-ai`
-- `go` ≥ 1.22 — to build `opcode-tui`
+- `opencode` 2.4.5 — see `conformance/rewrite/oracles.json`
+- Go toolchain specified in `go.mod`
 - `curl` — for daemon health-check polling
 
 ## Reference

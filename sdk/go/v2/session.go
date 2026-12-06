@@ -289,6 +289,22 @@ func (c *Client) Messages(ctx context.Context, id string, filter MessageFilter) 
 	return page, err
 }
 
+// Message reads one durable message from its owning session.
+func (c *Client) Message(ctx context.Context, session, id string) (Message, error) {
+	var response envelope[Message]
+	for _, identifier := range []string{session, id} {
+		if err := validateID(identifier); err != nil {
+			return response.Data, err
+		}
+	}
+	request, err := c.request(ctx, http.MethodGet, nil, nil, "api", "session", session, "message", id)
+	if err != nil {
+		return response.Data, err
+	}
+	err = c.sendJSONLimited(request, &response, http.StatusOK, maxAttachmentResponse)
+	return response.Data, err
+}
+
 func setString(query url.Values, key, value string) {
 	if value != "" {
 		query.Set(key, value)

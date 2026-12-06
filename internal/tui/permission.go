@@ -67,6 +67,9 @@ func (m Model) pendingScopeIDs() map[string]bool {
 		}
 		found = true
 		if s.ParentID != "" {
+			if m.nativeMode {
+				return map[string]bool{sid: true}
+			}
 			return nil
 		}
 		break
@@ -176,7 +179,7 @@ func (m Model) handlePermissionRejectKey(msg tea.KeyMsg, p *Permission) (tea.Mod
 		m.permState = permSetReplying(m.permState, true)
 		reply := "reject"
 		message := m.permState.message
-		return m, replyPermissionCmd(m.ctx, m.client, p.ID, reply, message)
+		return m, m.permissionReply(*p, reply, message)
 	case "esc":
 		m.permState = permCancelReject(m.permState)
 		return m, nil
@@ -221,7 +224,7 @@ func (m Model) permissionConfirm(p *Permission, opt permOption) (tea.Model, tea.
 		return m, nil
 	}
 	m.permState = permSetReplying(m.permState, true)
-	return m, replyPermissionCmd(m.ctx, m.client, p.ID, reply, "")
+	return m, m.permissionReply(*p, reply, "")
 }
 
 // permissionView renders the footer panel (plan 17 §B1): the panel body,

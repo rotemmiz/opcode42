@@ -517,29 +517,110 @@ func TestCanvas_NoAnim_BgPulseHeldAtPeak(t *testing.T) {
 	}
 }
 
-// TestCanvas_LogoOriginCentered asserts that splashLogoOrigin computes a
-// position that actually centers the logo on the canvas (the logo's midpoint
-// is near the canvas's midpoint). This guards the centering math against
-// drift in lipgloss's Place/Align rounding.
-func TestCanvas_LogoOriginCentered(t *testing.T) {
+// TestCanvas_LogoOriginTopAligned asserts splashLogoOrigin places the logo
+// under the ~7vh top pad (design splash), horizontally centered — not
+// vertically centered with the old Place(Center) stack.
+func TestCanvas_LogoOriginTopAligned(t *testing.T) {
 	for _, wh := range []struct{ w, h int }{{80, 24}, {120, 40}, {60, 20}} {
 		m := splashLogoModel("opcode42-dark", wh.w, wh.h)
 		x0, y0 := m.splashLogoOrigin()
-		// Horizontal: logo center should be within 1 cell of canvas center.
 		logoCenterX := x0 + logoWidth/2
 		canvasCenterX := wh.w / 2
 		if abs(logoCenterX-canvasCenterX) > 1 {
 			t.Errorf("w=%d: logo center x %d not near canvas center %d (x0=%d)", wh.w, logoCenterX, canvasCenterX, x0)
 		}
-		// Vertical: logo should be in the upper portion of the body (the body
-		// is logo + composer + hint + status, centered as a block). The logo's
-		// y0 should be >= 0 and the logo should fit on the canvas.
-		if y0 < 0 {
-			t.Errorf("h=%d: logo y0 %d < 0", wh.h, y0)
+		wantY := splashTopPad(wh.h)
+		if y0 != wantY {
+			t.Errorf("h=%d: logo y0=%d, want splashTopPad %d", wh.h, y0, wantY)
 		}
 		if y0+len(opcode42Glyph) > wh.h {
 			t.Errorf("h=%d: logo bottom row %d exceeds canvas height", wh.h, y0+len(opcode42Glyph))
 		}
+		// Logo must sit in the upper half — composer is pinned to the floor.
+		if y0 >= wh.h/2 {
+			t.Errorf("h=%d: logo y0=%d should be in the upper half", wh.h, y0)
+		}
+	}
+}
+
+// TestSplash_ComposerNearTerminalFloor pins the splash layout fix: the
+// composer (+ hint) must sit near the bottom of the frame, not mid-screen.
+// Vertical centering previously ate spacer tweaks so "move input down" was a no-op.
+func TestSplash_ComposerNearTerminalFloor(t *testing.T) {
+	m := splashLogoModel("opcode42-dark", 80, 24)
+	out := stripANSI(m.composeView())
+	lines := strings.Split(out, "\n")
+	if len(lines) < m.height {
+		t.Fatalf("composeView has %d lines, want >= %d", len(lines), m.height)
+	}
+	composerY := -1
+	hintY := -1
+	for y, line := range lines {
+		if composerY < 0 && strings.Contains(line, "Ask anything") {
+			composerY = y
+		}
+		if strings.Contains(line, "enter send") {
+			hintY = y
+		}
+	}
+	if composerY < 0 {
+		t.Fatalf("composer placeholder not found:\n%s", out)
+	}
+	if hintY < 0 {
+		t.Fatalf("hint row not found:\n%s", out)
+	}
+	// Composer should sit in the lower half (pinned to the floor with a tall
+	// empty-composer chrome stack — mode line + textarea + external hint/status).
+	if composerY < m.height/2 {
+		t.Fatalf("composer at row %d on h=%d — want lower half (closer to bottom)", composerY, m.height)
+	}
+	if hintY <= composerY {
+		t.Fatalf("hint row %d should be below composer row %d", hintY, composerY)
+	}
+	// Logo stays upper: first non-empty logo paint row is near splashTopPad.
+	_, logoY := m.splashLogoOrigin()
+	if logoY >= composerY {
+		t.Fatalf("logo y0=%d should be above composer row %d", logoY, composerY)
+	}
+	if composerY-logoY < 3 {
+		t.Fatalf("expected a spacer between logo (%d) and composer (%d)", logoY, composerY)
+	}
+}
+
+// TestSession_ComposerFlushToTerminalFloor pins sessionBottomMargin=0: the
+// under-box hint/status row is the last line of the frame (cwd left, commands
+// right — matching opencode's prompt status bar spacing).
+func TestSession_ComposerFlushToTerminalFloor(t *testing.T) {
+	m := New(Config{
+		URL: "http://x", SessionID: "ses_1", Theme: "opcode42-dark",
+		Directory: "/Users/rotemmiz/git/opcode42_1",
+	})
+	m.noAnim = true
+	m.termDark = true
+	m.screen = ScreenSession
+	m.width, m.height = 100, 40
+	m = m.applyThemeByName("opcode42-dark")
+	m = m.rerenderFull()
+	out := stripANSI(m.composeView())
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) != m.height {
+		t.Fatalf("composeView has %d lines, want %d", len(lines), m.height)
+	}
+	last := lines[len(lines)-1]
+	if !strings.Contains(last, "/Users/rotemmiz/git/opcode42_1") {
+		t.Fatalf("last row should show cwd on the left, got:\n%s", last)
+	}
+	if !strings.Contains(last, "ctrl+p") {
+		t.Fatalf("last row should show ctrl+p commands on the right, got:\n%s", last)
+	}
+	// Elevated composer sits one blank row above the status bar.
+	prev := lines[len(lines)-2]
+	if strings.TrimSpace(prev) != "" {
+		t.Fatalf("row above status should be the spacer blank, got:\n%s", prev)
+	}
+	mode := lines[len(lines)-3]
+	if !strings.Contains(mode, "Build") {
+		t.Fatalf("composer mode line should sit above the spacer, got:\n%s", mode)
 	}
 }
 

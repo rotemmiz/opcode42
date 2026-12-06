@@ -73,8 +73,8 @@ func (m Model) renderSession() string {
 // NOT part of this stack — on the canvas it composes as its own overlay layer
 // at zPopup, and in the fallback it is prepended by the caller.
 //
-// sessionBottomMargin blank rows sit under the hint line so the prompt isn't
-// flush against the terminal floor (plan 08f L.1 stream paddingBottom).
+// sessionBottomMargin blank rows sit under the hint line. 0 pins the
+// composer hint flush to the terminal floor (user layout preference).
 func (m Model) buildFooter(leftW int) string {
 	_ = leftW // width is applied inside composerView via contentWidth/barWidth
 	var footerParts []string
@@ -108,10 +108,9 @@ func (m Model) buildFooter(leftW int) string {
 	return out
 }
 
-// sessionBottomMargin is blank rows reserved under the composer hint line so
-// the prompt has breathing room from the terminal floor (opencode stream
-// paddingBottom=1; we use 2 for a slightly roomier floor).
-const sessionBottomMargin = 2
+// sessionBottomMargin is blank rows under the composer hint line. 0 keeps the
+// session prompt flush with the terminal floor.
+const sessionBottomMargin = 0
 
 // cachedSidebar was the plan-19 sidebar string cache. Removed in plan 20:
 // the sidebar is now pre-rendered in Update (m.sidebarRendered) and
@@ -510,7 +509,7 @@ func (m Model) barWidth() int {
 //	│  (blank)
 //	│  mode line: agent · model provider · variant
 //	└────────────────────────────────────────────────
-//	  hint row: busy/exit left · usage|tab agents + ctrl+p
+//	  hint/status row (flush under the box): cwd left · usage|tab + ctrl+p
 //
 // Folding the former statusBarView into this stack is what makes the empty
 // composer read as a tall input bar (opencode prompt/index.tsx:1340-1675).
@@ -571,7 +570,15 @@ func (m Model) composerView() string {
 		hintW = 80
 	}
 	hint := m.composerHintLine(hintW)
-	parts := append(above, box, hint)
+	parts := append([]string{}, above...)
+	parts = append(parts, box)
+	// Session only: one blank between the elevated box and the status bar so
+	// they read as two bands. Splash builds its own spacer under composerView.
+	if m.screen == ScreenSession {
+		blank := lipgloss.NewStyle().Background(s.P.Bg).Width(hintW).Render("")
+		parts = append(parts, blank)
+	}
+	parts = append(parts, hint)
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
@@ -598,7 +605,7 @@ func (m Model) composerModeLine(width int) string {
 	faint := s.Faint.Background(elev)
 	mode := s.InkOn(m.modeColor(s.P), elev).Bold(true).Render(m.modeName())
 	left := mode
-	if !m.shellMode && !m.exiting {
+	if !m.shellMode {
 		if m.model.ok() {
 			left += faint.Render(" · ") + base.Render(m.model.Model)
 			if m.model.Provider != "" {
@@ -615,6 +622,9 @@ func (m Model) composerModeLine(width int) string {
 			left += faint.Render(" · ") + dim.Render("no model")
 		}
 	}
+	if badge := m.nativeBuildBadge(); badge != "" && !m.sidebarVisible() {
+		left += faint.Render("  " + badge)
+	}
 	if width < 8 {
 		return left
 	}
@@ -622,8 +632,10 @@ func (m Model) composerModeLine(width int) string {
 }
 
 // composerHintLine is the row under the elevated box (opencode prompt status
-// line, prompt/index.tsx:1506-1675): busy/exit on the left; usage XOR
+// line, prompt/index.tsx:1506-1675): busy/exit/cwd on the left; usage XOR
 // "tab agents", always "ctrl+p commands" on the right (shell: esc exit).
+// Idle session shows the workspace path on the left (prompt/index.tsx:1642-1648)
+// so the stack reads as composer + bottom bar with no gap.
 //
 // Splash logo shimmer also sets animating() true — that must NOT steal this
 // row (plan 08g). Only session-screen animation (in-flight turn) shows the
@@ -638,11 +650,20 @@ func (m Model) composerHintLine(width int) string {
 	case m.shellMode:
 		right = s.Base.Render("esc") + s.SpaceOn(s.P.Bg) + s.Faint.Render("exit shell mode")
 	default:
-		if m.screen == ScreenSession && m.animating() {
+		busy := m.animating()
+		if m.nativeMode {
+			busy = m.nativeSessionBusy()
+		}
+		if m.screen == ScreenSession && busy {
 			frame := spinnerFrames[m.animFrame%len(spinnerFrames)]
 			spinGlyph := s.Ink(s.P.Accent()).Render(frame)
 			left = spinGlyph + s.SpaceOn(s.P.Bg) + scannerFrame("thinking…", m.animFrame, s.P)
 			left += s.Faint.Render("  ") + s.Base.Render("esc") + s.SpaceOn(s.P.Bg) + s.Faint.Render("interrupt")
+		} else if m.screen == ScreenSession && m.cfg.SessionID != "" {
+			// opencode prompt/index.tsx:1642-1648 — muted cwd under the box.
+			if dir := m.promptDirectory(); dir != "" {
+				left = s.Faint.Render(dir)
+			}
 		}
 		if chip := m.usageChip(); chip != "" {
 			right = s.Dim.Render(chip)
@@ -666,6 +687,16 @@ func (m Model) composerHintLine(width int) string {
 		return lipgloss.NewStyle().Background(s.P.Bg).Width(width).Render(left)
 	}
 	return left + strings.Repeat(s.SpaceOn(s.P.Bg), gap) + right
+}
+
+// promptDirectory is the workspace path shown on the idle session hint row
+// (opencode location()?.directory ?? paths.cwd). Prefer the open session's
+// directory when set.
+func (m Model) promptDirectory() string {
+	if ss := m.currentSession(); ss != nil && ss.Directory != "" {
+		return ss.Directory
+	}
+	return m.cfg.Directory
 }
 
 // composerBackground is the surface background the composer paints — opencode's
@@ -891,6 +922,17 @@ func (m Model) rerenderChrome() Model {
 	if m.width > 0 && m.height > 0 && m.screen == ScreenSession {
 		m = m.renderFooter()
 		m.sidebarRendered = m.sidebarView()
+	}
+	return m
+}
+
+// rerenderFooter recomputes only the composer/status footer (plan 20 §7 —
+// "Composer keypress/paste → footer"). Skips body, sidebar, childStatus,
+// and animating: none of those change when the user types, and rebuilding
+// them on every backspace was the multi-keystroke lag on long sessions.
+func (m Model) rerenderFooter() Model {
+	if m.width > 0 && m.height > 0 && m.screen == ScreenSession {
+		m = m.renderFooter()
 	}
 	return m
 }

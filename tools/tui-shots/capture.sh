@@ -13,18 +13,20 @@
 #   ./capture.sh dark           # dark only
 #   ./capture.sh dark light     # explicit
 #
-# Requirements: vhs, ttyd, ffmpeg, opencode (≥1.15.12), go on PATH.
+# Requirements: vhs, ttyd, ffmpeg, OpenCode 2.4.5, Python and Go on PATH.
 set -euo pipefail
 cd "$(dirname "$0")"
-source ./env.sh
 
 MODES=("$@")
 [ ${#MODES[@]} -eq 0 ] && MODES=(dark light)
 
-DAEMON_PORT=4199
-DAEMON_URL="http://127.0.0.1:$DAEMON_PORT"
-SESSION_ID="ses_00000000000000000000000000"
 REPO_ROOT="$(cd ../.. && pwd)"
+HARNESS_DIR="$(pwd)"
+ORACLE="$(command -v opencode || true)"
+if [[ -z "$ORACLE" ]]; then
+  echo "Put OpenCode 2.4.5 on PATH before running this capture" >&2
+  exit 1
+fi
 
 # ── 1. Build opcode-tui ───────────────────────────────────────────────────────
 echo "▶ building opcode-tui …"
@@ -32,57 +34,38 @@ mkdir -p bin
 go build -o bin/opcode-tui "$REPO_ROOT/cmd/opcode-tui"
 echo "  ✓ bin/opcode-tui built"
 
-# ── 2. Ensure opencode daemon + fixture session ──────────────────────────────
-# Import the fixture session into the isolated opencode state (idempotent).
-# opencode serve will pick up the session from its DB.
-ensure_fixture() {
-  mkdir -p "$XDG_DATA_HOME/opencode"
-
-  # Check if the session is already in the DB (fast path).
-  local existing
-  existing=$( cd "$HARNESS_DIR/fixture" && opencode session list 2>/dev/null | grep -c "$SESSION_ID" || true )
-  if [ "$existing" -gt 0 ]; then
-    echo "  ✓ fixture session already imported"
-    return
+# ── 2. Start a disposable released V2 daemon ────────────────────────────────
+OPCODE_CAPTURE_STATE=$(mktemp -d)
+export OPCODE_CAPTURE_STATE
+daemon=
+trap 'if [[ -n "$daemon" ]]; then kill "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true; fi; rm -rf "$OPCODE_CAPTURE_STATE"' EXIT
+# shellcheck source=tools/tui-shots/env.sh
+source ./env.sh
+export OPENCODE_DISABLE_AUTOUPDATE=true OPENCODE_DISABLE_MODELS_FETCH=true
+export OPENCODE_PASSWORD=rewrite-tui-fixture
+unset OPENCODE_SERVER_PASSWORD OPENCODE_SERVER_USERNAME
+mkdir -p "$HOME" "$XDG_CONFIG_HOME" out
+case "$("$ORACLE" --version)" in
+  2.4.5|'opencode v2.4.5') ;;
+  *)
+    echo "Put OpenCode 2.4.5 on PATH before running this capture" >&2
+    exit 1
+    ;;
+esac
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+export OPCODE_CAPTURE_URL="http://127.0.0.1:$port"
+(cd "$HARNESS_DIR/fixture" && exec "$ORACLE" serve --hostname 127.0.0.1 --port "$port") >out/daemon-v2.log 2>&1 &
+daemon=$!
+deadline=$((SECONDS + 20))
+while ! curl -fsS --max-time 1 -u "opencode:$OPENCODE_PASSWORD" "$OPCODE_CAPTURE_URL/api/info" >/dev/null 2>&1; do
+  if ! kill -0 "$daemon" 2>/dev/null || ((SECONDS >= deadline)); then
+    echo "The released daemon failed to start. See out/daemon-v2.log." >&2
+    exit 1
   fi
-
-  echo "  · importing fixture session …"
-  # opencode import re-points projectID/directory to the fixture/ dir.
-  ( cd "$HARNESS_DIR/fixture" && opencode import "$HARNESS_DIR/fixture-session.json" >/dev/null )
-  echo "  ✓ fixture session imported (id=$SESSION_ID)"
-}
-
-start_daemon() {
-  # Kill any stale daemon on our port.
-  lsof -ti tcp:"$DAEMON_PORT" | xargs kill -9 2>/dev/null || true
-  sleep 0.5
-
-  echo "  · starting opencode daemon on port $DAEMON_PORT …"
-  # Run from within fixture/ directory (opencode serve uses cwd as the project dir).
-  ( cd "$HARNESS_DIR/fixture" && opencode serve --port "$DAEMON_PORT" >/dev/null 2>&1 ) &
-
-  # Wait for the daemon to be ready (up to 20s).
-  local deadline=$((SECONDS + 20))
-  while [ $SECONDS -lt $deadline ]; do
-    if curl -s "$DAEMON_URL/global/health" >/dev/null 2>&1; then
-      echo "  ✓ daemon ready at $DAEMON_URL"
-      return
-    fi
-    sleep 0.5
-  done
-  echo "  ! daemon did not become ready in time" >&2
-  exit 1
-}
-
-echo "▶ setting up opencode daemon + fixture …"
-ensure_fixture
-start_daemon
-
-# 00-splash.tape points opcode-tui at a separate empty daemon (port 4200) with
-# --dir ./fixture-empty so no session auto-opens. fixture-empty is a gitignored
-# dir marker (see .gitignore); create it so the TUI's working-directory probe
-# doesn't fail. The empty daemon's XDG dirs are inline in the tape.
-mkdir -p fixture-empty
+  sleep 0.1
+done
+python3 fixture-v2.py fixture-session.json "$HARNESS_DIR/fixture" > "$OPCODE_CAPTURE_STATE/fixture-v2.json"
+"$ORACLE" session import --server "$OPCODE_CAPTURE_URL" --directory "$HARNESS_DIR/fixture" "$OPCODE_CAPTURE_STATE/fixture-v2.json"
 
 # ── 3. Capture each mode ─────────────────────────────────────────────────────
 for MODE in "${MODES[@]}"; do
@@ -94,22 +77,24 @@ for MODE in "${MODES[@]}"; do
     dark)  export OPCODE_THEME="opcode42-dark" ;;
     light) export OPCODE_THEME="opcode42-light" ;;
   esac
+  export OPENCODE_CLI_CONFIG_CONTENT="{\"theme\":{\"mode\":\"$MODE\"}}"
 
   rm -f out/*.png out/_*.gif
 
   for tape in tapes/[0-9]*.tape; do
     echo "  · $(basename "$tape")"
-    vhs "$tape" >/dev/null 2>&1 || echo "    ! $(basename "$tape") failed (non-fatal)"
+    vhs "$tape" >"out/$(basename "$tape").log" 2>&1 || {
+      echo "$(basename "$tape") failed. See out/$(basename "$tape").log." >&2
+      exit 1
+    }
   done
 
   DEST="out/opcode42-${MODE}"
   mkdir -p "$DEST"
   rm -f "$DEST"/*.png
-  mv out/*.png "$DEST"/ 2>/dev/null || true
+  mv out/*.png "$DEST"/
   rm -f out/_*.gif
-  echo "  → $(ls "$DEST"/*.png 2>/dev/null | wc -l | tr -d ' ') shots in $DEST/"
+  echo "  → $(find "$DEST" -type f -name '*.png' | wc -l | tr -d ' ') shots in $DEST/"
 done
 
-# ── 4. Shut down daemon ───────────────────────────────────────────────────────
-lsof -ti tcp:"$DAEMON_PORT" | xargs kill -9 2>/dev/null || true
 echo "done."
