@@ -51,6 +51,8 @@ archives:
 
 checksum:
   name_template: "checksums.txt"
+  extra_files:
+    - glob: .release-assets/opcode42-android-*.apk
 
 snapshot:
   version_template: "{{ incpatch .Version }}-snapshot-{{ .ShortCommit }}"
@@ -96,6 +98,7 @@ docker_manifests:
       - "ghcr.io/rotemmiz/opcode42:{{ .Version }}-amd64"
       - "ghcr.io/rotemmiz/opcode42:{{ .Version }}-arm64"
   - name_template: "ghcr.io/rotemmiz/opcode42:latest"
+    skip_push: '{{ eq (index .Env "OPCODE42_RELEASE_RESUME") "true" }}'
     image_templates:
       - "ghcr.io/rotemmiz/opcode42:{{ .Version }}-amd64"
       - "ghcr.io/rotemmiz/opcode42:{{ .Version }}-arm64"
@@ -105,4 +108,9 @@ release:
     owner: rotemmiz
     name: opcode42
   draft: true
+  name_template: "{{ .Tag }}"
+  use_existing_draft: true
+  replace_existing_artifacts: true
   prerelease: auto
+  extra_files:
+    - glob: .release-assets/opcode42-android-*.apk

@@ -7,6 +7,8 @@ plugins {
 }
 
 val e2eBuild = providers.gradleProperty("androidE2e").map(String::toBoolean).orElse(false)
+val releaseVersionName = providers.gradleProperty("androidReleaseVersionName")
+val releaseVersionCode = providers.gradleProperty("androidReleaseVersionCode")
 
 android {
     namespace = "dev.opcode42.app"
@@ -16,8 +18,8 @@ android {
         applicationId = "dev.opcode42.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = releaseVersionCode.map(String::toInt).getOrElse(1)
+        versionName = releaseVersionName.getOrElse("0.1.0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
