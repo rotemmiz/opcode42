@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -97,6 +98,7 @@ type pilotRun struct {
 	Readers     []pilotReaderResult `json:"readers"`
 	Active      phaseResult         `json:"active"`
 	History     *pilotHistoryRun    `json:"history,omitempty"`
+	Accounting  processAccounting   `json:"process_accounting"`
 	Error       string              `json:"error,omitempty"`
 }
 
@@ -478,8 +480,8 @@ func availablePilotPort() (int, error) {
 	return port, listener.Close()
 }
 
-func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscribers int, w pilotWorkload) (pilotRun, error) {
-	run := pilotRun{Subscribers: subscribers}
+func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscribers int, w pilotWorkload) (run pilotRun, runErr error) {
+	run.Subscribers = subscribers
 	state, err := os.MkdirTemp("", "opcode42-session-events-state-")
 	if err != nil {
 		return run, err
@@ -502,19 +504,28 @@ func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscrib
 		return run, err
 	}
 	defer logFile.Close()
-	cmd := exec.Command(binary, "serve", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port))
-	cmd.Dir = workspace
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + state, "CI=1", "OPENCODE_PASSWORD=" + pilotPassword,
-		"XDG_CONFIG_HOME=" + filepath.Join(state, "config"), "XDG_DATA_HOME=" + filepath.Join(state, "data"),
-		"XDG_CACHE_HOME=" + filepath.Join(state, "cache"), "XDG_STATE_HOME=" + filepath.Join(state, "state"),
-		"OPENCODE_DISABLE_AUTOUPDATE=true", "OPENCODE_DISABLE_MODELS_FETCH=true", "OPENCODE_DISABLE_ADS=true",
+	var began time.Time
+	newCommand := func() *exec.Cmd {
+		cmd := exec.Command(binary, "serve", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port))
+		cmd.Dir = workspace
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"), "HOME=" + state, "CI=1", "OPENCODE_PASSWORD=" + pilotPassword,
+			"XDG_CONFIG_HOME=" + filepath.Join(state, "config"), "XDG_DATA_HOME=" + filepath.Join(state, "data"),
+			"XDG_CACHE_HOME=" + filepath.Join(state, "cache"), "XDG_STATE_HOME=" + filepath.Join(state, "state"),
+			"OPENCODE_DISABLE_AUTOUPDATE=true", "OPENCODE_DISABLE_MODELS_FETCH=true", "OPENCODE_DISABLE_ADS=true",
+		}
+		cmd.Stdout, cmd.Stderr = logFile, logFile
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		began = time.Now()
+		return cmd
 	}
-	cmd.Stdout, cmd.Stderr = logFile, logFile
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	began := time.Now()
-	if err := cmd.Start(); err != nil {
+	cmd, cgroup, accounting, err := startMeasuredDaemon(newCommand, os.Getenv("OPCODE42_PILOT_CGROUP_PARENT"))
+	run.Accounting = accounting
+	if err != nil {
 		return run, err
+	}
+	if cgroup != nil {
+		defer func() { runErr = errors.Join(runErr, cgroup.close()) }()
 	}
 	exited := make(chan struct{})
 	go func() {
@@ -586,6 +597,7 @@ func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscrib
 	if err != nil {
 		return run, err
 	}
+	sampler.cgroup = cgroup
 	if err := driveSessionEvents(ctx, client, sampler, &run, w); err != nil {
 		return run, err
 	}

@@ -124,9 +124,9 @@ manifest without editing the checked-in fixture.
 
 The pilot drives only the released daemon in one location. The pages hold
 session records without message histories. The 50 readers drain normally, and
-the sampler is limited to the daemon's process group. Short-lived processes
-can exit between samples and helpers in separate groups require additional
-attribution. The sampler, verification requests, and event drain window
+the sampler reports its attribution backend with each lane. Without Linux
+cgroup delegation, the sampled process tree remains a lower bound for
+descendants that escape observation or are reaped outside the daemon tree. The sampler, verification requests, and event drain window
 contribute to the observations as documented by the raw timings. This run is
 for validating the scenario ahead of adding Go V2, equivalent histories across
 locations, burst and slow-reader profiles, and paired acceptance runs.
@@ -164,3 +164,43 @@ location. History reads use a closed loop without simultaneous SSE traffic.
 The scripts and sampler give provisional observations. A Go V2 comparison,
 dedicated Linux and macOS repetitions, matched location and slow-reader
 profiles, and complete helper accounting are required before ratification.
+
+
+### Daemon process accounting
+
+Each lane records `process_accounting` in `report.json`. Daemon startup
+creates a private process group and leaves the test driver and any external
+scripted provider outside it. Without a cgroup leaf, the sampler includes
+the daemon's group, live descendants with their own groups, and previously
+observed living descendants whose parents exited. On macOS with cgo it reads
+live and waited-child user+system time using libproc and converts Mach ticks
+with the host timebase. On Linux without a cgroup it uses live and waited
+CPU from `/proc`. CPU is the peak sampled aggregate minus its initial
+counter. This accounts for exited children reaped by an observed parent
+without also summing that child's earlier live time. Processes that escape
+before observation and are reaped outside the tree can still be missed.
+A no-cgo Darwin build reports only sampled per-process CPU. RSS is a sampled
+sum and can include shared pages more than once.
+
+On Linux, pass the path of an already delegated writable cgroup v2 parent:
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/results   --workload bench/workloads/session-events-history-pilot.v1.json   --cgroup-parent /path/to/delegated/cgroup
+```
+
+Each daemon starts directly in a private leaf before executing. This avoids a
+race with children that might fork before a post-start PID move. The leaf's
+`cpu.stat` counters cover departed tasks. When available, its raw
+`memory.current` and lifetime `memory.peak` are recorded separately from
+sampled member RSS. Charged memory includes cache and is not RSS. A sampled
+phase peak and the kernel's lifetime peak describe different intervals. The
+runner requires a writable `cgroup.kill` in the private leaf for teardown.
+If setup or atomic placement is unavailable, the report keeps the reason
+and identifies the fallback explicitly rather than mixing accounting modes.
+
+The live helper check works on macOS and Linux. To exercise real delegated
+placement as well on Linux, run:
+
+```sh
+OPCODE42_PILOT_CGROUP_PARENT=/path/to/delegated/cgroup   go test -tags bench -run '^TestObservedProcessTreeIncludesReapedWorkerCPU$' ./bench
+```

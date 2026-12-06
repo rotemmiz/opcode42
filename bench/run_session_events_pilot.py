@@ -21,6 +21,7 @@ def main():
     parser.add_argument("archive", type=Path, help="local pinned release archive")
     parser.add_argument("output", type=Path)
     parser.add_argument("--workload", type=Path, default=ROOT / "bench/workloads/session-events-pilot.v1.json")
+    parser.add_argument("--cgroup-parent", type=Path, help="optional writable delegated Linux cgroup v2 parent")
     args = parser.parse_args()
 
     oracle = json.loads((ROOT / "conformance/rewrite/oracles.json").read_bytes())["v2.4.5"]
@@ -44,6 +45,7 @@ def main():
                 os.environ, OPCODE42_PILOT_BINARY=str(binary), OPCODE42_PILOT_OUTPUT=str(args.output.resolve()),
                 OPCODE42_PILOT_WORKLOAD=str(args.workload.resolve(strict=True)),
                 OPCODE42_PILOT_PROVENANCE=json.dumps(provenance),
+                OPCODE42_PILOT_CGROUP_PARENT=str(args.cgroup_parent.absolute()) if args.cgroup_parent else "",
             ),
         )
 
