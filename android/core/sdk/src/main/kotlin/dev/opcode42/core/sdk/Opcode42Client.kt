@@ -2,6 +2,8 @@ package dev.opcode42.core.sdk
 
 import dev.opcode42.core.model.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -71,6 +73,20 @@ class Opcode42Client @Inject constructor(
             (json as? JsonArray)?.map { Opcode42Json.decodeFromJsonElement(SnapshotFileDiff.serializer(), it) }
                 ?: emptyList()
         }
+
+    private val catalogInvalidation = Mutex()
+    private var invalidatedIdentity: Any? = null
+    private var invalidatedRevision: Long = 0
+
+    suspend fun invalidateCatalog(revision: Long) {
+        val target = transport.requestTarget()
+        catalogInvalidation.withLock {
+            if (invalidatedIdentity === target.identity && invalidatedRevision >= revision) return@withLock
+            catalog.invalidate(target, directory = null)
+            invalidatedIdentity = target.identity
+            invalidatedRevision = revision
+        }
+    }
 
     suspend fun listProviders(directory: String? = null): ProvidersResponse =
         catalog.get(transport.requestTarget(), directory).providers

@@ -31,6 +31,7 @@ internal fun parseV2StreamFrame(raw: String): V2StreamFrame? {
         val stream = data.text("stream") ?: return null
         return V2StreamFrame(id, connected = stream.isNotBlank())
     }
+    if (type in catalogEvents) return V2StreamFrame(id, event = AppEvent.V2CatalogChanged)
     val sessionId = data.text("sessionID") ?: return V2StreamFrame(id)
     val event = when (type) {
         "session.inbox.enqueued" -> inboxEnqueued(envelope, data, sessionId)
@@ -117,3 +118,6 @@ private fun transcriptPart(type: String, sessionId: String, data: JsonObject): A
 
 private fun JsonObject.text(key: String): String? =
     (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+
+private val catalogEvents = setOf("model.updated", "provider.updated", "agent.updated")

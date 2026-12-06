@@ -104,6 +104,8 @@ interface ChatRepository {
     suspend fun vcsDiff(directory: String): Result<List<SnapshotFileDiff>>
 
     suspend fun listCommands(directory: String?): Result<List<CommandInfo>>
+    val catalogRevision: Flow<Long>
+    suspend fun invalidateCatalog(revision: Long): Result<Unit>
     suspend fun listProviders(directory: String?): Result<ProvidersResponse>
     suspend fun listAgents(directory: String?): Result<List<AgentInfo>>
     suspend fun runCommand(sessionId: String, name: String, arguments: String, directory: String?): Result<Unit>
@@ -326,6 +328,12 @@ class DefaultChatRepository @Inject constructor(
 
     override suspend fun listCommands(directory: String?): Result<List<CommandInfo>> =
         resultOf { client.listCommands(directory) }
+
+    override val catalogRevision: Flow<Long> =
+        store.state.map { it.catalogRevision }.distinctUntilChanged()
+
+    override suspend fun invalidateCatalog(revision: Long): Result<Unit> =
+        resultOf { client.invalidateCatalog(revision) }
 
     override suspend fun listProviders(directory: String?): Result<ProvidersResponse> =
         resultOf { client.listProviders(directory) }

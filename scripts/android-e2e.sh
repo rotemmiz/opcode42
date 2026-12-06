@@ -22,16 +22,17 @@ case "${1:-mock}" in
         test_class=DaemonSmokeTest
         : "${ANDROID_E2E_PORT:?Set ANDROID_E2E_PORT to the port of a disposable local daemon}"
         ;;
-    v2|v2-write|v2-stream)
+    v2|v2-write|v2-stream|v2-catalog)
         mode=v2
         test_class=OpenCodeV2SmokeTest
         case "$1" in
             v2-write) test_class=OpenCodeV2SessionWriteTest ;;
             v2-stream) test_class=OpenCodeV2StreamingTest; fixture_profile=stream ;;
+            v2-catalog) test_class=OpenCodeV2CatalogTest; fixture_profile=catalog ;;
         esac
         : "${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
         ;;
-    *) echo "Usage: $0 [mock|live|v2|v2-write|v2-stream] [test_method]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [mock|live|v2|v2-write|v2-stream|v2-catalog] [test_method]" >&2; exit 2 ;;
 esac
 
 output_dir="${ANDROID_E2E_OUTPUT_DIR:-${TMPDIR:-/tmp}}"

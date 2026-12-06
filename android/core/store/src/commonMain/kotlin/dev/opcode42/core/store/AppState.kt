@@ -47,6 +47,7 @@ data class AppState(
     val diffs: Map<String, List<SnapshotFileDiff>> = emptyMap(),
 
     val projects: List<Project> = emptyList(),
+    val catalogRevision: Long = 0L,
     val listedSessionIds: Set<String> = emptySet(),
     val sessionBrowseFilter: SessionBrowseFilter? = null,
     val sessionCursor: String? = null,

@@ -13,6 +13,7 @@ fun reduce(state: AppState, event: AppEvent): AppState = when (event) {
     is AppEvent.ServerConnecting -> state.copy(connectionState = ConnectionState.Connecting)
     is AppEvent.ServerConnected -> state.copy(connectionState = ConnectionState.Connected)
     is AppEvent.ServerHeartbeat -> state
+    is AppEvent.V2CatalogChanged -> state.copy(catalogRevision = state.catalogRevision + 1)
     is AppEvent.GlobalDisposed -> AppState(connectionIdentity = state.connectionIdentity)
 
     is AppEvent.SessionUpdated -> state.copy(

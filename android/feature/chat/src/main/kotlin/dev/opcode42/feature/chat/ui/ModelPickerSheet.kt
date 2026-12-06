@@ -33,10 +33,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,7 +59,7 @@ enum class PickerTarget { MODEL, AGENT, VARIANT }
  * The current model is the amber focal row. The selection threads into the next
  * `POST /session/{id}/message`.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun ModelPickerSheet(
     providers: List<ProviderInfo>,
@@ -73,6 +77,7 @@ fun ModelPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .semantics { testTagsAsResourceId = true }
                 .padding(bottom = 24.dp),
         ) {
             SheetTitle("Model")
@@ -83,11 +88,13 @@ fun ModelPickerSheet(
             )
 
             // Providers keeping at least one model that matches the filter.
-            val visibleProviders = providers.mapNotNull { provider ->
-                val models = provider.models.values
-                    .filter { it.label.contains(filter, ignoreCase = true) }
-                    .sortedBy { it.label.lowercase() }
-                if (models.isEmpty()) null else provider to models
+            val visibleProviders = remember(providers, filter) {
+                providers.mapNotNull { provider ->
+                    val models = provider.models.values
+                        .filter { it.label.contains(filter, ignoreCase = true) }
+                        .sortedBy { it.label.lowercase() }
+                    if (models.isEmpty()) null else provider to models
+                }
             }
 
             LazyColumn(
@@ -223,7 +230,7 @@ private fun FilterField(value: String, onValueChange: (String) -> Unit, placehol
                 fontSize = 13.sp,
             ),
             cursorBrush = SolidColor(Primary),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.testTag("model-search").fillMaxWidth(),
             decorationBox = { inner ->
                 if (value.isEmpty()) {
                     Text(

@@ -13,6 +13,7 @@ import dev.opcode42.core.store.ConnectionState
 import dev.opcode42.core.store.OptimisticMessage
 import dev.opcode42.feature.chat.data.StashStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -118,6 +119,7 @@ class ChatViewModel @Inject constructor(
     private val _defaultModel = MutableStateFlow<ModelRef?>(null)
     val defaultModel: StateFlow<ModelRef?> = _defaultModel.asStateFlow()
     private var pickerLoad: Job? = null
+    private var pickerDirectory: String? = null
     private var draftWorkspace: Pair<Boolean, String?> = false to null
 
     /** Working-tree changes (`git status`) for the session directory; refreshed on idle. */
@@ -250,11 +252,11 @@ class ChatViewModel @Inject constructor(
 
     /** The effective model's label + variants, for the variant picker and the `/variant` gate. */
     val currentModelVariants: StateFlow<List<String>> =
-        combine(_selectedModel, _providers, uiState) { selected, providers, state ->
+        combine(_selectedModel, _providers, uiState, _defaultModel) { selected, providers, state, defaultModel ->
             val ref = selected ?: run {
                 val p = state.providerID
                 val m = state.modelID
-                if (p != null && m != null) ModelRef(providerID = p, modelID = m) else null
+                if (p != null && m != null) ModelRef(providerID = p, modelID = m) else defaultModel
             } ?: return@combine emptyList()
             providers.find { it.id == ref.providerID }?.models?.get(ref.modelID)?.variantIds ?: emptyList()
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -268,6 +270,12 @@ class ChatViewModel @Inject constructor(
     val navigateToSession = _navigateToSession.receiveAsFlow()
 
     init {
+        viewModelScope.launch {
+            chatRepo.catalogRevision.drop(1).collectLatest { revision ->
+                delay(250)
+                chatRepo.invalidateCatalog(revision).onSuccess { loadPickers(pickerDirectory) }
+            }
+        }
         if (!isDraft) {
             loadMessages()
             // The daemon can scope provider configuration to the session's directory.
@@ -374,6 +382,7 @@ class ChatViewModel @Inject constructor(
     }
 
     private fun loadPickers(directory: String?) {
+        pickerDirectory = directory
         pickerLoad?.cancel()
         pickerLoad = viewModelScope.launch {
             launch {

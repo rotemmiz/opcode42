@@ -18,6 +18,8 @@ The same run exercises session creation, rename, archive, restore, fork, and del
 
 Use `scripts/android-e2e.sh v2-stream` with the same environment and Go installed to exercise streaming. The fixture starts one clean release server and the local scripted benchmark provider. The APK sends its first prompt from the draft, renders partial and completed text, queues and cancels a follow-up, and stops a later turn. Server reads verify the inbox, stored transcript, and turn outcomes. The results include the provider log and the workload digest and chunk delays in `v2-fixture.json`.
 
+Use `scripts/android-e2e.sh v2-catalog` with the same environment and Go installed to verify the chat pickers. The APK opens a seeded session, selects the named model, variant, and agent, and sends one prompt to the local scripted provider. The test reads the session and completed assistant message from OpenCode to verify all three selections, the reply, and token usage.
+
 The API 35 Android E2E workflow gates the V2 connection, read, session-management, and streaming journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
 
 ## Historical V1 fixture suite

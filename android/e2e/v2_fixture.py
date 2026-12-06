@@ -29,6 +29,12 @@ SESSION_ID = "ses_android_v2_read"
 PAGE_SIZE = 20
 TIMESTAMP = 1730000000000
 STREAM_DELAYS_MS = (350, 6_000, 6_000)
+CATALOG_DELAYS_MS = (350, 1_500, 1_500)
+CATALOG_SESSION_ID = "ses_android_v2_catalog"
+CATALOG_SESSION_TITLE = "Android V2 catalog picker"
+CATALOG_MODEL_ID = "catalog-scripted"
+CATALOG_VARIANT = "catalog-fast"
+CATALOG_AGENT_ID = "catalog-builder"
 
 
 def request(port, method, path, body=None):
@@ -187,27 +193,88 @@ def start_read_fixture(stack, binary, config, state, output, fixture):
     return ports
 
 
-def start_stream_fixture(stack, binary, config, state, output, fixture):
+def configure_catalog(model):
+    provider = model["providers"]["fixture"]
+    provider["name"] = "Catalog Fixture Provider"
+    provider["models"][CATALOG_MODEL_ID] = {
+        **provider["models"]["scripted"],
+        "modelID": "scripted",
+        "name": "Scripted Catalog Alias",
+        "variants": [{"id": CATALOG_VARIANT}],
+    }
+    model["agents"] = {
+        CATALOG_AGENT_ID: {"description": "Catalog Fixture Builder", "mode": "primary", "model": model["model"]},
+    }
+
+
+def seed_catalog_session(port, workspace):
+    session = request(port, "POST", "/api/session", {
+        "id": CATALOG_SESSION_ID,
+        "title": CATALOG_SESSION_TITLE,
+        "model": {"providerID": "fixture", "id": "scripted"},
+        "agent": "build",
+    })["data"]
+    if session["id"] != CATALOG_SESSION_ID or session["model"]["id"] != "scripted" or session["agent"] != "build":
+        raise RuntimeError("The catalog fixture did not seed a session with the baseline model and agent")
+    query = urlencode({"location[directory]": str(workspace)})
+    model_route = f"/api/model?{query}"
+    match = None
+    for _ in range(50):
+        result = probe(port, "GET", model_route, USER)
+        if result["status"] == 200 and result["media_type"] == "application/json":
+            models = result["body"]
+            match = next((model for model in models["data"] if model["id"] == CATALOG_MODEL_ID), None)
+            if match is not None:
+                break
+        elif result["status"] != 503:
+            raise RuntimeError(f"The model catalog returned HTTP {result['status']}")
+        time.sleep(0.1)
+    if match is None:
+        raise RuntimeError("The catalog fixture did not report its configured model alias")
+    agents = request(port, "GET", f"/api/agent?{query}")
+    if any(body["location"]["directory"] != str(workspace) for body in (models, agents)):
+        raise RuntimeError("The catalog fixture resolved the wrong workspace")
+    variants = [variant["id"] for variant in match["variants"]]
+    if not match["enabled"] or match["modelID"] != "scripted" or CATALOG_VARIANT not in variants:
+        raise RuntimeError(f"The catalog alias has unexpected availability or variants: enabled={match['enabled']}, variants={variants}")
+    if not any(agent["id"] == CATALOG_AGENT_ID and agent["mode"] == "primary" and not agent["hidden"]
+               for agent in agents["data"]):
+        raise RuntimeError("The catalog fixture did not report its selectable agent")
+    return session["id"]
+
+
+def start_stream_fixture(stack, binary, config, state, output, fixture, *, profile):
     from v2_scripted_model import WORKLOAD, scripted_model
 
+    catalog = profile == "catalog"
+    delays = CATALOG_DELAYS_MS if catalog else STREAM_DELAYS_MS
     model = stack.enter_context(scripted_model(
-        state / "provider", output / "provider.log", chunk_delays_ms=STREAM_DELAYS_MS,
+        state / "provider", output / "provider.log", chunk_delays_ms=delays,
     ))
+    if catalog:
+        configure_catalog(model)
     port, workspace, _ = stack.enter_context(server(
-        binary, config, state / "stream", output / "stream-backend.log", "stream-project", model_config=model,
+        binary, config, state / profile, output / f"{profile}-backend.log", f"{profile}-project", model_config=model,
     ))
     if request(port, "GET", "/api/session?limit=1")["data"]:
         raise RuntimeError("The streaming fixture must start without sessions")
     project = request(port, "GET", "/api/location")["project"]
     if project["canonical"] != str(workspace):
         raise RuntimeError(f"The streaming fixture resolved the wrong project: {project}")
-    fixture["stream"] = {
+    scripted = {
         "project": project,
         "model": model["model"],
         "workload": WORKLOAD.name,
         "workload_sha256": sha256(WORKLOAD),
-        "chunk_delays_ms": STREAM_DELAYS_MS,
+        "chunk_delays_ms": delays,
     }
+    if catalog:
+        scripted["session_id"] = seed_catalog_session(port, workspace)
+        scripted["selection"] = {
+            "model": {"providerID": "fixture", "id": CATALOG_MODEL_ID, "variant": CATALOG_VARIANT},
+            "agent": CATALOG_AGENT_ID,
+        }
+    fixture[profile] = scripted
     return port, None
 
 
@@ -219,7 +286,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oracle_file", type=Path, help="pinned release archive or verified release binary")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--profile", choices=("read", "stream"), default="read")
+    parser.add_argument("--profile", choices=("read", "stream", "catalog"), default="read")
     args = parser.parse_args()
     oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
     machine = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
@@ -238,8 +305,12 @@ def main():
         else:
             binary = install_binary(archive, metadata, state)
         fixture = {"oracle": ORACLE, "binary_sha256": sha256(binary)}
-        start_fixture = start_stream_fixture if args.profile == "stream" else start_read_fixture
-        primary, secondary = start_fixture(stack, binary, oracle["capture"], state, output, fixture)
+        if args.profile == "read":
+            primary, secondary = start_read_fixture(stack, binary, oracle["capture"], state, output, fixture)
+        else:
+            primary, secondary = start_stream_fixture(
+                stack, binary, oracle["capture"], state, output, fixture, profile=args.profile,
+            )
         (output / "v2-fixture.json").write_text(json.dumps(fixture, indent=2) + "\n")
         ready = output / "connections.tmp"
         ready.write_text(f"{primary}\n{secondary or ''}\n{PASSWORD}\n")
