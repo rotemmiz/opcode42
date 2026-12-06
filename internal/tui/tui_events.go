@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/rotemmiz/opcode42/scrollregion"
 	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
@@ -130,7 +131,7 @@ func (m Model) executeTUICommand(name string) (Model, tea.Cmd) {
 		m = m.rerenderFull()
 		return m, nil
 	case "session.first":
-		m.scroll.Offset = 1 << 30
+		m.scroll.Apply(scrollregion.Top, 0, 0)
 		m = m.rerenderFull()
 		return m, nil
 	case "session.last":

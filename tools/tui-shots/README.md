@@ -77,7 +77,8 @@ Scripted-provider lanes pass their loopback provider configuration in `OPENCODE_
 Run the load capture with `--journey scroll` to check reading position across a
 long streaming reply. A real wheel gesture moves to earlier messages, the
 fixture checks that those messages stay on the same rows, and End returns to
-the latest reply.
+the latest reply. Use `--journey scroll-resize` to repeat the check after
+making the terminal taller while reading the first loaded rows.
 
 ## Native OpenTUI widget
 

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
@@ -83,6 +85,25 @@ func TestNativeStreamKeepsScrolledViewportAndFollowsEnd(t *testing.T) {
 	}
 }
 
+func TestNativeStreamKeepsScrolledViewportAfterTallerResize(t *testing.T) {
+	m := nativeScrollModel(t)
+	m = nativeScrollFrame(t, m, "session.step.started", "")
+	m = nativeScrollFrame(t, m, "session.text.delta", "Initial streamed reply.")
+	m.scroll.ToTop(len(m.bodyLines), m.scrollBodyHeight())
+
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: m.width, Height: m.height + 4})
+	m, _ = step(t, m, resizeSettleMsg{gen: m.resizeGen})
+	before := nativeScrollViewport(m)
+	if !strings.Contains(before, "Stored transcript row 01") {
+		t.Fatal("fixture should show the oldest loaded content after resizing")
+	}
+
+	m = nativeScrollFrame(t, m, "session.text.delta", strings.Repeat("\n\nNew streamed paragraph.", 8))
+	if after := nativeScrollViewport(m); after != before {
+		t.Errorf("stream moved the viewport after a taller resize. Before %q, after %q", before, after)
+	}
+}
+
 func TestNativeLatestHistoryKeepsScrollAndHomeLoadsOlderPage(t *testing.T) {
 	m := nativeScrollModel(t)
 	m, _ = step(t, m, key("pgup"))
@@ -98,11 +119,15 @@ func TestNativeLatestHistoryKeepsScrollAndHomeLoadsOlderPage(t *testing.T) {
 	if cmd == nil || m.nativeHistoryCursor != "" {
 		t.Fatal("Home should request the older page")
 	}
+	m, _ = step(t, m, wheelUp())
+	m, _ = step(t, m, key("pgup"))
 	m, _ = step(t, m, nativeHistoryMsg{client: m.native, session: m.cfg.SessionID, requested: "older", cursor: "earliest",
 		items: []wireWithParts{nativeScrollMessage(m.cfg.SessionID, 0, "First older transcript row")}})
 	home := nativeScrollViewport(m)
-	if !strings.Contains(home, "First older transcript row") {
-		t.Fatal("Home should show the newly fetched oldest row")
+	top := m
+	top.scroll.ToTop(len(m.bodyLines), m.scrollBodyHeight())
+	if home != nativeScrollViewport(top) || !strings.Contains(home, "First older transcript row") {
+		t.Fatal("Home should pin the viewport to the top after fetching older history")
 	}
 
 	m, _ = step(t, m, key("pgdown"))

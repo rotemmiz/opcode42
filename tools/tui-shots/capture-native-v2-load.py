@@ -248,7 +248,7 @@ def seed_scroll_history(port, directory, session):
     assert choice["status"] == 204, choice
 
 
-def prove_scroll_anchor(output, directory, executable, decoder, port, badge, first, last):
+def prove_scroll_anchor(output, directory, executable, decoder, port, badge, first, last, resize):
     session = "ses_tui_live_scroll"
     path = f"/api/session/{session}"
     seed_scroll_history(port, directory, session)
@@ -263,8 +263,25 @@ def prove_scroll_anchor(output, directory, executable, decoder, port, badge, fir
         term.send(b"Grow the active transcript while I read older messages\r")
         term.wait("first model chunk visible", lambda: first in term.screen)
         assert session in request(port, "/api/session/active")["data"]
-        term.send(b"\x1b[<64;14;9M" * 6)
-        term.wait("earlier history visible away from the tail", lambda: positions(term.screen) and first not in term.screen)
+        if resize:
+            def at_start():
+                rows = term.screen.splitlines()
+                return bool(rows) and "TUI live scroll fixture" in rows[0] and any(
+                    "Scroll anchor history 01" in row for row in rows[:5]
+                )
+
+            term.send(b"\x1b[<64;14;9M" * 24)
+            term.wait("manual scrolling reached the first stored rows", at_start)
+            old_count = len(positions(term.screen))
+            term.capture("scroll-before-resize")
+            term.resize(WIDTHS[0][0] + 4, WIDTHS[0][1])
+            term.wait("taller viewport shows more stored rows from the same start",
+                      lambda: at_start() and len(positions(term.screen)) > old_count)
+            assert session in request(port, "/api/session/active")["data"]
+        else:
+            term.send(b"\x1b[<64;14;9M" * 6)
+            term.wait("earlier history visible away from the tail",
+                      lambda: positions(term.screen) and first not in term.screen)
         before = positions(term.screen)
         term.capture("scroll-before-growth")
         term.wait("long reply stored", lambda: request(port, path)["data"].get("outcome") == "succeeded")
@@ -277,7 +294,8 @@ def prove_scroll_anchor(output, directory, executable, decoder, port, badge, fir
         term.wait("End returns to latest output", lambda: last in term.screen)
         term.capture("returned-to-tail")
         assert before == after, (before, after)
-    return {"session": session, "visible_history_rows": before, "anchored_after_growth": True, "end_followed_tail": True}
+    return {"session": session, "visible_history_rows": before,
+            "resized_before_growth": resize, "anchored_after_growth": True, "end_followed_tail": True}
 
 
 def prove_shell_ack(output, directory, executable, decoder, port, fixture, badge):
@@ -352,7 +370,7 @@ def main():
     parser.add_argument("archive", type=Path, help="pinned OpenCode archive or candidate executable")
     parser.add_argument("--candidate-config", type=Path, help="launch settings for a local daemon executable")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--journey", choices=("all", "stream", "shell", "scroll"), default="all")
+    parser.add_argument("--journey", choices=("all", "stream", "shell", "scroll", "scroll-resize"), default="all")
     parser.add_argument("--event-proxy", type=Path, default=REPO / "android" / "e2e" / "v2_event_proxy.py",
                         help="existing Android/host SSE-only loopback proxy module")
     args = parser.parse_args()
@@ -380,7 +398,7 @@ def main():
             (Path(env["HOME"]) / ".profile").write_text("PS1='fixture> '\nexport PS1\n")
             return directory
 
-        if args.journey == "scroll":
+        if args.journey in {"scroll", "scroll-resize"}:
             workload, first, last = scroll_workload(state)
             with scripted_model(state / "provider", output / "provider.log", chunk_delays_ms=(150, 3500, 3500),
                                 workload_file=workload) as model:
@@ -389,6 +407,7 @@ def main():
                     record = daemon.evidence(executable)
                     record["scroll"] = prove_scroll_anchor(
                         output / "scroll", directory, executable, decoder, port, daemon.badge, first, last,
+                        resize=args.journey == "scroll-resize",
                     )
                     (output / "evidence.json").write_text(json.dumps(record, indent=2) + "\n")
             print(output)

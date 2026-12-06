@@ -10,17 +10,13 @@ import (
 // history read changes the transcript below it. The scroll region counts lines
 // hidden below the viewport, so an unchanged offset would move the view.
 func (m Model) rerenderNativeTranscript() Model {
-	if m.screen != ScreenSession || m.scroll.AtTail() {
+	if m.screen != ScreenSession || m.scroll.AtTail() || m.scroll.PinnedToTop() {
 		return m.rerenderFull()
 	}
 	previous := m.bodyLines
 	oldMax := scrollregion.MaxOffset(len(previous), m.scrollBodyHeight())
-
-	// Home deliberately keeps an oversized offset while older pages load.
-	if m.scroll.Offset > oldMax {
-		return m.rerenderFull()
-	}
-	top := oldMax - m.scroll.Offset
+	// A taller terminal can leave a manual offset past the visible top.
+	top := oldMax - min(m.scroll.Offset, oldMax)
 	m = m.rerenderFull()
 	newMax := scrollregion.MaxOffset(len(m.bodyLines), m.scrollBodyHeight())
 	if newMax != oldMax && top <= len(m.bodyLines) && slices.Equal(previous[:top], m.bodyLines[:top]) {
@@ -37,6 +33,9 @@ func (m *Model) scrollTranscript(lines int) {
 	}
 	if m.nativeMode && m.screen == ScreenSession {
 		limit := scrollregion.MaxOffset(len(m.bodyLines), m.scrollBodyHeight())
+		if m.scroll.PinnedToTop() && (lines > 0 || limit == 0) {
+			return
+		}
 		offset := min(m.scroll.Offset, limit)
 		m.scroll.Offset = min(limit, max(0, offset+lines))
 		return
