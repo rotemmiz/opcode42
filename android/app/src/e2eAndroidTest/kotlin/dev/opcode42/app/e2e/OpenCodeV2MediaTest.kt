@@ -18,8 +18,13 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.FixMethodOrder
 import org.junit.Test
+import org.junit.runners.MethodSorters
 
+// The optional desktop journey changes the emulator's task window mode. Run the
+// process lifecycle check while the task still uses the default fullscreen mode.
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class OpenCodeV2MediaTest : AndroidJourney() {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val rotationSession = "ses_android_media_rotation"
