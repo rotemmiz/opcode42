@@ -14,26 +14,24 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
 </p>
 
-A ground-up, interop-first alternative to opencode: a Go daemon that is wire-compatible with opencode's HTTP+SSE+WebSocket API.
-
-opencode is amazing. This is a personal exercise in reimplementing it from scratch in Go — to see how far the rewrite gets, and as a bonus ship the mobile client that opencode is missing.
-
-Wire compatibility is kept deliberately until interop becomes a wall worth breaking.
+A personal project to reimplement opencode in Go and bring coding sessions to Android.
+Opcode42 includes a daemon, a Go terminal client, and a native Android app. They communicate
+over the opencode HTTP, SSE, and WebSocket protocol.
 
 ## Features
 
 **Daemon**
-- 131 ops / 113 paths — HTTP/REST, SSE event bus, WebSocket PTY ([opencode contract](https://github.com/sst/opencode/blob/dev/packages/sdk/openapi.json))
+- HTTP/REST, SSE event bus, and WebSocket PTY. See the [pinned opencode contract](conformance/openapi-reference.json).
 - Basic auth + `?auth_token=`, per-directory instance routing (`x-opencode-directory`)
 - SQLite store (sessions / messages / parts), single static **CGO-free** binary
 - Agent engine: LLM stream + tool loop, 14 built-in tools, permissions & questions
 - Providers: Anthropic, OpenAI
 
-**Ecosystem (opencode-format, unmodified)**
+**Ecosystem (opencode format)**
 - MCP clients — stdio + StreamableHTTP/SSE + OAuth
 - LSP servers (go.lsp.dev / jsonrpc2)
 - Agents, commands, rules, skills, providers, plugins loaders
-- Plugin host — Node/Bun sidecar running opencode-format TS plugins
+- Opt-in Node/Bun host for opencode-format TypeScript plugins
 
 **Mobile (Android, primary client)**
 - mDNS LAN discovery · streaming chat (markdown + syntax highlight + word-level diff)
@@ -50,60 +48,49 @@ Wire compatibility is kept deliberately until interop becomes a wall worth break
 
 | | opencode | Opcode42 |
 |---|---|---|
-| Wire protocol (REST/SSE/WS) | reference | matches |
-| Config & resource formats | reference | compatible |
-| Web/desktop client | original | runs **unmodified** |
+| Wire protocol (REST/SSE/WS) | reference | targets the pinned contract |
+| Config & resource formats | reference | opencode-format loaders |
+| Web/desktop client | original | compatibility testing in progress |
 | Mobile client | — | **Android (primary)** |
 | TUI | original (TS) | Go (Bubble Tea v2) |
 
 ## Screenshots
 
-### Phone
+The Material 3 Android app connects to an Opcode42 or opencode server.
+
+[Build and install](android/BUILD.md) · [Android client guide](android/README.md)
+
+All three screenshots show the same OpenCode coding session with its Kotlin diff expanded.
+Select any image to open the full-resolution WebP.
 
 <p align="center">
-  <a href="docs/screenshots/phone-chat.png"><img src="docs/screenshots/phone-chat.png" width="270" alt="Opcode42 on phone — chat"></a>
+  <a href="docs/screenshots/android-redesign/tablet-chat.webp"><img src="docs/screenshots/android-redesign/tablet-chat.webp" width="760" alt="Tablet chat showing the sessions list, expanded Kotlin diff, and session details"></a>
+  <br><sub>Tablet</sub>
 </p>
 <p align="center">
-  <sub>Chat with reasoning blocks, compact tool-call rows, one-line composer.</sub>
+  <a href="docs/screenshots/android-redesign/phone-chat.webp"><img src="docs/screenshots/android-redesign/phone-chat.webp" width="174" alt="Phone chat showing the expanded Kotlin diff above the composer"></a>
+  <a href="docs/screenshots/android-redesign/foldable-chat.webp"><img src="docs/screenshots/android-redesign/foldable-chat.webp" width="310" alt="Foldable chat showing the expanded Kotlin diff alongside session details"></a>
+  <br><sub>Phone and foldable</sub>
 </p>
-
-### Foldable
-
-<p align="center">
-  <a href="docs/screenshots/foldable-chat.png"><img src="docs/screenshots/foldable-chat.png" width="430" alt="Opcode42 on foldable — in-chat git diff"></a>
-</p>
-<p align="center">
-  <sub>Two-pane at medium width - chat with inline git diff and session info panel.</sub>
-</p>
-
-### Tablet
-
-<p align="center">
-  <a href="docs/screenshots/tablet-triptych.png"><img src="docs/screenshots/tablet-triptych.png" width="720" alt="Opcode42 on tablet — triptych layout"></a>
-</p>
-<p align="center">
-  <sub>Expanded triptych — sessions rail · chat with streaming tool rows · session info panel.</sub>
-</p>
-
-More: [`android/README.md`](android/README.md) · build & install [`android/BUILD.md`](android/BUILD.md) · engineering plan [`plans/07-client-mobile.md`](plans/07-client-mobile.md) · UX overhaul [`plans/15-android-ux-overhaul.md`](plans/15-android-ux-overhaul.md)
 
 ## Architecture
 
 ```
-                ┌─────────────────────────────────────────────┐
-   Mobile  ─────┤   Opcode42 Daemon (Go, static binary)       │── SQLite (sessions/msgs/parts)
-  (primary) ────┤   HTTP/REST + SSE bus + WS PTY              │── repo + built-in tools
-   TUI (Go) ────┤   Auth + per-directory instance routing     │── MCP clients (stdio/http/sse)
-   opencode's   │   Agent engine (LLM stream + tool loop)     │── LSP servers (jsonrpc)
-   web/desktop  │   Ecosystem loaders                         │
-  (unmodified)  │   Plugin host sidecar (Node/Bun) ◄──────────┼── opencode-format TS plugins
-                └─────────────────────────────────────────────┘
-                       all clients speak the SAME opencode wire protocol
+                ┌───────────────────────────────────────┐
+Android ────────┤ Opcode42 daemon (Go)                  ├── SQLite sessions and messages
+Go TUI ─────────┤ HTTP, SSE, and WebSocket PTY          ├── Git and built-in tools
+                │ Auth and directory routing            ├── MCP and LSP servers
+                │ Model provider and tool loop          │
+                │ Opt-in plugin host (Node/Bun)         ├── opencode-format plugins
+                └───────────────────────────────────────┘
 ```
+
+The Go daemon targets the [pinned opencode OpenAPI contract](conformance/openapi-reference.json).
+The [conformance suite](conformance/) checks behavior against that baseline.
 
 ## Quick Start
 
-**Prerequisites:** Go 1.22+
+**Prerequisite:** Go 1.26.3 or newer
 
 ```sh
 git clone https://github.com/rotemmiz/opcode42
@@ -142,6 +129,8 @@ Or directly:
 go test ./...
 scripts/run-conformance.sh self
 ```
+
+For Android unit tests and emulator journeys, see the [Android testing guide](android/BUILD.md#running-tests).
 
 ## Project Status
 
