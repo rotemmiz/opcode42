@@ -1,15 +1,19 @@
 package dev.opcode42.core.sdk
 
 import dev.opcode42.core.model.Opcode42Json
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
@@ -29,7 +33,16 @@ class NotConfiguredException : IllegalStateException("No server configured")
 /** Source of the active daemon base URL (bound by :feature:connections). */
 interface BaseUrlProvider {
     val baseUrl: String?
+
+    /** Identifies the selected connection, including changes to its credentials. */
+    val connectionIdentity: Any? get() = baseUrl
+
+    fun requestTarget(): ServerRequestTarget? =
+        baseUrl?.let { ServerRequestTarget(it, null, null) }
 }
+
+/** URL and credentials captured together before a request or a cursor sequence starts. */
+class ServerRequestTarget(val url: String, val password: String?, val identity: Any?)
 
 /**
  * The transport seam: owns OkHttp, URL building, the `X-Opencode-Directory` routing header,
@@ -49,23 +62,100 @@ class HttpTransport @Inject constructor(
     private val baseUrlProvider: BaseUrlProvider,
 ) {
     val baseUrl: String? get() = baseUrlProvider.baseUrl
+    internal val connectionIdentity: Any? get() = baseUrlProvider.connectionIdentity
 
-    fun requireBaseUrl(): String = baseUrl?.trimEnd('/') ?: throw NotConfiguredException()
+    // Each request binds credentials when its URL is built. Keep authenticated requests
+    // on that URL, including when two server endpoints share a host and use different paths.
+    private val scopedClient = httpClient.newBuilder().apply {
+        interceptors().clear()
+        followRedirects(false)
+        followSslRedirects(false)
+    }.build()
 
-    fun buildUrl(path: String, directory: String?): String {
-        val base = requireBaseUrl()
-        return if (directory != null) "$base$path?directory=${enc(directory)}" else "$base$path"
+    private val scopedStreamingClient = streamingClient.newBuilder().apply {
+        interceptors().clear()
+        followRedirects(false)
+        followSslRedirects(false)
+    }.build()
+
+    internal fun requestTarget(): ServerRequestTarget =
+        baseUrlProvider.requestTarget() ?: throw NotConfiguredException()
+
+    internal suspend fun <T> readV2(
+        target: ServerRequestTarget,
+        path: String,
+        query: Map<String, String> = emptyMap(),
+        parse: (JsonElement) -> T,
+    ): T {
+        val base = target.url.trimEnd('/').toHttpUrl()
+        require(base.username.isEmpty() && base.password.isEmpty() && base.query == null && base.fragment == null) {
+            "Enter a server URL without credentials, query, or fragment."
+        }
+        val url = base.newBuilder().apply {
+            path.trimStart('/').split('/').forEach(::addPathSegment)
+            query.forEach { (name, value) -> addQueryParameter(name, value) }
+        }.build()
+        val request = requestFor(target, url).header("Accept", "application/json").build()
+        return callScoped(request) { response ->
+            if (!response.isSuccessful) {
+                if (path == "/api/info" && (response.code in 300..399 || response.code == 404)) {
+                    throw IncompatibleServerException()
+                }
+                throw HttpException(response.code, response.peekBody(4096).string())
+            }
+            val body = response.body
+            val mediaType = body?.contentType()
+            if (body == null || mediaType?.type != "application" || mediaType.subtype != "json") {
+                throw IncompatibleServerException()
+            }
+            parse(Opcode42Json.parseToJsonElement(body.string()))
+        }
     }
 
-    fun webSocket(request: Request, listener: WebSocketListener): WebSocket =
-        streamingClient.newWebSocket(request, listener)
+    private suspend fun <T> callScoped(request: Request, parse: (Response) -> T): T =
+        suspendCancellableCoroutine { continuation ->
+            val call = scopedClient.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWith(Result.failure(e))
+                }
 
-    // ─── Core call/execute ──────────────────────────────────────────────────────
+                override fun onResponse(call: Call, response: Response) {
+                    response.use {
+                        if (continuation.isActive) continuation.resumeWith(runCatching { parse(it) })
+                    }
+                }
+            })
+        }
 
-    /** Runs [request] on IO and hands the raw [Response] to [block] (no status check). */
-    suspend fun <T> call(request: Request, block: (Response) -> T): T = withContext(Dispatchers.IO) {
-        httpClient.newCall(request).execute().use(block)
+    private fun requestFor(target: ServerRequestTarget, url: HttpUrl): Request.Builder =
+        Request.Builder().url(url).apply {
+            target.password?.takeIf { it.isNotEmpty() }?.let {
+                header("Authorization", Credentials.basic("opencode", it))
+            }
+        }
+
+    internal fun request(
+        path: String,
+        directory: String? = null,
+        query: Map<String, String> = emptyMap(),
+        includeDirectoryQuery: Boolean = true,
+    ): Request.Builder {
+        val target = requestTarget()
+        val url = "${target.url.trimEnd('/')}$path".toHttpUrl().newBuilder().apply {
+            query.forEach { (name, value) -> addQueryParameter(name, value) }
+            if (includeDirectoryQuery && directory != null) addQueryParameter("directory", directory)
+        }.build()
+        return requestFor(target, url).withDirectory(directory)
     }
+
+    internal fun webSocket(request: Request, listener: WebSocketListener): WebSocket =
+        scopedStreamingClient.newWebSocket(request, listener)
+
+    /** Runs [request] and hands the raw [Response] to [block] (no status check). */
+    internal suspend fun <T> call(request: Request, block: (Response) -> T): T =
+        callScoped(request, block)
 
     /**
      * Runs [request], throws [HttpException] on non-2xx, then parses the body via [parse].
@@ -90,11 +180,10 @@ class HttpTransport @Inject constructor(
     // ─── Verb helpers ─────────────────────────────────────────────────────────────
 
     suspend fun <T> get(path: String, directory: String? = null, parse: (JsonElement) -> T): T =
-        execute(
-            Request.Builder().url(buildUrl(path, directory)).get()
-                .withDirectory(directory).build(),
-            parse = parse,
-        )
+        execute(getRequest(path, directory), parse = parse)
+
+    internal fun getRequest(path: String, directory: String?): Request =
+        request(path, directory).build()
 
     suspend fun <T> post(
         path: String,
@@ -102,9 +191,9 @@ class HttpTransport @Inject constructor(
         directory: String? = null,
         parse: (JsonElement) -> T,
     ): T = execute(
-        Request.Builder().url(buildUrl(path, null))
+        request(path, directory, includeDirectoryQuery = false)
             .post(body.toString().toRequestBody(JSON_MEDIA))
-            .withDirectory(directory).build(),
+            .build(),
         tolerant = true,
         parse = parse,
     )
@@ -115,9 +204,9 @@ class HttpTransport @Inject constructor(
         directory: String? = null,
         parse: (JsonElement) -> T,
     ): T = execute(
-        Request.Builder().url(buildUrl(path, null))
+        request(path, directory, includeDirectoryQuery = false)
             .patch(body.toString().toRequestBody(JSON_MEDIA))
-            .withDirectory(directory).build(),
+            .build(),
         tolerant = true,
         parse = parse,
     )
@@ -128,9 +217,9 @@ class HttpTransport @Inject constructor(
         directory: String? = null,
         parse: (JsonElement) -> T,
     ): T = execute(
-        Request.Builder().url(buildUrl(path, null))
+        request(path, directory, includeDirectoryQuery = false)
             .put(body.toString().toRequestBody(JSON_MEDIA))
-            .withDirectory(directory).build(),
+            .build(),
         tolerant = true,
         parse = parse,
     )
@@ -138,15 +227,15 @@ class HttpTransport @Inject constructor(
     /** DELETE that parses a response body (e.g. `/share` returns the updated session). */
     suspend fun <T> delete(path: String, directory: String? = null, parse: (JsonElement) -> T): T =
         execute(
-            Request.Builder().url(buildUrl(path, null)).delete()
-                .withDirectory(directory).build(),
+            request(path, directory, includeDirectoryQuery = false).delete()
+                .build(),
             tolerant = true,
             parse = parse,
         )
 
     /** DELETE with no response body; throws [HttpException] on non-2xx. */
     suspend fun delete(path: String) {
-        val req = Request.Builder().url(buildUrl(path, null)).delete().build()
+        val req = request(path).delete().build()
         call(req) { resp -> if (!resp.isSuccessful) throw HttpException(resp.code, resp.body?.string()) }
     }
 

@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "android/**"
+      - "conformance/rewrite/oracles.json"
+      - "conformance/rewrite/fixtures/v2.4.5.json"
       - "scripts/android-e2e.sh"
       - ".github/workflows/android-e2e.yml"
       - "go.mod"
@@ -12,6 +14,8 @@ on:
     branches: [main]
     paths:
       - "android/**"
+      - "conformance/rewrite/oracles.json"
+      - "conformance/rewrite/fixtures/v2.4.5.json"
       - "scripts/android-e2e.sh"
       - ".github/workflows/android-e2e.yml"
       - "go.mod"
@@ -57,10 +61,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends libpulse0 libxcb-cursor0 libxkbcommon-x11-0
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0' emulator platform-tools "$ANDROID_SYSTEM_IMAGE"
 
-      - name: Boot the emulator, build APKs, and run the fixture suite
+      - name: Download the pinned OpenCode release
+        run: |
+          archive_url=$(jq -er '."v2.4.5".archives["linux-x64"].url' conformance/rewrite/oracles.json)
+          curl --fail --location --silent --show-error --retry 3 \
+            --output "$RUNNER_TEMP/opencode-linux-x64.tar.gz" "$archive_url"
+
+      - name: Boot the emulator, build APKs, and run the V2 read journey
         env:
           ANDROID_E2E_OUTPUT_DIR: ${{ runner.temp }}/android-e2e
           ANDROID_E2E_SKIP_BUILD: "1"
+          ANDROID_E2E_V2_ORACLE: ${{ runner.temp }}/opencode-linux-x64.tar.gz
         run: |
           export ANDROID_AVD_HOME="$RUNNER_TEMP/android-avds"
           mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_E2E_OUTPUT_DIR"
@@ -97,9 +108,18 @@ jobs:
           fi
 
           echo "APK build and emulator boot complete"
+          sha256sum android/app/build/outputs/apk/debug/app-debug.apk \
+            android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+            "$ANDROID_E2E_V2_ORACLE" > "$ANDROID_E2E_OUTPUT_DIR/sha256sums.txt"
+          {
+            git rev-parse HEAD
+            printf '%s\n' "$ANDROID_SYSTEM_IMAGE"
+            adb version
+            adb shell getprop ro.build.fingerprint
+          } > "$ANDROID_E2E_OUTPUT_DIR/run-environment.txt"
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
-          scripts/android-e2e.sh
+          scripts/android-e2e.sh v2
 
       - name: Upload screen recording and test logs
         if: always()
@@ -111,5 +131,6 @@ jobs:
             ${{ runner.temp }}/android-e2e/**/*.txt
             ${{ runner.temp }}/android-e2e/**/*.png
             ${{ runner.temp }}/android-e2e/**/*.mp4
+            ${{ runner.temp }}/android-e2e/**/v2-fixture.json
           if-no-files-found: ignore
           retention-days: 7

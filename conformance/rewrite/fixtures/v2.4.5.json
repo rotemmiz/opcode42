@@ -1,0 +1,189 @@
+{
+  "oracle": "v2.4.5",
+  "probes": [
+    {
+      "basic_user": "opencode",
+      "body": {
+        "capabilities": {
+          "persistentPty": true
+        },
+        "hostname": "<hostname>",
+        "paths": {
+          "tmp": "<server-tmp>"
+        },
+        "pid": "<server-pid>",
+        "urls": [
+          "<server-url>"
+        ],
+        "version": "2.4.5"
+      },
+      "media_type": "application/json",
+      "method": "GET",
+      "name": "discovery",
+      "operation_id": "server.info",
+      "path": "/api/info",
+      "status": 200
+    },
+    {
+      "basic_user": null,
+      "body": {
+        "_tag": "UnauthorizedError",
+        "message": "Authentication required"
+      },
+      "media_type": "application/json",
+      "method": "GET",
+      "name": "discovery-without-credentials",
+      "operation_id": "server.info",
+      "path": "/api/info",
+      "status": 401,
+      "www_authenticate": "Basic realm=\"Secure Area\""
+    },
+    {
+      "basic_user": "fixture-user",
+      "body": {
+        "_tag": "UnauthorizedError",
+        "message": "Authentication required"
+      },
+      "media_type": "application/json",
+      "method": "GET",
+      "name": "discovery-with-wrong-username",
+      "operation_id": "server.info",
+      "path": "/api/info",
+      "status": 401,
+      "www_authenticate": "Basic realm=\"Secure Area\""
+    },
+    {
+      "basic_user": "opencode",
+      "media_type": "text/html",
+      "method": "GET",
+      "name": "other-listener-discovery",
+      "path": "/global/health",
+      "status": 200
+    },
+    {
+      "basic_user": "opencode",
+      "body": {
+        "cursor": {
+          "next": null,
+          "previous": null
+        },
+        "data": []
+      },
+      "media_type": "application/json",
+      "method": "GET",
+      "name": "session-list-empty",
+      "operation_id": "session.list",
+      "path": "/api/session",
+      "status": 200
+    },
+    {
+      "basic_user": "opencode",
+      "body": {
+        "data": {
+          "cost": 0,
+          "id": "<session-id>",
+          "location": {
+            "directory": "<workspace>"
+          },
+          "projectID": "<project-id>",
+          "time": {
+            "created": "<timestamp>",
+            "updated": "<timestamp>"
+          },
+          "title": "Rewrite fixture",
+          "tokens": {
+            "cache": {
+              "read": 0,
+              "write": 0
+            },
+            "input": 0,
+            "output": 0,
+            "reasoning": 0
+          }
+        }
+      },
+      "media_type": "application/json",
+      "method": "POST",
+      "name": "session-create",
+      "operation_id": "session.create",
+      "path": "/api/session",
+      "request_body": {
+        "title": "Rewrite fixture"
+      },
+      "status": 200
+    },
+    {
+      "basic_user": "opencode",
+      "body": {
+        "cursor": {
+          "next": "<next-cursor>",
+          "previous": "<previous-cursor>"
+        },
+        "data": [
+          {
+            "cost": 0,
+            "id": "<session-id>",
+            "location": {
+              "directory": "<workspace>"
+            },
+            "projectID": "<project-id>",
+            "time": {
+              "created": "<timestamp>",
+              "updated": "<timestamp>"
+            },
+            "title": "Rewrite fixture",
+            "tokens": {
+              "cache": {
+                "read": 0,
+                "write": 0
+              },
+              "input": 0,
+              "output": 0,
+              "reasoning": 0
+            }
+          }
+        ]
+      },
+      "media_type": "application/json",
+      "method": "GET",
+      "name": "session-list-after-create",
+      "operation_id": "session.list",
+      "path": "/api/session",
+      "status": 200
+    },
+    {
+      "basic_user": "opencode",
+      "body": {
+        "cursor": {
+          "next": null,
+          "previous": null
+        },
+        "data": []
+      },
+      "media_type": "application/json",
+      "method": "GET",
+      "name": "session-list-next-page",
+      "operation_id": "session.list",
+      "path": "/api/session?cursor=<next-cursor>",
+      "status": 200
+    },
+    {
+      "basic_user": "opencode",
+      "event": {
+        "data": {
+          "stream": "<stream-id>"
+        },
+        "id": "<event-id>",
+        "type": "server.connected"
+      },
+      "media_type": "text/event-stream",
+      "method": "GET",
+      "name": "event-connected",
+      "operation_id": "event.subscribe",
+      "path": "/api/event",
+      "sse_fields": {},
+      "status": 200
+    }
+  ],
+  "recorded_on": "darwin-arm64"
+}

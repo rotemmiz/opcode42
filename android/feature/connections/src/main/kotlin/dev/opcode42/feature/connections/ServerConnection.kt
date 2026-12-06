@@ -1,7 +1,10 @@
 package dev.opcode42.feature.connections
 
+import dev.opcode42.core.model.ServerInfo
 import dev.opcode42.core.network.HttpConfig
 import kotlinx.serialization.Serializable
+import java.net.URI
+import java.net.URISyntaxException
 
 /**
  * Mirrors opencode's ServerConnection.Http from
@@ -10,6 +13,9 @@ import kotlinx.serialization.Serializable
 sealed class ServerConnection {
     abstract val http: HttpConfig
     abstract val displayName: String?
+    abstract val verifiedVersion: String?
+
+    val protocolLabel: String? get() = verifiedVersion?.let { ServerInfo(it).label }
 
     /** Stable identifier for deduplication — uses the normalized URL. */
     fun key(): String = when (this) {
@@ -20,39 +26,51 @@ sealed class ServerConnection {
         override val http: HttpConfig,
         override val displayName: String? = null,
         val directory: String? = null,
-    ) : ServerConnection()
+        override val verifiedVersion: String? = null,
+    ) : ServerConnection() {
+        override fun toString(): String = "ServerConnection.Http(${http.url})"
+    }
 }
 
 @Serializable
 data class PersistedConnection(
     val url: String,
-    val username: String? = null,
+    val username: String? = null, // Retained to read connections saved by older APKs.
     val password: String? = null,
     val displayName: String? = null,
     val directory: String? = null,
-)
+    val verifiedVersion: String? = null,
+) {
+    override fun toString(): String = "PersistedConnection"
+}
 
 fun PersistedConnection.toServerConnection() = ServerConnection.Http(
-    http = HttpConfig(url, username, password),
+    http = HttpConfig(url, password = password),
     displayName = displayName,
     directory = directory,
+    verifiedVersion = verifiedVersion,
 )
 
 fun ServerConnection.Http.toPersisted() = PersistedConnection(
     url = http.url,
-    username = http.username,
     password = http.password,
     displayName = displayName,
     directory = directory,
+    verifiedVersion = verifiedVersion,
 )
 
-/**
- * Mirrors normalizeServerUrl from packages/app/src/context/server.tsx:10-15.
- * - Strips trailing slash
- * - Adds http:// prefix if no scheme present
- */
+/** Use the URL as a base path, with an implicit HTTP scheme for bare host names. */
 fun normalizeServerUrl(raw: String): String {
-    val trimmed = raw.trim().trimEnd('/')
-    return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed
-    else "http://$trimmed"
+    val trimmed = raw.trim()
+    val url = if ("://" in trimmed) trimmed else "http://$trimmed"
+    val parsed = try {
+        URI(url)
+    } catch (e: URISyntaxException) {
+        throw IllegalArgumentException("Invalid server URL", e)
+    }
+    val scheme = requireNotNull(parsed.scheme).lowercase()
+    require(scheme == "http" || scheme == "https")
+    require(parsed.host != null && (parsed.port == -1 || parsed.port in 1..65535))
+    require(parsed.rawUserInfo == null && parsed.rawQuery == null && parsed.rawFragment == null)
+    return "$scheme://${url.substringAfter("://").trimEnd('/')}"
 }

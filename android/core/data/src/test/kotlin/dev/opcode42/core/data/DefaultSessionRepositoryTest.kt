@@ -3,11 +3,14 @@ package dev.opcode42.core.data
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.PermissionRequest
 import dev.opcode42.core.model.QuestionRequest
+import dev.opcode42.core.model.SessionBrowseFilter
 import dev.opcode42.core.sdk.BaseUrlProvider
 import dev.opcode42.core.sdk.HttpTransport
 import dev.opcode42.core.sdk.Opcode42Client
 import dev.opcode42.core.store.AppStore
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -19,11 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/**
- * Integration-style tests for the cross-project session fan-out that moved out of
- * `SessionListViewModel` into [DefaultSessionRepository.refreshAll]. Drives the real REST client
- * against a [MockWebServer] and asserts the resulting [AppStore] state.
- */
+/** Exercises V2 browse requests and store reconciliation across pages and locations. */
 class DefaultSessionRepositoryTest {
 
     private lateinit var server: MockWebServer
@@ -42,61 +41,59 @@ class DefaultSessionRepositoryTest {
 
     @After fun tearDown() { server.shutdown() }
 
-    @Test fun refreshAll_aggregatesAndDedupesAcrossProjectsAndGlobal() = runTest {
+    @Test fun refreshAll_pagesWithOpaqueCursorAndReplacesThePreviousLocation() = runTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl!!
+                val url = checkNotNull(request.requestUrl)
                 return when {
-                    url.encodedPath == "/project" -> MockResponse().setBody(
-                        """[{"id":"p1","worktree":"/a"},{"id":"p2","worktree":"/b"}]""",
+                    url.encodedPath == "/api/project" -> json(
+                        """[{"id":"p1","canonical":"/a","sandboxes":[],"time":{"created":1}},
+                        {"id":"p2","canonical":"/b","sandboxes":[],"time":{"created":2}}]""",
                     )
-                    url.encodedPath == "/session" && url.queryParameter("directory") == "/a" ->
-                        MockResponse().setBody("""[{"id":"s1","directory":"/a"},{"id":"s2","directory":"/a"}]""")
-                    url.encodedPath == "/session" && url.queryParameter("directory") == "/b" ->
-                        // s2 overlaps with /a — must be deduped by id.
-                        MockResponse().setBody("""[{"id":"s2","directory":"/b"},{"id":"s3","directory":"/b"}]""")
-                    url.encodedPath == "/session" -> MockResponse().setBody("[]") // global (no directory)
-                    else -> MockResponse().setResponseCode(404)
+                    url.encodedPath != "/api/session" -> MockResponse().setResponseCode(404)
+                    url.queryParameterNames == setOf("cursor") && url.queryParameter("cursor") == "opaque+/=" ->
+                        json(page("s2", "/a", null))
+                    url.queryParameter("project") == "p1" && url.queryParameter("directory") == "/a b/λ" ->
+                        json(page("s1", "/a", "opaque+/="))
+                    url.queryParameter("project") == "p2" -> json(page("s3", "/b", null))
+                    else -> MockResponse().setResponseCode(400)
                 }
             }
         }
 
-        val result = repo.refreshAll()
+        val first = SessionBrowseFilter(projectId = "p1", directory = "/a b/λ")
+        assertTrue(repo.refreshAll(first).isSuccess)
+        assertEquals(listOf("s1"), repo.snapshot.first().sessions.map { it.id })
+        assertEquals("opaque+/=", store.state.value.sessionCursor)
 
-        assertTrue(result.isSuccess)
-        // Store keeps sessions sorted by id; s2 appears once.
-        assertEquals(listOf("s1", "s2", "s3"), store.state.value.sessions.map { it.id })
+        val rejected = SessionBrowseFilter(projectId = "missing")
+        assertTrue(repo.refreshAll(rejected, append = true).isSuccess)
+        assertEquals("opaque+/=", store.state.value.sessionCursor)
+
+        assertTrue(repo.refreshAll(first, append = true).isSuccess)
+        assertEquals(listOf("s1", "s2"), repo.snapshot.first().sessions.map { it.id })
+        assertEquals(null, store.state.value.sessionCursor)
+
+        assertTrue(repo.refreshAll(SessionBrowseFilter(projectId = "p2")).isSuccess)
+        assertEquals(listOf("s3"), repo.snapshot.first().sessions.map { it.id })
+        assertEquals(listOf("/a", "/b"), store.state.value.projects.map { it.worktree })
+
+        assertTrue(repo.refreshAll(rejected).isFailure)
+        assertEquals(emptyList<String>(), repo.snapshot.first().sessions.map { it.id })
+        assertEquals(null, store.state.value.sessionCursor)
     }
 
-    @Test fun refreshAll_oneDeadDirectoryDoesNotBlankTheList() = runTest {
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                val url = request.requestUrl!!
-                return when {
-                    url.encodedPath == "/project" -> MockResponse().setBody(
-                        """[{"id":"p1","worktree":"/a"},{"id":"p2","worktree":"/b"}]""",
-                    )
-                    url.encodedPath == "/session" && url.queryParameter("directory") == "/a" ->
-                        MockResponse().setBody("""[{"id":"s1","directory":"/a"}]""")
-                    url.encodedPath == "/session" && url.queryParameter("directory") == "/b" ->
-                        MockResponse().setResponseCode(500).setBody("boom") // unreachable directory
-                    url.encodedPath == "/session" -> MockResponse().setBody("[]")
-                    else -> MockResponse().setResponseCode(404)
-                }
-            }
-        }
+    private fun json(body: String) = MockResponse()
+        .setHeader("Content-Type", "application/json")
+        .setBody(body)
 
-        val result = repo.refreshAll()
-
-        // The whole call still succeeds and the healthy directory's sessions survive.
-        assertTrue(result.isSuccess)
-        assertEquals(listOf("s1"), store.state.value.sessions.map { it.id })
+    private fun page(id: String, directory: String, cursor: String?): String {
+        val next = cursor?.let { JsonPrimitive(it).toString() } ?: "null"
+        return """{"data":[{"id":"$id","location":{"directory":"$directory"}}],"cursor":{"next":$next}}"""
     }
 
     @Test fun refreshAll_failsWhenEveryQueryFails() = runTest {
-        // Daemon unreachable: /project and the global /session both 500. With no project dirs, the
-        // only query is the global one, which fails → the whole refresh is a failure (so the UI can
-        // show a retry instead of a misleading empty list).
+        // Both catalogue and list are unavailable.
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse =
                 MockResponse().setResponseCode(500).setBody("down")

@@ -503,7 +503,7 @@ fun ChatScreen(
                 // finishes just past the show-threshold can't blink it in and straight back out.
                 // (`splashShownAt` is only stamped on that appearance, so the empty-page splash —
                 // already on screen — still hides the instant content is ready, no forced hold.)
-                val wantSplash = uiState.messages.isEmpty() && uiState.optimisticMessages.isEmpty() &&
+                val wantSplash = !uiState.hasOlderMessages && uiState.messages.isEmpty() && uiState.optimisticMessages.isEmpty() &&
                     (isDraft || uiState.isLoading)
                 // Start hidden for a real session (it remounts fresh on every switch, already
                 // isLoading=true — seeding it visible would skip the debounce and flash). Only the
@@ -543,7 +543,8 @@ fun ChatScreen(
                             .widthIn(max = 720.dp) // tablet: cap + center the stream
                             .align(Alignment.TopCenter)
                             .graphicsLayer { alpha = 1f - splashAlpha } // crossfade under the loader
-                            .nestedScroll(autoScrollConnection),
+                            .nestedScroll(autoScrollConnection)
+                            .testTag("chat-transcript"),
                         // NOTE: no imeNestedScroll() — on a reverseLayout list it applies an
                         // inverted IME offset for one frame on every scroll, so the stream visibly
                         // jumps and snaps back as you scroll. The composer's own
@@ -621,6 +622,17 @@ fun ChatScreen(
                                 onLoadChildSession = viewModel::loadChildSession,
                                 onNavigateToSession = onNavigateToSession,
                             )
+                        }
+                        if (uiState.hasOlderMessages) {
+                            item(key = "load-older-messages") {
+                                TextButton(
+                                    onClick = viewModel::loadOlderMessages,
+                                    enabled = !uiState.isLoading,
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                ) {
+                                    Text("Load older messages")
+                                }
+                            }
                         }
                     }
 

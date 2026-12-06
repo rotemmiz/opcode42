@@ -10,9 +10,10 @@ import dev.opcode42.core.model.*
  * mirror Binary.search in the opencode event reducer.
  */
 fun reduce(state: AppState, event: AppEvent): AppState = when (event) {
+    is AppEvent.ServerConnecting -> state.copy(connectionState = ConnectionState.Connecting)
     is AppEvent.ServerConnected -> state.copy(connectionState = ConnectionState.Connected)
     is AppEvent.ServerHeartbeat -> state
-    is AppEvent.GlobalDisposed -> AppState(connectionState = ConnectionState.Disconnected)
+    is AppEvent.GlobalDisposed -> AppState(connectionIdentity = state.connectionIdentity)
 
     is AppEvent.SessionUpdated -> state.copy(
         sessions = state.sessions.upsertById(event.session) { it.id }

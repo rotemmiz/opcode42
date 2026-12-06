@@ -37,6 +37,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -65,6 +67,9 @@ import dev.opcode42.core.design.theme.Primary
 import dev.opcode42.core.design.theme.Surface
 import dev.opcode42.core.design.theme.SurfaceContainer
 import dev.opcode42.core.model.Session
+import dev.opcode42.core.model.Project
+import dev.opcode42.core.sdk.WorkspaceOption
+import dev.opcode42.feature.sessions.displayName
 import dev.opcode42.feature.sessions.SessionFilter
 import dev.opcode42.feature.sessions.SessionListUiState
 
@@ -102,6 +107,9 @@ fun SessionBrowser(
     // Suppresses the chase animation on busy-session spinners so off-screen rows don't drive
     // 60fps redraws. Does not affect the static mark or the fade in/out — only the animation.
     railVisible: Boolean = true,
+    onSelectLocation: (Project?, WorkspaceOption?) -> Unit = { _, _ -> },
+    onLoadMore: () -> Unit = {},
+    onRetry: () -> Unit = {},
 ) {
     var renameTarget by remember { mutableStateOf<Session?>(null) }
     val hPad = if (compact) 8.dp else 12.dp
@@ -146,12 +154,49 @@ fun SessionBrowser(
             modifier = Modifier.padding(horizontal = hPad, vertical = 6.dp),
         )
 
+        val railOpen by remember { derivedStateOf { progress() > 0.5f } }
+        if (railOpen && uiState.projects.isNotEmpty()) {
+            var choosingLocation by remember { mutableStateOf(false) }
+            Box(Modifier.padding(horizontal = hPad)) {
+                val selection = uiState.location
+                TextButton(onClick = { choosingLocation = true }) {
+                    Text(selection.workspace?.name ?: selection.project?.displayName() ?: "All projects")
+                }
+                DropdownMenu(expanded = choosingLocation, onDismissRequest = { choosingLocation = false }) {
+                    DropdownMenuItem(text = { Text("All projects") }, onClick = {
+                        choosingLocation = false
+                        onSelectLocation(null, null)
+                    })
+                    uiState.projects.forEach { project ->
+                        DropdownMenuItem(text = { Text(project.displayName()) }, onClick = {
+                            choosingLocation = false
+                            onSelectLocation(project, null)
+                        })
+                        if (selection.project?.id == project.id) {
+                            selection.workspaces.forEach { workspace ->
+                                DropdownMenuItem(text = { Text(workspace.name) }, onClick = {
+                                    choosingLocation = false
+                                    onSelectLocation(project, workspace)
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Filter tabs are a full-list affordance; the rail lists sessions flat (design).
         if (!compact && !uiState.showArchived) {
             FilterTabs(uiState, onFilterChange, compact, Modifier.padding(horizontal = hPad))
         }
 
-        if (uiState.groups.isEmpty()) {
+        if (uiState.error != null && railOpen) {
+            TextButton(onClick = onRetry, modifier = Modifier.padding(horizontal = hPad)) {
+                Text("Retry sessions")
+            }
+        }
+
+        if (uiState.groups.isEmpty() && !uiState.hasMore && uiState.error == null && !uiState.isLoading) {
             Box(
                 Modifier.fillMaxWidth().padding(24.dp),
                 contentAlignment = Alignment.Center,
@@ -167,7 +212,7 @@ fun SessionBrowser(
                 )
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize().testTag("session-list")) {
                 if (compact) {
                     // Rail: a single purple SESSIONS header over a flat, recency-ordered list.
                     stickyHeader(key = "h:SESSIONS") { SectionHeader("SESSIONS", hPad, containerColor, progress) }
@@ -178,6 +223,13 @@ fun SessionBrowser(
                             SectionHeader(group.header, hPad, containerColor)
                         }
                         items(group.sessions, key = { it.id }) { rowContent(it) }
+                    }
+                }
+                if (uiState.hasMore) {
+                    item(key = "load-more-sessions") {
+                        TextButton(onClick = onLoadMore, enabled = !uiState.isLoading) {
+                            Text("Load more sessions")
+                        }
                     }
                 }
             }

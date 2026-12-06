@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -20,6 +21,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.opcode42.feature.connections.ConnectionProblem
 import dev.opcode42.feature.connections.ConnectionsViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -28,12 +30,16 @@ fun AddServerScreen(
     onNavigateBack: () -> Unit,
     viewModel: ConnectionsViewModel = hiltViewModel(),
 ) {
-    var url by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
+    var url by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var displayName by remember { mutableStateOf("") }
-    var directory by remember { mutableStateOf("") }
-    var showHelp by remember { mutableStateOf(false) }
+    var displayName by rememberSaveable { mutableStateOf("") }
+    var directory by rememberSaveable { mutableStateOf("") }
+    var showHelp by rememberSaveable { mutableStateOf(false) }
+    val formState by viewModel.formState.collectAsStateWithLifecycle()
+    val onVerified by rememberUpdatedState(onNavigateBack)
+    LaunchedEffect(viewModel) {
+        viewModel.verified.collect { onVerified() }
+    }
 
     // Discover nearby servers while adding — tap to autofill the URL field.
     val discovered by viewModel.discoveredServers.collectAsStateWithLifecycle()
@@ -75,18 +81,10 @@ fun AddServerScreen(
                     label = { Text("Server URL") },
                     placeholder = { Text("http://192.168.1.10:4096") },
                     singleLine = true,
+                    enabled = !formState.checking,
+                    isError = formState.problem == ConnectionProblem.InvalidAddress,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth().testTag("server-url"),
-                )
-
-                Spacer(Modifier.height(12.dp))
-
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("Username (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("server-username"),
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -96,6 +94,8 @@ fun AddServerScreen(
                     onValueChange = { password = it },
                     label = { Text("Password (optional)") },
                     singleLine = true,
+                    enabled = !formState.checking,
+                    isError = formState.problem == ConnectionProblem.Authentication,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth().testTag("server-password"),
@@ -108,6 +108,7 @@ fun AddServerScreen(
                     onValueChange = { displayName = it },
                     label = { Text("Display name (optional)") },
                     singleLine = true,
+                    enabled = !formState.checking,
                     modifier = Modifier.fillMaxWidth().testTag("server-name"),
                 )
 
@@ -119,6 +120,7 @@ fun AddServerScreen(
                     label = { Text("Working directory (optional)") },
                     placeholder = { Text("Leave blank to see all projects") },
                     singleLine = true,
+                    enabled = !formState.checking,
                     modifier = Modifier.fillMaxWidth().testTag("server-directory"),
                 )
 
@@ -136,7 +138,7 @@ fun AddServerScreen(
                             supportingContent = { Text(server.url) },
                             leadingContent = { Icon(Icons.Default.Dns, contentDescription = null) },
                             trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
-                            modifier = Modifier.clickable { url = server.url },
+                            modifier = Modifier.clickable(enabled = !formState.checking) { url = server.url },
                         )
                         HorizontalDivider()
                     }
@@ -161,35 +163,29 @@ fun AddServerScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(Modifier.padding(16.dp)) {
-                            Text("Run the daemon on this machine or another:", style = MaterialTheme.typography.labelLarge)
+                            Text("On the host running OpenCode V2", style = MaterialTheme.typography.labelLarge)
                             Spacer(Modifier.height(8.dp))
-                            Text("opcoded serve --hostname 0.0.0.0 --port 4096", style = MaterialTheme.typography.bodySmall)
-                            Spacer(Modifier.height(4.dp))
-                            Text("or (reference daemon):", style = MaterialTheme.typography.labelMedium)
-                            Text("opencode serve --mdns --hostname 0.0.0.0", style = MaterialTheme.typography.bodySmall)
+                            Text("opencode serve --hostname 0.0.0.0 --port 4096", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
 
                 Spacer(Modifier.height(4.dp))
+                ConnectionError(formState.problem)
 
                 Button(
                     onClick = {
-                        if (url.isNotBlank()) {
-                            viewModel.addServer(
-                                rawUrl = url.trim(),
-                                username = username.takeIf { it.isNotBlank() },
-                                password = password.takeIf { it.isNotBlank() },
-                                displayName = displayName.takeIf { it.isNotBlank() },
-                                directory = directory.takeIf { it.isNotBlank() },
-                            )
-                            onNavigateBack()
-                        }
+                        viewModel.addServer(
+                            rawUrl = url,
+                            password = password.takeIf(String::isNotEmpty),
+                            displayName = displayName,
+                            directory = directory,
+                        )
                     },
                     modifier = Modifier.fillMaxWidth().testTag("add-server-submit"),
-                    enabled = url.isNotBlank(),
+                    enabled = url.isNotBlank() && !formState.checking,
                 ) {
-                    Text("Add Server")
+                    Text(if (formState.checking) "Checking server…" else "Add Server")
                 }
 
                 Spacer(Modifier.height(24.dp))

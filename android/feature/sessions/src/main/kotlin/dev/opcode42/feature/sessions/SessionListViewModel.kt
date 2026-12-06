@@ -4,21 +4,26 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.opcode42.core.data.SessionRepository
+import dev.opcode42.core.model.Project
+import dev.opcode42.core.model.SessionBrowseFilter
+import dev.opcode42.core.sdk.WorkspaceOption
 import dev.opcode42.core.data.isNotFound
 import dev.opcode42.core.data.toUserMessage
 import dev.opcode42.core.model.PermissionRequest
 import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.network.ActiveConnectionProvider
+import dev.opcode42.core.store.ConnectionState
 import dev.opcode42.feature.sessions.ui.isSessionBusy
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -35,6 +40,18 @@ enum class SessionFilter { All, Working, NeedsInput }
 
 /** A date-bucketed run of sessions (e.g. header "Today" + its rows), recency-ordered. */
 data class SessionGroup(val header: String, val sessions: List<Session>)
+
+data class SessionLocationChoice(
+    val project: Project? = null,
+    val workspace: WorkspaceOption? = null,
+    val resolvedDirectory: String? = null,
+    val workspaces: List<WorkspaceOption> = emptyList(),
+)
+
+internal fun Project.displayName(): String =
+    name?.takeIf { it.isNotBlank() }
+        ?: worktree?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotEmpty() }
+        ?: "Local directories"
 
 data class SessionListUiState(
     /** Sessions to display, filtered + searched + grouped under date headers. */
@@ -69,6 +86,9 @@ data class SessionListUiState(
     val childrenByParent: Map<String, List<Session>> = emptyMap(),
     val isLoading: Boolean = false,
     val error: String? = null,
+    val projects: List<Project> = emptyList(),
+    val hasMore: Boolean = false,
+    val location: SessionLocationChoice = SessionLocationChoice(),
     /** Active server host:port (scheme stripped) for the rail footer, e.g. "10.0.2.2:4096". */
     val serverLabel: String? = null,
     /** SSE connection state for the rail-footer status dot (grey/red/green). */
@@ -212,6 +232,9 @@ class SessionListViewModel @Inject constructor(
 
     /** Transient list status (refresh spinner + a load error), merged into uiState below. */
     private val _status = MutableStateFlow(ListStatus())
+    private val location = MutableStateFlow(SessionLocationChoice())
+    private var loadJob: Job? = null
+    private var workspaceJob: Job? = null
 
     /** One-shot events (snackbars). BUFFERED + trySend so emitting never suspends or blocks. */
     private val _events = Channel<SessionListEvent>(Channel.BUFFERED)
@@ -223,13 +246,17 @@ class SessionListViewModel @Inject constructor(
             // message/part streaming delta, which would otherwise re-sort + re-group + do
             // per-session LocalDate math over the whole global list on the main thread.
             sessionRepo.snapshot
-                .map { SessionInputs(it.sessions, it.status, it.permissions, it.questions) }
                 .distinctUntilChanged(),
             _showArchived,
             _query,
             _filter,
         ) { inputs, showArchived, query, filter ->
-            projectSessionList(inputs, showArchived, query, filter)
+            projectSessionList(
+                SessionInputs(inputs.sessions, inputs.status, inputs.permissions, inputs.questions),
+                showArchived, query, filter,
+            ).copy(projects = inputs.projects, hasMore = inputs.hasMore)
+        }.combine(location) { projected, selection ->
+            projected.copy(location = selection)
         }.combine(_status) { projected, status ->
             projected.copy(isLoading = status.isLoading, error = status.error)
         }.combine(connectionProvider.activeFlow) { projected, active ->
@@ -245,36 +272,101 @@ class SessionListViewModel @Inject constructor(
     }
 
     init {
-        loadSessions()
-        // Re-fetch when a connection becomes active (e.g., first-time server add)
         viewModelScope.launch {
-            connectionProvider.activeFlow
-                .filterNotNull()
-                .distinctUntilChanged()
-                .collect { loadSessions() }
+            connectionProvider.activeFlow.collect { active ->
+                workspaceJob?.cancel()
+                loadJob?.cancel()
+                _status.value = ListStatus()
+                _query.value = ""
+                _filter.value = SessionFilter.All
+                location.value = SessionLocationChoice(
+                    workspace = active?.directory?.let { WorkspaceOption(it, it.substringAfterLast('/')) },
+                )
+                if (active != null) loadSessions()
+            }
+        }
+        viewModelScope.launch {
+            var connectedGeneration: Any? = null
+            sessionRepo.connectionState.collect { state ->
+                if (state != ConnectionState.Connected) return@collect
+                val generation = connectionProvider.active?.generation ?: return@collect
+                val reconnect = connectedGeneration === generation
+                connectedGeneration = generation
+                if (reconnect || _status.value.error != null) loadSessions()
+            }
         }
     }
 
     fun setQuery(query: String) {
         _query.value = query
+        loadSessions(debounce = true, changeScope = true)
     }
 
     fun setFilter(filter: SessionFilter) {
         _filter.value = filter
     }
 
-    /**
-     * Refresh the global session list. The cross-project fan-out (enumerate projects, query each
-     * worktree + sandbox in parallel, dedupe) lives in [SessionRepository.refreshAll], which is
-     * resilient per-directory; the whole call only fails catastrophically (e.g. no server). Drives
-     * the list's loading spinner and a persistent error line.
-     */
-    fun loadSessions() {
-        viewModelScope.launch {
-            _status.value = _status.value.copy(isLoading = true)
-            val result = sessionRepo.refreshAll()
-            _status.value = ListStatus(isLoading = false, error = result.exceptionOrNull()?.toUserMessage())
+    fun selectLocation(project: Project?, workspace: WorkspaceOption? = null) {
+        workspaceJob?.cancel()
+        val workspaces = if (location.value.project?.id == project?.id) location.value.workspaces else emptyList()
+        location.value = SessionLocationChoice(project, workspace, workspaces = workspaces)
+        loadSessions(changeScope = true)
+        if (project?.worktree != null && workspaces.isEmpty()) {
+            workspaceJob = viewModelScope.launch {
+                sessionRepo.workspaceOptions(project).onSuccess { options ->
+                    // Location lookups run independently of session paging.
+                    if (location.value.project?.id == project.id) {
+                        location.value = location.value.copy(workspaces = options.filter { it.directory != project.worktree })
+                    }
+                }.onFailure { emitError("Workspaces", it) }
+            }
         }
+    }
+
+    fun loadMoreSessions() {
+        if (loadJob?.isActive != true) loadSessions(append = true)
+    }
+
+    fun loadSessions() = loadSessions(append = false, debounce = false)
+
+    private fun loadSessions(
+        append: Boolean = false,
+        debounce: Boolean = false,
+        changeScope: Boolean = false,
+    ) {
+        if (connectionProvider.active == null) return
+        loadJob?.cancel()
+        _status.value = ListStatus(isLoading = true)
+        loadJob = viewModelScope.launch {
+            if (changeScope) sessionRepo.clearSessionList()
+            if (debounce) delay(250)
+            val selection = location.value
+            val directory = selection.workspace?.directory ?: selection.project?.worktree
+            val result = if (!append && directory != null && selection.resolvedDirectory == null) {
+                val resolved = sessionRepo.resolveLocation(directory)
+                if (resolved.isFailure) {
+                    _status.value = ListStatus(error = resolved.exceptionOrNull()?.toUserMessage())
+                    return@launch
+                }
+                location.value = location.value.copy(resolvedDirectory = resolved.getOrThrow().directory)
+                fetchSessions(append)
+            } else {
+                fetchSessions(append)
+            }
+            _status.value = ListStatus(error = result.exceptionOrNull()?.toUserMessage())
+        }
+    }
+
+    private suspend fun fetchSessions(append: Boolean): Result<Unit> {
+        val selection = location.value
+        return sessionRepo.refreshAll(
+            SessionBrowseFilter(
+                projectId = selection.project?.id,
+                directory = selection.resolvedDirectory.takeIf { selection.workspace != null },
+                search = _query.value.trim(),
+            ),
+            append = append,
+        )
     }
 
     fun forkSession(sessionId: String, onForked: (Session) -> Unit) {

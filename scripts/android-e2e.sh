@@ -21,7 +21,12 @@ case "${1:-mock}" in
         test_class=DaemonSmokeTest
         : "${ANDROID_E2E_PORT:?Set ANDROID_E2E_PORT to the port of a disposable local daemon}"
         ;;
-    *) echo "Usage: $0 [mock|live] [test_method]" >&2; exit 2 ;;
+    v2)
+        mode=v2
+        test_class=OpenCodeV2SmokeTest
+        : "${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
+        ;;
+    *) echo "Usage: $0 [mock|live|v2] [test_method]" >&2; exit 2 ;;
 esac
 
 output_dir="${ANDROID_E2E_OUTPUT_DIR:-${TMPDIR:-/tmp}}"
@@ -29,8 +34,9 @@ mkdir -p "$output_dir"
 output_dir="$(cd "$output_dir" && pwd)"
 results="$(mktemp -d "$output_dir/opcode42-android-e2e.XXXXXXXX")"
 echo "Android E2E output: $results"
-mock_pid=
+fixture_pid=
 device_port=
+second_device_port=
 recorder_bridge_pid=
 recording_path="/data/local/tmp/${results##*/}.mp4"
 recorder_pid=
@@ -50,9 +56,12 @@ cleanup() {
     if [[ -n "$device_port" ]]; then
         "${device[@]}" reverse --remove "tcp:$device_port" >/dev/null 2>&1 || true
     fi
-    if [[ -n "$mock_pid" ]]; then
-        kill "$mock_pid" 2>/dev/null || true
-        wait "$mock_pid" 2>/dev/null || true
+    if [[ -n "$second_device_port" ]]; then
+        "${device[@]}" reverse --remove "tcp:$second_device_port" >/dev/null 2>&1 || true
+    fi
+    if [[ -n "$fixture_pid" ]]; then
+        kill "$fixture_pid" 2>/dev/null || true
+        wait "$fixture_pid" 2>/dev/null || true
     fi
 }
 trap cleanup EXIT
@@ -62,32 +71,67 @@ trap 'exit 143' TERM
 if [[ "${ANDROID_E2E_SKIP_BUILD:-0}" != 1 ]]; then
     (cd "$ROOT/android" && ./gradlew -PandroidE2e=true :app:assembleDebug :app:assembleDebugAndroidTest)
 fi
+
+wait_for_fixture() {
+    local filename="$1"
+    local attempts="${2:-100}"
+    local i
+    for ((i = 0; i < attempts; i++)); do
+        [[ -s "$filename" ]] && return
+        kill -0 "$fixture_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    cat "$results/backend.log" >&2
+    echo "Fixture failed to become ready. See $results." >&2
+    exit 1
+}
+
 if [[ "$mode" == mock ]]; then
     (cd "$ROOT" && go build -buildvcs=false -o "$results/open-code-fixture" ./android/e2e/mock)
     "$results/open-code-fixture" -port-file "$results/port" >"$results/backend.log" 2>&1 &
-    mock_pid=$!
-    for ((i = 0; i < 100; i++)); do
-        [[ -s "$results/port" ]] && break
-        kill -0 "$mock_pid" 2>/dev/null || break
-        sleep 0.1
-    done
-    if [[ ! -s "$results/port" ]]; then
-        cat "$results/backend.log" >&2
-        exit 1
-    fi
+    fixture_pid=$!
+    wait_for_fixture "$results/port"
     host_port="$(cat "$results/port")"
     username=
     password=fixture
+elif [[ "$mode" == v2 ]]; then
+    python3 "$ROOT/android/e2e/v2_fixture.py" "$ANDROID_E2E_V2_ORACLE" "$results" >"$results/backend.log" 2>&1 &
+    fixture_pid=$!
+    wait_for_fixture "$results/connections" 300
+    {
+        read -r host_port
+        read -r second_host_port
+        read -r password
+    } < "$results/connections"
+    username=
 else
     host_port="$ANDROID_E2E_PORT"
     username="${ANDROID_E2E_USERNAME:-}"
     password="${ANDROID_E2E_PASSWORD:-}"
 fi
 
-device_port="$("${device[@]}" reverse tcp:0 "tcp:$host_port" | tr -d '\r')"
-if [[ ! "$device_port" =~ ^[0-9]+$ ]]; then
-    echo "ADB reverse did not return an allocated device port." >&2
-    exit 1
+reverse_port() {
+    local port
+    port="$("${device[@]}" reverse tcp:0 "tcp:$1" | tr -d '\r')"
+    if [[ ! "$port" =~ ^[0-9]+$ ]]; then
+        echo "ADB reverse did not return an allocated device port." >&2
+        return 1
+    fi
+    printf '%s\n' "$port"
+}
+
+if [[ "$mode" == v2 && "$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
+    # The Android emulator exposes the host's loopback through this address.
+    base_url="http://10.0.2.2:$host_port"
+    second_url="http://10.0.2.2:$second_host_port"
+else
+    device_port="$(reverse_port "$host_port")"
+    base_url="http://127.0.0.1:$device_port"
+    second_url=
+    if [[ "$mode" == v2 ]]; then
+        second_device_port="$(reverse_port "$second_host_port")"
+        second_url="http://127.0.0.1:$second_device_port"
+    fi
 fi
 
 "${device[@]}" install -r "$ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
@@ -118,13 +162,26 @@ shell_arg() {
     printf "'%s'" "$escaped"
 }
 
-app_test_started="$(date '+%m-%d %H:%M:%S.000')"
-if ! "${device[@]}" shell "am instrument -w -r --no-window-animation \
-    -e class $(shell_arg "$selector") -e url http://127.0.0.1:$device_port \
-    -e username $(shell_arg "$username") -e password $(shell_arg "$password") \
-    $TEST_PACKAGE/androidx.test.runner.AndroidJUnitRunner" | tee "$results/instrumentation.log" ||
-    ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$results/instrumentation.log"; then
-    "${device[@]}" exec-out screencap -p > "$results/device.png" || true
-    "${device[@]}" logcat -d -t "$app_test_started" > "$results/logcat.txt" || true
-    exit 1
+run_instrumentation() {
+    local selected_class="$1" log="$2" extra_args="${3:-}"
+    local started
+    started="$(date '+%m-%d %H:%M:%S.000')"
+    if ! "${device[@]}" shell "am instrument -w -r --no-window-animation \
+        -e class $(shell_arg "$selected_class") -e url $(shell_arg "$base_url") \
+        $extra_args $TEST_PACKAGE/androidx.test.runner.AndroidJUnitRunner" | tee "$log" ||
+        ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$log"; then
+        "${device[@]}" exec-out screencap -p > "$results/device.png" || true
+        "${device[@]}" logcat -d -t "$started" > "$results/logcat.txt" || true
+        exit 1
+    fi
+}
+
+connection_args="-e username $(shell_arg "$username") -e password $(shell_arg "$password")"
+if [[ -n "$second_url" ]]; then connection_args+=" -e secondUrl $(shell_arg "$second_url")"; fi
+run_instrumentation "$selector" "$results/instrumentation.log" "$connection_args"
+
+if [[ "$mode" == v2 && -z "${2:-}" ]]; then
+    # Exercise a fresh app process against the settings saved by the first phase.
+    "${device[@]}" shell am force-stop "$PACKAGE"
+    run_instrumentation "$TEST_NAMESPACE.OpenCodeV2SavedConnectionTest" "$results/instrumentation-reopen.log"
 fi
