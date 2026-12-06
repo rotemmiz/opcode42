@@ -1,0 +1,33 @@
+# OpenCode V2 release verification
+
+[operations.tsv](operations.tsv) inventories all 205 operations from the
+checksum-pinned [OpenCode 2.4.5 contract](openapi/v2.4.5.json). The
+[oracle manifest](oracles.json) records source revision, digests, and archives.
+The vendored contract retains its [MIT license](openapi/LICENSE).
+
+```sh
+python3 conformance/rewrite/generate.py
+python3 conformance/rewrite/generate.py --check
+```
+
+The ledger records declaration status codes and authentication schemes.
+An empty authentication column means the OpenAPI operation declares no scheme.
+Fixture evidence can show additional runtime checks. Fixture links come from
+operation IDs explicitly recorded by the upstream capture. A linked capture
+documents one or more observed responses. Go implementation coverage and
+behavior remain pending until the native listener has route and live evidence.
+
+## Behavior outside the OpenAPI operations
+
+| Owner | Release workflow | Verification to close |
+| --- | --- | --- |
+| Core | Bootstrap, authentication, pairing, and discovery | Verify authenticated and unauthenticated startup, HTTP and TLS, origin checks, service discovery, actual credential scope, and configuration precedence. Compare macOS and Linux process and connection cleanup. |
+| Core | Event delivery and recovery | Compare ordering and relevant filters for committed events. Exercise a live subscriber alongside a slow reader, overflow, disconnect, and authoritative list and history reconciliation. |
+| Sessions and storage | Durable admissions and state migration | Compare admission and retry identities, surviving work, and event order through interruption and restart. Verify imported session and attachment identities, migration resume and conflicts, and old-binary rollback using a copied database. [Migration baseline](MIGRATION_BASELINE.md) |
+| Workspace | Location and Git behavior | Exercise paths with spaces and Unicode, file and project scope, agent-driven changes, worktrees, symlinks, and diff and staged revert. |
+| Terminal | Normal and persistent PTY | Compare connection tokens, binary frames, input, resize, exit, disconnection, replay cursors, terminal identity, and controller takeover. |
+| Providers and tools | Prompt and tool execution | Compare scripted request shapes, streamed text and reasoning, tool calls and results, subagents, permissions and forms, retries, model selection, and media. Verify external integrations using equivalent fixture accounts where required. |
+| Plugins | Runtime activation and ownership | Install the same pinned packages on both daemons, compare hooks and storage, Promise and Effect, RPC, client widgets, multi-workspace isolation, worker restart, and cleanup. |
+| Release and clients | Unmodified clients and installed apps | Run released terminal, mini, desktop and web, supported service, stdio and ACP flows, published SDKs, and the same APK and Opcode TUI journeys against Go. Include physical Android notifications, discovery and accessibility. |
+| Extended services | Jobs, notifications and optional services | Verify enabled and unavailable states, scheduling, notification clearing and taps, relay behavior, and remote integration behavior with fixture accounts. |
+| Release and performance | Resource use and lifecycle | Verify restart, rollback and soak, count the daemon and all helpers, and compare matched workloads only after baseline thresholds are ratified. |
