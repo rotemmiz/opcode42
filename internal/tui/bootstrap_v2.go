@@ -108,7 +108,7 @@ func readNativeHistory(ctx context.Context, client *openv2.Client, session, curs
 	}
 	items := make([]wireWithParts, 0, len(page.Data))
 	for _, row := range page.Data {
-		if row.Type == "user" || row.Type == "assistant" {
+		if row.Type == "user" || row.Type == "assistant" || row.Type == "shell" {
 			items = append(items, nativeMessage(session, row))
 		}
 	}
@@ -148,6 +148,12 @@ func nativeMessage(sessionID string, row openv2.Message) wireWithParts {
 		}
 	}
 	item := wireWithParts{Info: message}
+	if row.Type == "shell" {
+		shell := part(0, "tool", "")
+		shell.Tool, shell.State = "shell", nativeShellToolState(row)
+		item.Parts = append(item.Parts, shell)
+		return item
+	}
 	if row.Type == "user" {
 		if row.Text != "" {
 			item.Parts = append(item.Parts, part(0, "text", row.Text))
@@ -173,6 +179,31 @@ func nativeMessage(sessionID string, row openv2.Message) wireWithParts {
 		item.Parts = append(item.Parts, entry)
 	}
 	return item
+}
+
+func nativeShellToolState(row openv2.Message) json.RawMessage {
+	input, _ := json.Marshal(toolInput{Command: row.Command})
+	state := toolState{Status: "completed", Input: input}
+	switch row.Status {
+	case "running":
+		state.Status = "running"
+	case "timeout":
+		state.Status, state.Error = "error", "Shell command timed out"
+	case "killed":
+		state.Status, state.Error = "error", "Shell command was interrupted"
+	case "exited":
+		if code := strings.Trim(string(row.Exit), "\""); code != "" && code != "0" {
+			state.Status, state.Error = "error", "Shell exited with status "+code
+		}
+	}
+	if row.Output != nil {
+		state.Output = row.Output.Output
+		if row.Output.Truncated {
+			state.Output = strings.TrimRight(state.Output, "\n") + "\n… earlier output truncated"
+		}
+	}
+	data, _ := json.Marshal(state)
+	return data
 }
 
 func nativeToolState(state *openv2.ToolState) json.RawMessage {

@@ -218,7 +218,7 @@ def prove_shell_ack(output, directory, executable, decoder, port, fixture):
             term.wait("stock V2 session attached", lambda: title in term.screen and "V2 · 2.4.5" in term.screen)
             term.send(b"!")
             term.wait("shell composer opened", lambda: "exit shell mode" in term.screen)
-            term.send(b"printf once >> shell-ack-count.txt; printf 'SHELL_ACK_DURABLE\\n'\r")
+            term.send(b"printf once >> shell-ack-count.txt; printf 'SHELL_ACK_%s\\n' DURABLE\r")
             term.wait("command recovered by its durable message ID",
                       lambda: "SHELL_ACK_DURABLE" in term.screen and events.exists()
                       and '"action": "durable-message-read"' in events.read_text()

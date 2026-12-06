@@ -373,9 +373,9 @@ func (m Model) nativeFrameResult(msg nativeFrameMsg) (tea.Model, tea.Cmd) {
 		m = m.rerenderFull()
 	}
 	switch msg.frame.Type {
-	case "session.execution.started", "session.shell.started":
+	case "session.execution.started":
 		return m.rerenderChrome(), command
-	case "session.execution.succeeded", "session.execution.interrupted", "session.execution.failed", "session.shell.ended":
+	case "session.execution.succeeded", "session.execution.interrupted", "session.execution.failed", "session.shell.started", "session.shell.ended":
 		return m.rerenderChrome(), tea.Batch(command, m.loadNativeHistory(current, ""))
 	}
 	return m, command

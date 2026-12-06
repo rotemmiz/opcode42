@@ -103,6 +103,15 @@ func (s store) ingestNativePage(session string, items []wireWithParts) store {
 				s, item.Parts[j] = s.mergeNativeTool(incoming)
 				continue
 			}
+			if item.Info.Role == "shell" && !incoming.Time.Done() {
+				for _, previous := range s.parts[item.Info.ID] {
+					if previous.ID == incoming.ID && previous.Time.Done() {
+						item.Parts[j] = previous
+						break
+					}
+				}
+				continue
+			}
 			if incoming.Time.Done() || (incoming.Type != "text" && incoming.Type != "reasoning") {
 				continue
 			}

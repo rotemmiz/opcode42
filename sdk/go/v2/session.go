@@ -134,10 +134,23 @@ type Message struct {
 	Files   []MessageFile    `json:"files"`
 	Tokens  TokenUsage       `json:"tokens"`
 	Error   *MessageError    `json:"error"`
+	ShellID string           `json:"shellID"`
+	Command string           `json:"command"`
+	Status  string           `json:"status"`
+	Exit    json.RawMessage  `json:"exit"`
+	Output  *ShellOutput     `json:"output"`
 	Time    struct {
 		Created   float64  `json:"created"`
 		Completed *float64 `json:"completed"`
 	} `json:"time"`
+}
+
+// ShellOutput contains the merged shell output and its byte position.
+type ShellOutput struct {
+	Output    string `json:"output"`
+	Cursor    int64  `json:"cursor"`
+	Size      int64  `json:"size"`
+	Truncated bool   `json:"truncated"`
 }
 
 // MessageContent includes transcript text, reasoning, and native tool calls.

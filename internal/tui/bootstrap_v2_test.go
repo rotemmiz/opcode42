@@ -19,6 +19,27 @@ import (
 	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
+func TestNativeShellHistoryKeepsCompletedOutput(t *testing.T) {
+	const body = `{"id":"msg_shell","time":{"created":123,"completed":456},"type":"shell","shellID":"sh_fixture","status":"exited","command":"echo output","exit":7,"output":{"output":"shell output\n","cursor":13,"size":13,"truncated":false}}`
+	var row openv2.Message
+	if err := json.Unmarshal([]byte(body), &row); err != nil {
+		t.Fatal(err)
+	}
+	finished := nativeMessage("ses_shell", row)
+	row.Status, row.Time.Completed, row.Output = "running", nil, nil
+	earlier := nativeMessage("ses_shell", row)
+	history := newStore().ingestNativePage("ses_shell", []wireWithParts{finished})
+	history = history.ingestNativePage("ses_shell", []wireWithParts{earlier})
+	parts := history.parts["msg_shell"]
+	if len(parts) != 1 || parts[0].Tool != "shell" || !parts[0].Time.Done() {
+		t.Fatalf("stale running shell replaced completed result: %+v", parts)
+	}
+	state, input := parseToolState(parts[0].State)
+	if state.Output != "shell output\n" || state.Error != "Shell exited with status 7" || input.Command != "echo output" {
+		t.Fatalf("durable shell details lost: %+v %+v", state, input)
+	}
+}
+
 func TestNativeHistoryShrinksPageAtSameCursor(t *testing.T) {
 	const cursor = "opaque-history-position"
 	requests := make(chan string, 8)
