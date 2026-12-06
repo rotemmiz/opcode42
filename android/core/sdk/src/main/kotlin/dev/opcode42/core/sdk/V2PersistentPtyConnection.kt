@@ -56,7 +56,9 @@ class V2PersistentPtyConnection private constructor(
         if (it is V2PersistentPtyFrame.Binary) bufferedBytes.addAndGet(-it.bytes.size)
     }
 
-    fun send(bytes: ByteArray): Boolean = controller.get() && socket.send(bytes.toByteString())
+    val controlsTerminal: Boolean get() = controller.get()
+
+    fun send(bytes: ByteArray): Boolean = controlsTerminal && socket.send(bytes.toByteString())
 
     fun detach() {
         controller.set(false)
@@ -100,10 +102,9 @@ class V2PersistentPtyConnection private constructor(
                             controller.set(frame.role == V2PersistentPtyRole.Controller)
                         }
                         is V2PersistentPtyFrame.ControllerChanged -> {
-                            if (frame.generation >= generation) {
-                                generation = frame.generation
-                                controller.set(ownId != null && ownId == frame.attachmentId)
-                            }
+                            if (frame.generation < generation) return
+                            generation = frame.generation
+                            controller.set(ownId != null && ownId == frame.attachmentId)
                         }
                         else -> Unit
                     }
@@ -124,6 +125,7 @@ class V2PersistentPtyConnection private constructor(
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    controller.set(false)
                     attached.completeExceptionally(V2PersistentPtyAttachException(code))
                     webSocket.close(NORMAL_CLOSE, null)
                 }

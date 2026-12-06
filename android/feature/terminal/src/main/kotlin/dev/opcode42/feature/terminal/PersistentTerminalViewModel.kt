@@ -192,10 +192,10 @@ class PersistentTerminalViewModel @Inject constructor(
     private fun sendViewport() {
         val link = connection ?: return
         val shell = terminal ?: return
-        if (!_status.value.controller || resizeJob?.isActive == true) return
+        if (!link.controlsTerminal || resizeJob?.isActive == true) return
         resizeJob = viewModelScope.launch {
             var sent: Pair<Int, Int>? = null
-            while (connection === link && _status.value.controller && viewport != sent) {
+            while (connection === link && link.controlsTerminal && viewport != sent) {
                 val size = viewport ?: break
                 repository.resize(shell, size.first, size.second, link.attachment.attachmentId)
                     .onFailure { Log.w("PersistentTerminal", "Could not resize attachment", it) }
@@ -206,7 +206,8 @@ class PersistentTerminalViewModel @Inject constructor(
 
     internal fun closeShell(onClosed: () -> Unit) {
         val shell = terminal ?: return
-        if (!_status.value.canClose || closing) return
+        val status = _status.value
+        if (!status.canClose || closing || (status.controller && connection?.controlsTerminal != true)) return
         closing = true
         detach()
         _status.value = PersistentTerminalStatus("Closing…")

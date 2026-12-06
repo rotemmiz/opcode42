@@ -49,12 +49,13 @@ sealed class Screen(val route: String) {
      */
     data object NewChat : Screen("chat_new")
     data object Settings : Screen("settings")
-    data object Terminal : Screen("terminal/{directory}") {
-        fun route(directory: String) =
-            "terminal/${Uri.encode(directory)}"
+    data object Terminal : Screen("terminal/{directory}?serverKey={serverKey}") {
+        fun route(directory: String, serverKey: String) =
+            "terminal/${Uri.encode(directory)}?serverKey=${Uri.encode(serverKey)}"
     }
-    data object PersistentTerminal : Screen("persistent_terminal/{sessionId}") {
-        fun route(sessionId: String) = "persistent_terminal/${Uri.encode(sessionId)}"
+    data object PersistentTerminal : Screen("persistent_terminal/{sessionId}?serverKey={serverKey}") {
+        fun route(sessionId: String, serverKey: String) =
+            "persistent_terminal/${Uri.encode(sessionId)}?serverKey=${Uri.encode(serverKey)}"
     }
     data object Tasks : Screen("tasks/{sessionId}") {
         fun route(sessionId: String) = "tasks/$sessionId"
@@ -183,15 +184,16 @@ fun Opcode42NavGraph(
                 Connecting()
                 return@composable
             }
+            val sessionEndpoint = active?.key()
             AdaptiveChatScreen(
                 sessionListViewModel = sessionListViewModel,
                 onSessionsDeleted = onSessionsDeleted,
                 sessionId = sessionId,
                 onOpenTerminal = { directory ->
-                    navController.navigate(Screen.Terminal.route(directory))
+                    sessionEndpoint?.let { key -> navController.navigate(Screen.Terminal.route(directory, key)) }
                 },
-                onOpenPersistentTerminal = if (persistentTerminalAvailable) {
-                    { navController.navigate(Screen.PersistentTerminal.route(sessionId)) }
+                onOpenPersistentTerminal = if (persistentTerminalAvailable && sessionEndpoint != null) {
+                    { navController.navigate(Screen.PersistentTerminal.route(sessionId, sessionEndpoint)) }
                 } else null,
                 onNavigateToSession = navigate@{ newSessionId ->
                     if (navController.currentBackStackEntry?.id != backStackEntry.id) return@navigate
@@ -250,7 +252,7 @@ fun Opcode42NavGraph(
                 onSessionsDeleted = onSessionsDeleted,
                 sessionId = DRAFT_SESSION_ID,
                 onOpenTerminal = { directory ->
-                    navController.navigate(Screen.Terminal.route(directory))
+                    active?.key()?.let { key -> navController.navigate(Screen.Terminal.route(directory, key)) }
                 },
                 onNavigateToSession = navigate@{ newSessionId ->
                     if (navController.currentBackStackEntry?.id != backStackEntry.id) return@navigate
@@ -296,24 +298,67 @@ fun Opcode42NavGraph(
 
         composable(
             route = Screen.Terminal.route,
-            arguments = listOf(navArgument("directory") { type = NavType.StringType }),
-        ) { backStackEntry ->
-            val directory = backStackEntry.arguments?.getString("directory") ?: return@composable
-            TerminalScreen(
-                directory = directory,
-                onBack = { navController.popBackStack() },
-            )
+            arguments = listOf(
+                navArgument("directory") { type = NavType.StringType },
+                navArgument("serverKey") { type = NavType.StringType },
+            ),
+        ) { entry ->
+            val directory = entry.arguments?.getString("directory") ?: return@composable
+            OnTerminalEndpoint(
+                expected = entry.arguments?.getString("serverKey"),
+                current = active?.key(),
+                onUnavailable = {
+                    navController.navigate(Screen.NewChat.route) {
+                        popUpTo(navController.graph.id)
+                        launchSingleTop = true
+                    }
+                },
+            ) {
+                TerminalScreen(directory, onBack = { navController.popBackStack() })
+            }
         }
 
         composable(
             route = Screen.PersistentTerminal.route,
-            arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
-        ) {
-            PersistentTerminalScreen(onBack = { navController.popBackStack() })
+            arguments = listOf(
+                navArgument("sessionId") { type = NavType.StringType },
+                navArgument("serverKey") { type = NavType.StringType },
+            ),
+        ) { entry ->
+            OnTerminalEndpoint(
+                expected = entry.arguments?.getString("serverKey"),
+                current = active?.key(),
+                available = persistentTerminalAvailable,
+                onUnavailable = {
+                    navController.navigate(Screen.NewChat.route) {
+                        popUpTo(navController.graph.id)
+                        launchSingleTop = true
+                    }
+                },
+            ) {
+                PersistentTerminalScreen(onBack = { navController.popBackStack() })
+            }
         }
     }
 }
 
+
+@Composable
+private fun OnTerminalEndpoint(
+    expected: String?,
+    current: String?,
+    available: Boolean = true,
+    onUnavailable: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    if (current == null) {
+        Connecting()
+    } else if (current == expected && available) {
+        content()
+    } else {
+        LaunchedEffect(expected, current, available) { onUnavailable() }
+    }
+}
 
 @Composable
 private fun Connecting() {

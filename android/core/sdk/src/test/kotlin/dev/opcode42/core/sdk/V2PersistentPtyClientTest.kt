@@ -108,6 +108,16 @@ class V2PersistentPtyClientTest {
                 assertTrue(connection.send("fixture input\n".toByteArray()))
                 assertEquals("fixture input\n", withTimeout(5_000) { input.await() }.utf8())
 
+                socket.send("""{"type":"controller_changed","attachmentID":null,"generation":3}""")
+                socket.send("""{"type":"controller_changed","attachmentID":"$attachmentId","generation":2}""")
+                socket.send("""{"type":"replay_complete","endOffset":18}""")
+                assertEquals(
+                    listOf(V2PersistentPtyFrame.ControllerChanged(null, 3), V2PersistentPtyFrame.ReplayComplete(18)),
+                    withTimeout(5_000) { connection.frames.take(2).toList() },
+                )
+                assertFalse(connection.controlsTerminal)
+                assertFalse(connection.send(byteArrayOf(1)))
+
                 val ticket = server.authenticated("POST", "$ptyPath/connect-token")
                 assertEquals("1", ticket.getHeader("X-Opencode-Ticket"))
                 assertEquals(0L, ticket.bodySize)
