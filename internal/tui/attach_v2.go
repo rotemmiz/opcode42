@@ -276,6 +276,9 @@ func (m Model) nativeHistoryResult(msg nativeHistoryMsg) (tea.Model, tea.Cmd) {
 	}
 	m.store = m.store.ingestNativePage(msg.session, msg.items)
 	m.store.version++
+	if msg.requested == "" {
+		return m.rerenderNativeTranscript(), nil
+	}
 	return m.rerenderFull(), nil
 }
 
@@ -370,7 +373,7 @@ func (m Model) nativeFrameResult(msg nativeFrameMsg) (tea.Model, tea.Cmd) {
 	version := m.store.version
 	m.store = m.store.reduceNativeTranscript(current, msg.frame)
 	if version != m.store.version {
-		m = m.rerenderFull()
+		m = m.rerenderNativeTranscript()
 	}
 	switch msg.frame.Type {
 	case "session.execution.started":

@@ -945,9 +945,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch msg.Button {
 		case tea.MouseWheelUp:
-			m.scroll.Back(m.scrollLines())
+			m.scrollTranscript(m.scrollLines())
 		case tea.MouseWheelDown:
-			m.scroll.Forward(m.scrollLines())
+			m.scrollTranscript(-m.scrollLines())
 		}
 		return m, nil
 
@@ -1237,19 +1237,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// ↑/↓ below) is untouched. Plan 17 §A3: kept as Opcode42's
 			// line-scroll convention (opencode uses ctrl+alt+y/e — see the
 			// known-divergence registry).
-			m.scroll.Back(m.scrollLines())
+			m.scrollTranscript(m.scrollLines())
 			return m, nil
 		case "ctrl+down", "pgdown", "pgdn":
-			m.scroll.Forward(m.scrollLines())
+			m.scrollTranscript(-m.scrollLines())
 			return m, nil
 		case "ctrl+alt+u":
 			// Half-page up (opencode messages_half_page_up, plan 17 §A3).
 			// ±bodyH/4 matches opencode's "half page" semantic.
-			m.scroll.Back(m.scrollBodyHeight() / 4)
+			m.scrollTranscript(m.scrollBodyHeight() / 4)
 			return m, nil
 		case "ctrl+alt+d":
 			// Half-page down (opencode messages_half_page_down).
-			m.scroll.Forward(m.scrollBodyHeight() / 4)
+			m.scrollTranscript(-(m.scrollBodyHeight() / 4))
 			return m, nil
 		case "home", "ctrl+g":
 			// Home / ctrl+g jump to the first message (opencode
