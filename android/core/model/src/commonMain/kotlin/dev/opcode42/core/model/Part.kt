@@ -100,6 +100,7 @@ data class PartTime(
 
 sealed class ToolState {
     abstract val status: String
+    val isTerminal: Boolean get() = this is ToolStateCompleted || this is ToolStateError
 }
 
 @Serializable

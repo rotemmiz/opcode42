@@ -15,6 +15,7 @@ import dev.opcode42.core.model.Session
 import dev.opcode42.core.model.ServerFileSuggestion
 import dev.opcode42.core.model.SessionInboxItem
 import dev.opcode42.core.model.SnapshotFileDiff
+import dev.opcode42.core.model.ToolPart
 import dev.opcode42.core.model.VcsInfo
 import dev.opcode42.core.model.mergeV2Messages
 import dev.opcode42.core.sdk.Opcode42Client
@@ -196,12 +197,25 @@ class DefaultChatRepository @Inject constructor(
             val messages = mergeV2Messages(page.items, cached)
             val retainedIds = messages.mapTo(HashSet()) { it.id }
             val removedIds = existing.map { it.id }.filterNot { it in retainedIds }
-            val durable = page.items.filter { it.time.completed != null }.map { it.id }
+            val liveParts = (current.parts - removedIds).toMutableMap()
+            for (message in page.items) {
+                if (message.time.completed != null) {
+                    liveParts.remove(message.id)
+                } else if (message.id in liveParts) {
+                    // A completed call is durable even while the assistant step is still running.
+                    val settled = message.parts.filterIsInstance<ToolPart>()
+                        .filter { it.state.isTerminal }.mapTo(HashSet()) { it.id }
+                    if (settled.isNotEmpty()) {
+                        val remaining = liveParts.getValue(message.id).filterNot { it.id in settled }
+                        if (remaining.isEmpty()) liveParts.remove(message.id) else liveParts[message.id] = remaining
+                    }
+                }
+            }
             val optimistic = current.optimisticMessages[sessionId].orEmpty()
                 .filterNot { it.id in incomingIds }
             current.copy(
                 optimisticMessages = current.optimisticMessages + (sessionId to optimistic),
-                parts = current.parts - durable - removedIds,
+                parts = liveParts,
                 sessions = if (updatedSession == null) current.sessions else
                     (listOf(updatedSession) + current.sessions).distinctBy { it.id }.sortedBy { it.id },
                 messages = current.messages + (sessionId to messages),

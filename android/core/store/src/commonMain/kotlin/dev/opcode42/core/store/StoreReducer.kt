@@ -184,12 +184,13 @@ private fun AppState.withSessionSelection(
 private fun AppState.withToolUpdate(event: AppEvent.V2ToolUpdated): AppState {
     val parts = parts[event.messageId].orEmpty()
     val id = v2ToolPartId(event.messageId, event.callId)
-    val previous = parts.firstOrNull { it.id == id } as? ToolPart
-        ?: messages[event.sessionId].orEmpty().firstOrNull { it.id == event.messageId }
-            ?.parts?.filterIsInstance<ToolPart>()?.firstOrNull { it.callID == event.callId }
+    val stored = messages[event.sessionId].orEmpty().firstOrNull { it.id == event.messageId }
+        ?.parts?.filterIsInstance<ToolPart>()?.firstOrNull { it.id == id }
+    if (stored?.state?.isTerminal == true) return this
+    val previous = parts.firstOrNull { it.id == id } as? ToolPart ?: stored
     val tool = event.name ?: previous?.tool ?: return this
     val state = previous?.state
-    if (state is ToolStateCompleted || state is ToolStateError) return this
+    if (state?.isTerminal == true) return this
 
     val oldInput = when (state) {
         is ToolStatePending -> state.input
