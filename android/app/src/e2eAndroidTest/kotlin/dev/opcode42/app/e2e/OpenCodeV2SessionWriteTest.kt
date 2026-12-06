@@ -3,6 +3,7 @@ package dev.opcode42.app.e2e
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Until
 import dagger.hilt.android.EntryPointAccessors
 import java.net.URLEncoder
 import kotlinx.coroutines.runBlocking
@@ -79,8 +80,13 @@ class OpenCodeV2SessionWriteTest : AndroidJourney() {
     private fun switchSessionList(action: String, nextAction: String) {
         openRail()
         see(action)
-        clickTarget(By.res("session-archive-toggle").enabled(true))
-        see(nextAction)
+        val toggle = By.res("session-archive-toggle").enabled(true).hasChild(By.text(action))
+        val changed = Until.hasObject(By.text(nextAction))
+        repeat(3) {
+            device.wait(Until.findObject(toggle), 1_000)?.click()
+            if (device.wait(changed, 1_000)) return
+        }
+        element(By.text(nextAction))
     }
 
     private fun session(id: String): JSONObject = request("GET", "/api/session/$id").getJSONObject("data")

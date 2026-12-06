@@ -185,5 +185,7 @@ if [[ "$test_class" == OpenCodeV2SmokeTest && -z "${2:-}" ]]; then
     # Exercise a fresh app process against the settings saved by the first phase.
     "${device[@]}" shell am force-stop "$PACKAGE"
     run_instrumentation "$TEST_NAMESPACE.OpenCodeV2SavedConnectionTest" "$results/instrumentation-reopen.log"
+    # Give the independent mutation journey a clean app install while keeping the seeded servers.
+    "${device[@]}" shell pm clear "$PACKAGE" | grep -qx Success
     run_instrumentation "$TEST_NAMESPACE.OpenCodeV2SessionWriteTest" "$results/instrumentation-write.log" "$connection_args"
 fi
