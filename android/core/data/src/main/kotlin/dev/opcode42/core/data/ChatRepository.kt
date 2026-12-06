@@ -9,20 +9,28 @@ import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.Part
 import dev.opcode42.core.model.PermissionRequest
 import dev.opcode42.core.model.ProvidersResponse
+import dev.opcode42.core.model.PromptDelivery
 import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
+import dev.opcode42.core.model.SessionInboxItem
 import dev.opcode42.core.model.SnapshotFileDiff
 import dev.opcode42.core.model.VcsInfo
+import dev.opcode42.core.model.mergeV2Messages
 import dev.opcode42.core.sdk.Opcode42Client
+import dev.opcode42.core.sdk.HttpException
+import dev.opcode42.core.sdk.ServerRequestTarget
 import dev.opcode42.core.store.AppStore
 import dev.opcode42.core.store.ConnectionState
 import dev.opcode42.core.store.OptimisticMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -39,6 +47,8 @@ data class ChatSnapshot(
     val diffs: Map<String, List<SnapshotFileDiff>> = emptyMap(),
     val hasOlderMessages: Boolean = false,
     val completedTurns: Long = 0L,
+    val turnError: String? = null,
+    val inbox: List<SessionInboxItem> = emptyList(),
 )
 
 /**
@@ -56,6 +66,9 @@ interface ChatRepository {
     suspend fun loadMessages(sessionId: String, directory: String?, older: Boolean = false): Result<Unit>
 
     suspend fun refreshSessionStatus(sessionId: String, directory: String?): Result<Unit>
+    suspend fun refreshInbox(sessionId: String): Result<Unit>
+    suspend fun updateInboxDelivery(sessionId: String, inboxId: String, delivery: PromptDelivery): Result<Unit>
+    suspend fun cancelInboxItem(sessionId: String, inboxId: String): Result<Unit>
 
     /** D1 — Fetch a subagent (child) session's message transcript and cache it for inline
      *  display in a SubAgentBlock. Returns the messages so the caller (ChatViewModel) can
@@ -70,6 +83,8 @@ interface ChatRepository {
         attachments: List<FilePartInput>,
         model: ModelRef?,
         agent: String?,
+        requestId: String = "msg_${UUID.randomUUID().toString().replace("-", "")}",
+        delivery: PromptDelivery = PromptDelivery.Steer,
     ): Result<Unit>
 
     /** Fetch the unified diff for a message. Idempotent: a message already loaded or in flight is a no-op. */
@@ -111,11 +126,13 @@ class DefaultChatRepository @Inject constructor(
         // Note: a message whose live-parts bucket is emptied by PartRemoved drops out here, so
         // effectiveParts falls back to the REST-loaded message.parts — the intended behavior.
         val messageIds = messages.mapTo(HashSet(messages.size)) { it.id }
+        val inbox = s.inbox[sessionId].orEmpty()
+        val queuedIds = inbox.filter { it.delivery == PromptDelivery.Queue }.mapTo(mutableSetOf()) { it.id }
         ChatSnapshot(
             session = s.sessions.firstOrNull { it.id == sessionId },
             messages = messages,
             parts = s.parts.filterValues { it.firstOrNull()?.sessionID == sessionId },
-            optimistic = s.optimisticMessages[sessionId] ?: emptyList(),
+            optimistic = s.optimisticMessages[sessionId].orEmpty().filterNot { it.id in queuedIds },
             permissions = s.permissions[sessionId] ?: emptyList(),
             questions = s.questions[sessionId] ?: emptyList(),
             status = s.sessionStatus[sessionId] ?: "idle",
@@ -123,6 +140,8 @@ class DefaultChatRepository @Inject constructor(
             diffs = s.diffs.filterKeys { it in messageIds },
             hasOlderMessages = s.historyCursors[sessionId] != null,
             completedTurns = s.completedTurns[sessionId] ?: 0L,
+            turnError = s.turnErrors[sessionId],
+            inbox = inbox,
         )
     }.distinctUntilChanged()
 
@@ -134,6 +153,7 @@ class DefaultChatRepository @Inject constructor(
         val state = store.state.value
         if (state.connectionIdentity !== target.identity) return@resultOf
         val sessionBefore = state.sessions.firstOrNull { it.id == sessionId }
+        val messagesBefore = state.messages[sessionId].orEmpty().associateBy { it.id }
         val cursor = if (older) state.historyCursors[sessionId] ?: return@resultOf else null
         val session = if (older) null else client.v2.session(target, sessionId)
         val page = client.v2.messages(target, sessionId, cursor)
@@ -153,11 +173,13 @@ class DefaultChatRepository @Inject constructor(
             }
             // A disjoint refresh can mean more than one page arrived while offline. Start at
             // the new page's cursor so the older action can reach the intervening messages.
-            val cached = if (older || overlaps) existing else emptyList()
-            val messages = (page.items + cached).distinctBy { it.id }
-                .sortedWith(compareBy({ it.time.created }, { it.id }))
+            val cached = if (older || overlaps) existing else existing.filter { messagesBefore[it.id] != it }
+            val messages = mergeV2Messages(page.items, cached)
             val durable = page.items.filter { it.time.completed != null }.map { it.id }
+            val optimistic = current.optimisticMessages[sessionId].orEmpty()
+                .filterNot { it.id in incomingIds }
             current.copy(
+                optimisticMessages = current.optimisticMessages + (sessionId to optimistic),
                 parts = current.parts - durable,
                 sessions = if (updatedSession == null) current.sessions else
                     (listOf(updatedSession) + current.sessions).distinctBy { it.id }.sortedBy { it.id },
@@ -172,6 +194,33 @@ class DefaultChatRepository @Inject constructor(
         store.refreshSessionStatus(sessionId, target.identity) { client.v2.sessionStatus(target, sessionId) }
     }
 
+    override suspend fun refreshInbox(sessionId: String): Result<Unit> = resultOf {
+        readInbox(client.v2.target(), sessionId)
+    }
+
+    override suspend fun updateInboxDelivery(sessionId: String, inboxId: String, delivery: PromptDelivery): Result<Unit> =
+        resultOf {
+            val target = client.v2.target()
+            client.v2.updateInboxDelivery(target, sessionId, inboxId, delivery)
+            readInbox(target, sessionId)
+        }
+
+    override suspend fun cancelInboxItem(sessionId: String, inboxId: String): Result<Unit> = resultOf {
+        val target = client.v2.target()
+        client.v2.cancelInboxItem(target, sessionId, inboxId)
+        store.dispatchForConnection(target.identity, AppEvent.V2InboxResolved(sessionId, inboxId, delivered = false))
+        readInbox(target, sessionId)
+    }
+
+    private suspend fun readInbox(target: ServerRequestTarget, sessionId: String) {
+        val version = store.state.value.inboxVersions[sessionId]
+        val items = client.v2.inbox(target, sessionId)
+        store.updateForConnection(target.identity) { current ->
+            if (current.inboxVersions[sessionId] != version) current
+            else current.copy(inbox = current.inbox + (sessionId to items))
+        }
+    }
+
     override suspend fun loadChildMessages(childSessionId: String): List<Message> =
         client.v2.messages(client.v2.target(), childSessionId).items.asReversed()
 
@@ -182,19 +231,55 @@ class DefaultChatRepository @Inject constructor(
         attachments: List<FilePartInput>,
         model: ModelRef?,
         agent: String?,
-    ): Result<Unit> {
-        val optimisticId = if (text.isNotBlank()) store.addOptimistic(sessionId, text) else null
-        return try {
-            client.sendPrompt(sessionId, text, directory, attachments, model = model, agent = agent)
-            Result.success(Unit)
-        } catch (e: Exception) {
-            // Roll the optimistic bubble back on any failure — including cancellation (VM cleared
-            // mid-send). NonCancellable lets the suspending removeOptimistic complete even as the
-            // coroutine unwinds; CancellationException is then re-thrown to honor cancellation.
-            optimisticId?.let { withContext(NonCancellable) { store.removeOptimistic(sessionId, it) } }
-            if (e is CancellationException) throw e
-            Result.failure(e)
+        requestId: String,
+        delivery: PromptDelivery,
+    ): Result<Unit> = resultOf {
+        val target = client.v2.target()
+        val scoped = store.updateForConnection(target.identity) { current ->
+            val bubbles = current.optimisticMessages[sessionId].orEmpty()
+            if (text.isBlank() || bubbles.any { it.id == requestId }) current else current.copy(
+                optimisticMessages = current.optimisticMessages +
+                    (sessionId to bubbles + OptimisticMessage(requestId, sessionId, text)),
+            )
         }
+        if (!scoped) throw CancellationException("The active server changed")
+        try {
+            agent?.let { client.v2.switchAgent(target, sessionId, it) }
+            model?.let { client.v2.switchModel(target, sessionId, it) }
+            try {
+                client.v2.admitPrompt(target, sessionId, requestId, text, attachments, delivery)
+            } catch (e: IOException) {
+                if (e is HttpException || !confirmPrompt(target, sessionId, requestId)) throw e
+            }
+        } catch (e: Exception) {
+            withContext(NonCancellable) {
+                store.updateForConnection(target.identity) { current ->
+                    val bubbles = current.optimisticMessages[sessionId].orEmpty().filterNot { it.id == requestId }
+                    current.copy(optimisticMessages = current.optimisticMessages + (sessionId to bubbles))
+                }
+            }
+            throw e
+        }
+        // Admission succeeded. A transient reconnect or read failure must not turn the
+        // admitted item into a failed send, but refresh pending controls when possible.
+        withTimeoutOrNull(1_500) {
+            resultOf { readInbox(target, sessionId) }
+            resultOf { store.refreshSessionStatus(sessionId, target.identity) { client.v2.sessionStatus(target, sessionId) } }
+        }
+        Unit
+    }
+
+    private suspend fun confirmPrompt(target: ServerRequestTarget, sessionId: String, requestId: String): Boolean {
+        val state = store.state.value
+        if (state.connectionIdentity !== target.identity) return false
+        if (state.inbox[sessionId].orEmpty().any { it.id == requestId } ||
+            state.messages[sessionId].orEmpty().any { it.id == requestId }
+        ) return true
+        return withTimeoutOrNull(1_500) {
+            val pending = resultOf { client.v2.inbox(target, sessionId) }.getOrNull().orEmpty()
+            pending.any { it.id == requestId } ||
+                resultOf { client.v2.messages(target, sessionId).items }.getOrNull().orEmpty().any { it.id == requestId }
+        } ?: false
     }
 
     override suspend fun loadDiff(sessionId: String, messageId: String, directory: String): Result<Unit> {

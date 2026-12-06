@@ -44,7 +44,10 @@ class V2TurnStreamTest {
 
         assertEquals(listOf("scripted ", "scripted turn ", "scripted turn complete"), rendered)
         assertEquals("scripted turn complete", (store.state.value.parts.getValue(assistant).single() as TextPart).text)
-        assertEquals("fixture", store.state.value.messages.getValue(session).single().providerID)
+        val messages = store.state.value.messages.getValue(session)
+        assertEquals("fixture", messages.single { it.role == "assistant" }.providerID)
+        assertEquals(listOf("msg_android_prompt", assistant), messages.map { it.id })
+        assertTrue(store.state.value.inbox[session].isNullOrEmpty())
         assertEquals("idle", store.state.value.sessionStatus[session])
         assertEquals(1L, store.state.value.completedTurns[session])
     }

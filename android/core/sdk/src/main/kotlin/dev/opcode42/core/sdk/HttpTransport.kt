@@ -99,12 +99,16 @@ class HttpTransport @Inject constructor(
     internal suspend fun <T> postV2(
         target: ServerRequestTarget,
         path: String,
-        body: JsonObject,
+        body: JsonObject?,
+        query: Map<String, String> = emptyMap(),
         parse: (JsonElement) -> T,
-    ): T = jsonV2(
-        v2Request(target, path).post(body.toString().toRequestBody(JSON_MEDIA)).build(),
-        parse,
-    )
+    ): T {
+        val payload = body?.toString()?.toRequestBody(JSON_MEDIA) ?: ByteArray(0).toRequestBody()
+        return jsonV2(v2Request(target, path, query).post(payload).build(), parse)
+    }
+
+    internal suspend fun postV2NoContent(target: ServerRequestTarget, path: String, body: JsonObject) =
+        requireNoContent(v2Request(target, path).post(body.toString().toRequestBody(JSON_MEDIA)).build())
 
     internal suspend fun patchV2(target: ServerRequestTarget, path: String, body: JsonObject) =
         requireNoContent(v2Request(target, path).patch(body.toString().toRequestBody(JSON_MEDIA)).build())

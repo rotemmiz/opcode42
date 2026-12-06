@@ -100,3 +100,8 @@ fun AssistantMessage.toMessage() = Message(
     tokens = tokens,
     isSummary = summary == true,
 )
+
+
+/** Merge V2 messages by identity, with the first copy authoritative for each ID. */
+fun mergeV2Messages(preferred: List<Message>, remaining: List<Message>): List<Message> =
+    (preferred + remaining).distinctBy { it.id }.sortedWith(compareBy({ it.time.created }, { it.id }))

@@ -25,7 +25,16 @@ sealed class AppEvent {
     data class SessionRemoved(val sessionId: String) : AppEvent()
     data class SessionStatus(val sessionId: String, val status: String, val retryAttempt: Int? = null) : AppEvent()
 
-    data class V2TurnFinished(val sessionId: String) : AppEvent()
+    data class V2InboxEnqueued(val item: SessionInboxItem) : AppEvent()
+    data class V2InboxResolved(val sessionId: String, val inboxId: String, val delivered: Boolean) : AppEvent()
+    data class V2InboxDeliveryChanged(
+        val sessionId: String,
+        val inboxId: String,
+        val delivery: PromptDelivery,
+    ) : AppEvent()
+
+    data class V2TurnFinished(val sessionId: String, val error: String? = null) : AppEvent()
+    data class V2AssistantStarted(val message: Message) : AppEvent()
 
     data class V2TranscriptText(
         val sessionId: String,

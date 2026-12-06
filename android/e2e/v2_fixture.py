@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start two isolated OpenCode 2.4.5 endpoints for the Android read journey."""
+"""Start isolated OpenCode 2.4.5 endpoints for the Android device journeys."""
 
 import argparse
 import contextlib
@@ -28,6 +28,7 @@ USER = "opencode"
 SESSION_ID = "ses_android_v2_read"
 PAGE_SIZE = 20
 TIMESTAMP = 1730000000000
+STREAM_DELAYS_MS = (350, 6_000, 6_000)
 
 
 def request(port, method, path, body=None):
@@ -47,7 +48,7 @@ def initialize_workspace(workspace, env):
 
 
 @contextlib.contextmanager
-def server(binary, config, state, log, project):
+def server(binary, config, state, log, project, *, model_config=None):
     workspace = state / project
     tmp = state / "tmp"
     tmp.mkdir(parents=True)
@@ -63,6 +64,8 @@ def server(binary, config, state, log, project):
         "OPENCODE_DISABLE_MODELS_FETCH": "true",
         **{f"XDG_{key}_HOME": str(state / key.lower()) for key in ("CONFIG", "DATA", "STATE", "CACHE")},
     }
+    if model_config is not None:
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(model_config)
     initialize_workspace(workspace, env)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -167,6 +170,47 @@ def seed_alternate_project(port, workspace, env):
     return {"project": project, "session": session}
 
 
+def start_read_fixture(stack, binary, config, state, output, fixture):
+    roles = {}
+    ports = []
+    for role in ("primary", "secondary"):
+        port, workspace, env = stack.enter_context(server(
+            binary, config, state / role, output / f"{role}-backend.log", f"{role}-project",
+        ))
+        roles[role] = seed(port, workspace, primary=(role == "primary"))
+        if role == "primary":
+            roles[role]["alternate"] = seed_alternate_project(port, workspace.parent / "alternate-project", env)
+        ports.append(port)
+    if roles["primary"]["project"]["id"] == roles["secondary"]["project"]["id"]:
+        raise RuntimeError("Fixture servers resolved to the same project ID")
+    fixture["role"] = roles
+    return ports
+
+
+def start_stream_fixture(stack, binary, config, state, output, fixture):
+    from v2_scripted_model import WORKLOAD, scripted_model
+
+    model = stack.enter_context(scripted_model(
+        state / "provider", output / "provider.log", chunk_delays_ms=STREAM_DELAYS_MS,
+    ))
+    port, workspace, _ = stack.enter_context(server(
+        binary, config, state / "stream", output / "stream-backend.log", "stream-project", model_config=model,
+    ))
+    if request(port, "GET", "/api/session?limit=1")["data"]:
+        raise RuntimeError("The streaming fixture must start without sessions")
+    project = request(port, "GET", "/api/location")["project"]
+    if project["canonical"] != str(workspace):
+        raise RuntimeError(f"The streaming fixture resolved the wrong project: {project}")
+    fixture["stream"] = {
+        "project": project,
+        "model": model["model"],
+        "workload": WORKLOAD.name,
+        "workload_sha256": sha256(WORKLOAD),
+        "chunk_delays_ms": STREAM_DELAYS_MS,
+    }
+    return port, None
+
+
 def stop(signum, frame):
     raise SystemExit(0)
 
@@ -175,6 +219,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oracle_file", type=Path, help="pinned release archive or verified release binary")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--profile", choices=("read", "stream"), default="read")
     args = parser.parse_args()
     oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
     machine = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
@@ -192,21 +237,12 @@ def main():
             binary = archive
         else:
             binary = install_binary(archive, metadata, state)
-        fixture = {"oracle": ORACLE, "binary_sha256": sha256(binary), "role": {}}
-        ports = []
-        for role in ("primary", "secondary"):
-            port, workspace, env = stack.enter_context(server(
-                binary, oracle["capture"], state / role, output / f"{role}-backend.log", f"{role}-project",
-            ))
-            fixture["role"][role] = seed(port, workspace, primary=(role == "primary"))
-            if role == "primary":
-                fixture["role"][role]["alternate"] = seed_alternate_project(port, workspace.parent / "alternate-project", env)
-            ports.append(port)
-        if fixture["role"]["primary"]["project"]["id"] == fixture["role"]["secondary"]["project"]["id"]:
-            raise RuntimeError("Fixture servers resolved to the same project ID")
+        fixture = {"oracle": ORACLE, "binary_sha256": sha256(binary)}
+        start_fixture = start_stream_fixture if args.profile == "stream" else start_read_fixture
+        primary, secondary = start_fixture(stack, binary, oracle["capture"], state, output, fixture)
         (output / "v2-fixture.json").write_text(json.dumps(fixture, indent=2) + "\n")
         ready = output / "connections.tmp"
-        ready.write_text(f"{ports[0]}\n{ports[1]}\n{PASSWORD}\n")
+        ready.write_text(f"{primary}\n{secondary or ''}\n{PASSWORD}\n")
         ready.rename(output / "connections")
         while True:
             signal.pause()

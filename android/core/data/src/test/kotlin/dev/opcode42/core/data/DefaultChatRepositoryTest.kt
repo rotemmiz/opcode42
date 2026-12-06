@@ -2,6 +2,8 @@ package dev.opcode42.core.data
 
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.TextPart
+import dev.opcode42.core.model.Message
+import dev.opcode42.core.model.MessageTime
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.sdk.BaseUrlProvider
 import dev.opcode42.core.sdk.HttpTransport
@@ -10,12 +12,14 @@ import dev.opcode42.core.store.AppStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.After
@@ -49,16 +53,44 @@ class DefaultChatRepositoryTest {
 
     @After fun tearDown() { server.shutdown() }
 
-    @Test fun send_keepsOptimisticBubbleOnSuccess() = runTest {
-        server.enqueue(MockResponse().setBody("{}"))
+    @Test fun send_keepsOptimisticBubbleUntilTheAdmittedItemAppearsInHistory() = runBlocking {
+        server.enqueue(json("""{"data":{"id":"msg_1","sessionID":"ses1","time":{"created":1},"type":"user","payload":{"text":"hello"},"delivery":"steer"}}"""))
+        server.enqueue(json("""{"data":[]}"""))
+        server.enqueue(json("""{"data":{"ses1":{"type":"running"}}}"""))
 
-        val result = repo.send("ses1", "hello", directory = null, attachments = emptyList(), model = null, agent = null)
+        val result = repo.send(
+            "ses1", "hello", directory = null, attachments = emptyList(),
+            model = null, agent = null, requestId = "msg_1",
+        )
 
         assertTrue(result.isSuccess)
-        // The optimistic bubble stays until the server echoes the user message back over SSE/REST.
-        val optimistic = store.state.value.optimisticMessages["ses1"].orEmpty()
-        assertEquals(1, optimistic.size)
-        assertEquals("hello", optimistic.first().text)
+        val request = server.takeRequest()
+        assertEquals("/api/session/ses1/prompt", request.path)
+        assertTrue(request.body.readUtf8().contains(""" "id":"msg_1" """.trim()))
+        assertEquals("hello", store.state.value.optimisticMessages["ses1"]?.single()?.text)
+
+        server.enqueue(json("""{"data":{"id":"ses1","location":{"directory":"/work"}}}"""))
+        server.enqueue(json("""{"data":[{"id":"msg_1","type":"user","time":{"created":1},"text":"hello"}],"cursor":{}}"""))
+        assertTrue(repo.loadMessages("ses1", null).isSuccess)
+        assertTrue(repo.observe("ses1").first().optimistic.isEmpty())
+    }
+
+    @Test fun send_recoversAnAcceptedPromptWhenTheAdmissionResponseIsLost() = runBlocking {
+        val inbox = """{"data":[{"id":"msg_lost","sessionID":"ses1","time":{"created":1},"type":"user",
+            "payload":{"text":"hello"},"delivery":"queue"}]}"""
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(json(inbox))
+        server.enqueue(json(inbox))
+        server.enqueue(json("""{"data":{"ses1":{"type":"running"}}}"""))
+
+        val result = repo.send(
+            "ses1", "hello", directory = null, attachments = emptyList(),
+            model = null, agent = null, requestId = "msg_lost",
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf("POST", "GET", "GET", "GET"), List(4) { server.takeRequest().method })
+        assertEquals("msg_lost", repo.observe("ses1").first().inbox.single().id)
     }
 
     @Test fun send_rollsBackOptimisticBubbleOnFailure() = runTest {
@@ -150,10 +182,15 @@ class DefaultChatRepositoryTest {
         val history = launch { assertTrue(repo.loadMessages("s1", null).isSuccess) }
         readingPage.await()
         store.dispatch(AppEvent.SessionUpdated(before.copy(title = "Renamed")))
+        store.dispatch(AppEvent.V2AssistantStarted(Message("m1", "s1", "assistant", MessageTime(1), emptyList())))
+        store.dispatch(AppEvent.V2TranscriptText("s1", "m1", 0, reasoning = false, text = "Live", append = true))
         releasePage.countDown()
         history.join()
 
-        assertEquals("Renamed", repo.observe("s1").first().session?.title)
+        val snapshot = repo.observe("s1").first()
+        assertEquals("Renamed", snapshot.session?.title)
+        assertEquals("m1", snapshot.messages.single().id)
+        assertEquals("Live", (snapshot.parts.getValue("m1").single() as TextPart).text)
     }
 
     @Test fun statusSnapshot_doesNotOverwriteASseUpdateDuringTheFetch() = runTest {
