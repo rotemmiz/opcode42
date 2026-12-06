@@ -148,6 +148,39 @@ class DefaultChatRepositoryTest {
         assertEquals(streamed, repo.observe("ses1").first().session?.model)
     }
 
+    @Test fun newerSelectionWinsOverStaleDetailForCachedAndUncachedSessions() = runBlocking {
+        val model = ModelRef("fixture", "selected")
+        store.dispatch(AppEvent.SessionUpdated(Session(id = "cached", model = model)))
+        for (sessionId in listOf("cached", "uncached")) {
+            val readingHistory = CountDownLatch(1)
+            val releaseHistory = CountDownLatch(1)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                    "/api/session/$sessionId" -> json(
+                        """{"data":{"id":"$sessionId","title":"Fresh title","location":{"directory":"/work"},"model":{"providerID":"fixture","id":"stale"}}}""",
+                    )
+                    "/api/session/$sessionId/message" -> {
+                        readingHistory.countDown()
+                        if (releaseHistory.await(5, TimeUnit.SECONDS)) json("""{"data":[],"cursor":{}}""")
+                        else MockResponse().setResponseCode(503)
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val load = launch(kotlinx.coroutines.Dispatchers.Default) {
+                assertTrue(repo.loadMessages(sessionId, null).isSuccess)
+            }
+            assertTrue(readingHistory.await(5, TimeUnit.SECONDS))
+            store.dispatch(AppEvent.V2SessionModelSelected(sessionId, model))
+            releaseHistory.countDown()
+            load.join()
+
+            val session = repo.observe(sessionId).first().session
+            assertEquals(model, session?.model)
+            assertEquals("Fresh title", session?.title)
+        }
+    }
+
     @Test fun olderInboxReadCannotOverwriteTheLatestRead() = runTest {
         val waiting = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

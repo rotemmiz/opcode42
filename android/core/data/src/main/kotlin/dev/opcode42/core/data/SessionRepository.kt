@@ -13,6 +13,7 @@ import dev.opcode42.core.sdk.V2Location
 import dev.opcode42.core.sdk.WorkspaceOption
 import dev.opcode42.core.store.AppStore
 import dev.opcode42.core.store.reduce
+import dev.opcode42.core.store.withSelectionEvents
 import dev.opcode42.core.store.ConnectionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -122,9 +123,12 @@ class DefaultSessionRepository @Inject constructor(
         store.updateForConnection(target.identity) { current ->
             if (current.sessionBrowseFilter != filter) return@updateForConnection current
             val previous = if (append) current.listedSessionIds else emptySet()
+            val sessions = page.items.map {
+                it.withSelectionEvents(state.sessionSelections[it.id], current.sessionSelections[it.id])
+            }
             current.copy(
                 projects = projects,
-                sessions = (page.items + current.sessions).distinctBy { it.id }.sortedBy { it.id },
+                sessions = (sessions + current.sessions).distinctBy { it.id }.sortedBy { it.id },
                 listedSessionIds = previous + page.items.map { it.id },
                 sessionCursor = page.next.takeUnless { it == cursor },
             )
@@ -182,14 +186,16 @@ class DefaultSessionRepository @Inject constructor(
         fetch: suspend (ServerRequestTarget) -> Session,
     ): Result<Session> = resultOf {
         val target = client.v2.target()
+        val before = store.state.value.sessionSelections
         val session = fetch(target)
         val applied = store.updateForConnection(target.identity) { current ->
+            val updated = session.withSelectionEvents(before[session.id], current.sessionSelections[session.id])
             val ids = if (current.sessionBrowseFilter?.matches(session) == true) {
                 current.listedSessionIds + session.id
             } else {
                 current.listedSessionIds - session.id
             }
-            reduce(current, AppEvent.SessionUpdated(session)).copy(listedSessionIds = ids)
+            reduce(current, AppEvent.SessionUpdated(updated)).copy(listedSessionIds = ids)
         }
         if (!applied) throw CancellationException("The active server changed")
         session

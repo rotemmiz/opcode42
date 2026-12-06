@@ -1,6 +1,7 @@
 package dev.opcode42.core.store
 
 import dev.opcode42.core.model.Message
+import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.Part
 import dev.opcode42.core.model.PermissionRequest
 import dev.opcode42.core.model.Project
@@ -48,12 +49,28 @@ data class AppState(
 
     val projects: List<Project> = emptyList(),
     val catalogRevision: Long = 0L,
-    val sessionSelectionRevisions: Map<String, Long> = emptyMap(),
+    val sessionSelections: Map<String, SessionSelection> = emptyMap(),
     val listedSessionIds: Set<String> = emptySet(),
     val sessionBrowseFilter: SessionBrowseFilter? = null,
     val sessionCursor: String? = null,
     val historyCursors: Map<String, String?> = emptyMap(),
 )
+
+/** Latest option events, including events for sessions whose detail is still loading. */
+data class SessionSelection(
+    val agent: String? = null,
+    val model: ModelRef? = null,
+    val agentRevision: Long = 0,
+    val modelRevision: Long = 0,
+)
+
+fun Session.withSelectionEvents(previous: SessionSelection?, latest: SessionSelection?): Session {
+    if (latest == null || latest == previous) return this
+    return copy(
+        agent = if (latest.agentRevision != (previous?.agentRevision ?: 0L)) latest.agent else agent,
+        model = if (latest.modelRevision != (previous?.modelRevision ?: 0L)) latest.model else model,
+    )
+}
 
 data class OptimisticMessage(
     val id: String,

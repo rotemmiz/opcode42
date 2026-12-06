@@ -22,6 +22,8 @@ import dev.opcode42.core.sdk.ServerRequestTarget
 import dev.opcode42.core.store.AppStore
 import dev.opcode42.core.store.ConnectionState
 import dev.opcode42.core.store.OptimisticMessage
+import dev.opcode42.core.store.SessionSelection
+import dev.opcode42.core.store.withSelectionEvents
 import dev.opcode42.core.store.reduce
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -157,6 +159,7 @@ class DefaultChatRepository @Inject constructor(
     private suspend fun readHistory(target: ServerRequestTarget, sessionId: String, older: Boolean) {
         val state = store.state.value
         if (state.connectionIdentity !== target.identity) return
+        val optionsBefore = state.sessionSelections[sessionId]
         val sessionBefore = state.sessions.firstOrNull { it.id == sessionId }
         val messagesBefore = state.messages[sessionId].orEmpty().associateBy { it.id }
         val cursor = if (older) state.historyCursors[sessionId] ?: return else null
@@ -165,7 +168,9 @@ class DefaultChatRepository @Inject constructor(
         store.updateForConnection(target.identity) { current ->
             val currentSession = current.sessions.firstOrNull { it.id == sessionId }
             if (sessionBefore != null && currentSession == null) return@updateForConnection current
-            val updatedSession = if (currentSession != sessionBefore) currentSession else session
+            val metadataChanged = currentSession?.copy(agent = sessionBefore?.agent, model = sessionBefore?.model) != sessionBefore
+            val updatedSession = (if (metadataChanged) currentSession else session)
+                ?.withSelectionEvents(optionsBefore, current.sessionSelections[sessionId])
             val existing = current.messages[sessionId].orEmpty()
             val oldestLoaded = existing.firstOrNull()
             val incomingIds = page.items.mapTo(HashSet()) { it.id }
@@ -245,12 +250,16 @@ class DefaultChatRepository @Inject constructor(
         if (!scoped) throw CancellationException("The active server changed")
         try {
             agent?.let {
-                applySelection(target, sessionId, AppEvent.V2SessionAgentSelected(sessionId, it)) {
+                applySelection(
+                    target, sessionId, AppEvent.V2SessionAgentSelected(sessionId, it), SessionSelection::agentRevision,
+                ) {
                     client.v2.switchAgent(target, sessionId, it)
                 }
             }
             model?.let {
-                applySelection(target, sessionId, AppEvent.V2SessionModelSelected(sessionId, it)) {
+                applySelection(
+                    target, sessionId, AppEvent.V2SessionModelSelected(sessionId, it), SessionSelection::modelRevision,
+                ) {
                     client.v2.switchModel(target, sessionId, it)
                 }
             }
@@ -289,12 +298,14 @@ class DefaultChatRepository @Inject constructor(
         target: ServerRequestTarget,
         sessionId: String,
         event: AppEvent,
+        version: (SessionSelection) -> Long,
         update: suspend () -> Unit,
     ) {
-        val revision = store.state.value.sessionSelectionRevisions[sessionId]
+        val revision = store.state.value.sessionSelections[sessionId]?.let(version) ?: 0L
         update()
         store.updateForConnection(target.identity) { state ->
-            if (state.sessionSelectionRevisions[sessionId] == revision) reduce(state, event) else state
+            val current = state.sessionSelections[sessionId]?.let(version) ?: 0L
+            if (current == revision) reduce(state, event) else state
         }
     }
 

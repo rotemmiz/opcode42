@@ -22,20 +22,19 @@ fun reduce(state: AppState, event: AppEvent): AppState = when (event) {
     is AppEvent.SessionUpdated -> state.copy(
         sessions = state.sessions.upsertById(event.session) { it.id }
     )
-    is AppEvent.V2SessionAgentSelected -> state.copy(
-        sessions = state.sessions.map { if (it.id == event.sessionId) it.copy(agent = event.agent) else it },
-        sessionSelectionRevisions = state.sessionSelectionRevisions + (
-            event.sessionId to ((state.sessionSelectionRevisions[event.sessionId] ?: 0L) + 1L)
-        ),
-    )
-    is AppEvent.V2SessionModelSelected -> state.copy(
-        sessions = state.sessions.map { if (it.id == event.sessionId) it.copy(model = event.model) else it },
-        sessionSelectionRevisions = state.sessionSelectionRevisions + (
-            event.sessionId to ((state.sessionSelectionRevisions[event.sessionId] ?: 0L) + 1L)
-        ),
-    )
+    is AppEvent.V2SessionAgentSelected -> {
+        val previous = state.sessionSelections[event.sessionId] ?: SessionSelection()
+        val updated = previous.copy(agent = event.agent, agentRevision = previous.agentRevision + 1)
+        state.withSessionSelection(event.sessionId, previous, updated)
+    }
+    is AppEvent.V2SessionModelSelected -> {
+        val previous = state.sessionSelections[event.sessionId] ?: SessionSelection()
+        val updated = previous.copy(model = event.model, modelRevision = previous.modelRevision + 1)
+        state.withSessionSelection(event.sessionId, previous, updated)
+    }
     is AppEvent.SessionRemoved -> state.copy(
-        sessions = state.sessions.filter { it.id != event.sessionId }
+        sessions = state.sessions.filter { it.id != event.sessionId },
+        sessionSelections = state.sessionSelections - event.sessionId,
     )
     is AppEvent.SessionStatus -> state.copy(
         sessionStatus = state.sessionStatus + (event.sessionId to event.status),
@@ -241,3 +240,12 @@ private fun Part?.v2Text(): String = when (this) {
     is ReasoningPart -> text
     else -> ""
 }
+
+private fun AppState.withSessionSelection(
+    sessionId: String,
+    previous: SessionSelection,
+    updated: SessionSelection,
+): AppState = copy(
+    sessions = sessions.map { if (it.id == sessionId) it.withSelectionEvents(previous, updated) else it },
+    sessionSelections = sessionSelections + (sessionId to updated),
+)
