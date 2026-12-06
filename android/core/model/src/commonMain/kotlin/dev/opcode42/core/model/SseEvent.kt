@@ -19,6 +19,9 @@ sealed class AppEvent {
     data object ServerConnected : AppEvent()
     data object ServerHeartbeat : AppEvent()
     data object GlobalDisposed : AppEvent()
+    data object V2CatalogChanged : AppEvent()
+    data class V2SessionAgentSelected(val sessionId: String, val agent: String) : AppEvent()
+    data class V2SessionModelSelected(val sessionId: String, val model: ModelRef) : AppEvent()
 
     /** Session */
     data class SessionUpdated(val session: Session) : AppEvent()

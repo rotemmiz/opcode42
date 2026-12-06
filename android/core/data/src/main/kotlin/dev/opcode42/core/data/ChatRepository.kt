@@ -22,6 +22,9 @@ import dev.opcode42.core.sdk.ServerRequestTarget
 import dev.opcode42.core.store.AppStore
 import dev.opcode42.core.store.ConnectionState
 import dev.opcode42.core.store.OptimisticMessage
+import dev.opcode42.core.store.SessionSelection
+import dev.opcode42.core.store.withSelectionEvents
+import dev.opcode42.core.store.reduce
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -104,6 +107,8 @@ interface ChatRepository {
     suspend fun vcsDiff(directory: String): Result<List<SnapshotFileDiff>>
 
     suspend fun listCommands(directory: String?): Result<List<CommandInfo>>
+    val catalogRevision: Flow<Long>
+    suspend fun invalidateCatalog(revision: Long): Result<Unit>
     suspend fun listProviders(directory: String?): Result<ProvidersResponse>
     suspend fun listAgents(directory: String?): Result<List<AgentInfo>>
     suspend fun runCommand(sessionId: String, name: String, arguments: String, directory: String?): Result<Unit>
@@ -154,6 +159,7 @@ class DefaultChatRepository @Inject constructor(
     private suspend fun readHistory(target: ServerRequestTarget, sessionId: String, older: Boolean) {
         val state = store.state.value
         if (state.connectionIdentity !== target.identity) return
+        val optionsBefore = state.sessionSelections[sessionId]
         val sessionBefore = state.sessions.firstOrNull { it.id == sessionId }
         val messagesBefore = state.messages[sessionId].orEmpty().associateBy { it.id }
         val cursor = if (older) state.historyCursors[sessionId] ?: return else null
@@ -162,7 +168,9 @@ class DefaultChatRepository @Inject constructor(
         store.updateForConnection(target.identity) { current ->
             val currentSession = current.sessions.firstOrNull { it.id == sessionId }
             if (sessionBefore != null && currentSession == null) return@updateForConnection current
-            val updatedSession = if (currentSession != sessionBefore) currentSession else session
+            val metadataChanged = currentSession?.copy(agent = sessionBefore?.agent, model = sessionBefore?.model) != sessionBefore
+            val updatedSession = (if (metadataChanged) currentSession else session)
+                ?.withSelectionEvents(optionsBefore, current.sessionSelections[sessionId])
             val existing = current.messages[sessionId].orEmpty()
             val oldestLoaded = existing.firstOrNull()
             val incomingIds = page.items.mapTo(HashSet()) { it.id }
@@ -241,8 +249,20 @@ class DefaultChatRepository @Inject constructor(
         }
         if (!scoped) throw CancellationException("The active server changed")
         try {
-            agent?.let { client.v2.switchAgent(target, sessionId, it) }
-            model?.let { client.v2.switchModel(target, sessionId, it) }
+            agent?.let {
+                applySelection(
+                    target, sessionId, AppEvent.V2SessionAgentSelected(sessionId, it), SessionSelection::agentRevision,
+                ) {
+                    client.v2.switchAgent(target, sessionId, it)
+                }
+            }
+            model?.let {
+                applySelection(
+                    target, sessionId, AppEvent.V2SessionModelSelected(sessionId, it), SessionSelection::modelRevision,
+                ) {
+                    client.v2.switchModel(target, sessionId, it)
+                }
+            }
             try {
                 client.v2.admitPrompt(target, sessionId, requestId, text, attachments, delivery)
             } catch (e: IOException) {
@@ -272,6 +292,21 @@ class DefaultChatRepository @Inject constructor(
             }
         }
         Unit
+    }
+
+    private suspend fun applySelection(
+        target: ServerRequestTarget,
+        sessionId: String,
+        event: AppEvent,
+        version: (SessionSelection) -> Long,
+        update: suspend () -> Unit,
+    ) {
+        val revision = store.state.value.sessionSelections[sessionId]?.let(version) ?: 0L
+        update()
+        store.updateForConnection(target.identity) { state ->
+            val current = state.sessionSelections[sessionId]?.let(version) ?: 0L
+            if (current == revision) reduce(state, event) else state
+        }
     }
 
     private suspend fun confirmPrompt(target: ServerRequestTarget, sessionId: String, requestId: String): Boolean {
@@ -326,6 +361,12 @@ class DefaultChatRepository @Inject constructor(
 
     override suspend fun listCommands(directory: String?): Result<List<CommandInfo>> =
         resultOf { client.listCommands(directory) }
+
+    override val catalogRevision: Flow<Long> =
+        store.state.map { it.catalogRevision }.distinctUntilChanged()
+
+    override suspend fun invalidateCatalog(revision: Long): Result<Unit> =
+        resultOf { client.invalidateCatalog(revision) }
 
     override suspend fun listProviders(directory: String?): Result<ProvidersResponse> =
         resultOf { client.listProviders(directory) }

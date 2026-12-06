@@ -8,6 +8,9 @@ internal fun decodeV2Session(json: JsonElement): Session {
     return Opcode42Json.decodeFromJsonElement(Session.serializer(), session).copy(
         directory = session.getValue("location").jsonObject.string("directory"),
         path = session.optionalString("subpath"),
+        model = (session["model"] as? JsonObject)?.let {
+            ModelRef(it.string("providerID"), it.string("id"), it.optionalString("variant"))
+        },
     )
 }
 

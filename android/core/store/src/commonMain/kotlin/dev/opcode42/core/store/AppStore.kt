@@ -72,6 +72,7 @@ class AppStore {
             sessionStatus = current.sessionStatus - deleted,
             retryAttempts = current.retryAttempts - deleted,
             completedTurns = current.completedTurns - deleted,
+            sessionSelections = current.sessionSelections - deleted,
             turnErrors = current.turnErrors - deleted,
             inbox = current.inbox - deleted,
             optimisticMessages = current.optimisticMessages - deleted,

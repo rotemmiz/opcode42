@@ -1,0 +1,179 @@
+{
+  "oracle": "v2.4.5",
+  "provenance": {
+    "platform": "darwin-arm64",
+    "binarySHA256": "946d56e33f6887931a8b4a77169084ac9efe8da5865d3f4f5b71cfb9f38d726d",
+    "workload": "bench/workloads/streamed-text.v1.json",
+    "notes": "Authenticated loopback capture on released OpenCode. All five reads returned the selected workspace. The configured agent was absent from the daemon default workspace. The fixture retains the catalog fields used by Android and omits provider and agent request settings, credentials, and unrelated rows. The workspace path was normalized."
+  },
+  "probes": [
+    {
+      "path": "/api/location",
+      "query": {
+        "location[directory]": "/fixture/catalog scope λ"
+      },
+      "status": 200,
+      "mediaType": "application/json",
+      "body": {
+        "directory": "/fixture/catalog scope λ"
+      }
+    },
+    {
+      "path": "/api/model",
+      "query": {
+        "location[directory]": "/fixture/catalog scope λ"
+      },
+      "status": 200,
+      "mediaType": "application/json",
+      "body": {
+        "location": {
+          "directory": "/fixture/catalog scope λ"
+        },
+        "data": [
+          {
+            "id": "catalog-scripted",
+            "modelID": "scripted",
+            "providerID": "fixture",
+            "name": "Scripted Catalog Alias",
+            "capabilities": {
+              "tools": true,
+              "input": [
+                "text"
+              ],
+              "output": [
+                "text"
+              ]
+            },
+            "time": {
+              "released": 1735689600000
+            },
+            "cost": [],
+            "status": "active",
+            "enabled": true,
+            "limit": {
+              "context": 32768,
+              "output": 4096
+            },
+            "variants": [
+              {
+                "id": "catalog-fast"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "path": "/api/model/default",
+      "query": {
+        "location[directory]": "/fixture/catalog scope λ"
+      },
+      "status": 200,
+      "mediaType": "application/json",
+      "body": {
+        "location": {
+          "directory": "/fixture/catalog scope λ"
+        },
+        "data": {
+          "id": "catalog-scripted",
+          "modelID": "scripted",
+          "providerID": "fixture",
+          "name": "Scripted Catalog Alias",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "time": {
+            "released": 1735689600000
+          },
+          "cost": [],
+          "status": "active",
+          "enabled": true,
+          "limit": {
+            "context": 32768,
+            "output": 4096
+          },
+          "variants": [
+            {
+              "id": "catalog-fast"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "path": "/api/provider",
+      "query": {
+        "location[directory]": "/fixture/catalog scope λ"
+      },
+      "status": 200,
+      "mediaType": "application/json",
+      "body": {
+        "location": {
+          "directory": "/fixture/catalog scope λ"
+        },
+        "data": [
+          {
+            "id": "fixture",
+            "name": "Catalog Fixture Provider",
+            "activation": "enabled",
+            "package": "@opencode/ai/providers/openai-compatible"
+          }
+        ]
+      }
+    },
+    {
+      "path": "/api/agent",
+      "query": {
+        "location[directory]": "/fixture/catalog scope λ"
+      },
+      "status": 200,
+      "mediaType": "application/json",
+      "body": {
+        "location": {
+          "directory": "/fixture/catalog scope λ"
+        },
+        "data": [
+          {
+            "id": "build",
+            "name": "Build",
+            "description": "The default agent. Executes tools based on configured permissions.",
+            "mode": "primary",
+            "hidden": false
+          },
+          {
+            "id": "general",
+            "name": "General",
+            "description": "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
+            "mode": "subagent",
+            "hidden": false
+          },
+          {
+            "id": "catalog-builder",
+            "name": "catalog-builder",
+            "description": "Catalog Fixture Builder",
+            "mode": "primary",
+            "hidden": false,
+            "model": {
+              "providerID": "fixture",
+              "id": "catalog-scripted",
+              "variant": "catalog-fast"
+            }
+          },
+          {
+            "id": "catalog-hidden",
+            "name": "catalog-hidden",
+            "description": "Hidden Catalog Fixture Agent",
+            "mode": "all",
+            "hidden": true
+          }
+        ]
+      }
+    }
+  ]
+}

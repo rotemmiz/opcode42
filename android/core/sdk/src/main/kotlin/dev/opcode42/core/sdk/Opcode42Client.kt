@@ -2,6 +2,8 @@ package dev.opcode42.core.sdk
 
 import dev.opcode42.core.model.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -16,6 +18,7 @@ import javax.inject.Singleton
 @Singleton
 class Opcode42Client @Inject constructor(
     private val transport: HttpTransport,
+    private val catalog: V2Catalog = V2Catalog(transport),
 ) {
     val v2 = V2Client(transport)
 
@@ -71,23 +74,26 @@ class Opcode42Client @Inject constructor(
                 ?: emptyList()
         }
 
-    /** GET /provider — providers and their models, for the model picker. */
-    suspend fun listProviders(directory: String? = null): ProvidersResponse =
-        transport.get("/provider", directory = directory) { json ->
-            try {
-                Opcode42Json.decodeFromJsonElement(ProvidersResponse.serializer(), json)
-            } catch (_: Exception) {
-                ProvidersResponse()
-            }
-        }
+    private val catalogInvalidation = Mutex()
+    private var invalidatedIdentity: Any? = null
+    private var invalidatedRevision: Long = 0
 
-    /** GET /agent — selectable agents (modes), for the agent picker. */
+    suspend fun invalidateCatalog(revision: Long) {
+        val target = transport.requestTarget()
+        catalogInvalidation.withLock {
+            if (invalidatedIdentity === target.identity && invalidatedRevision >= revision) return@withLock
+            catalog.invalidate(target, directory = null)
+            invalidatedIdentity = target.identity
+            invalidatedRevision = revision
+        }
+    }
+
+    suspend fun listProviders(directory: String? = null): ProvidersResponse =
+        catalog.get(transport.requestTarget(), directory).providers
+
     suspend fun listAgents(directory: String? = null): List<AgentInfo> =
-        transport.get("/agent", directory = directory) { json ->
-            val arr = json as? JsonArray ?: return@get emptyList()
-            arr.mapNotNull {
-                try { Opcode42Json.decodeFromJsonElement(AgentInfo.serializer(), it) } catch (_: Exception) { null }
-            }
+        catalog.get(transport.requestTarget(), directory).agents.filter { it.isPrimary }.map {
+            AgentInfo(name = it.name, description = it.description, mode = it.mode, model = it.model, id = it.id)
         }
 
     /** GET /find/file?query= — fuzzy file paths for @-mentions. */

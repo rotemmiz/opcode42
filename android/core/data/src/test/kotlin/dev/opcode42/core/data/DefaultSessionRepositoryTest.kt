@@ -1,6 +1,7 @@
 package dev.opcode42.core.data
 
 import dev.opcode42.core.model.AppEvent
+import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.PermissionRequest
 import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.SessionBrowseFilter
@@ -10,6 +11,8 @@ import dev.opcode42.core.sdk.HttpTransport
 import dev.opcode42.core.sdk.Opcode42Client
 import dev.opcode42.core.store.AppStore
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
@@ -18,6 +21,8 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.QueueDispatcher
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -83,6 +88,35 @@ class DefaultSessionRepositoryTest {
         assertTrue(repo.refreshAll(rejected).isFailure)
         assertEquals(emptyList<String>(), repo.snapshot.first().sessions.map { it.id })
         assertEquals(null, store.state.value.sessionCursor)
+    }
+
+    @Test fun pagedSessionReadRetainsAnAgentAndModelReceivedInFlight() = runBlocking {
+        val readingPage = CountDownLatch(1)
+        val releasePage = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                "/api/project" -> json("[]")
+                "/api/session" -> {
+                    readingPage.countDown()
+                    if (releasePage.await(5, TimeUnit.SECONDS)) json(
+                        """{"data":[{"id":"ses1","title":"Fresh title","location":{"directory":"/work"},"agent":"stale","model":{"providerID":"fixture","id":"stale"}}],"cursor":{}}""",
+                    ) else MockResponse().setResponseCode(503)
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val load = launch(kotlinx.coroutines.Dispatchers.Default) { assertTrue(repo.refreshAll().isSuccess) }
+        assertTrue(readingPage.await(5, TimeUnit.SECONDS))
+        store.dispatch(AppEvent.V2SessionModelSelected("ses1", ModelRef("fixture", "selected")))
+        store.dispatch(AppEvent.V2SessionAgentSelected("ses1", "build"))
+        releasePage.countDown()
+        load.join()
+
+        val session = repo.snapshot.first().sessions.single()
+        assertEquals(ModelRef("fixture", "selected"), session.model)
+        assertEquals("build", session.agent)
+        assertEquals("Fresh title", session.title)
     }
 
     private fun json(body: String) = MockResponse()

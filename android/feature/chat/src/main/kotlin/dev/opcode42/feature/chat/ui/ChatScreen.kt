@@ -255,11 +255,18 @@ fun ChatScreen(
     }
 
     // The strip shows the user's explicit pick if any, else the last-run state from the stream.
-    val displayAgent = selectedAgent ?: uiState.agentMode
-    val displayModelRef = selectedModel ?: run {
+    val catalogError by viewModel.catalogError.collectAsStateWithLifecycle()
+    val defaultModel by viewModel.defaultModel.collectAsStateWithLifecycle()
+    LaunchedEffect(isDraft, draftDirectory, draftLocationPending) {
+        if (isDraft && !draftLocationPending) viewModel.loadDraftWorkspace(draftDirectory)
+    }
+
+    val agentId = selectedAgent ?: uiState.session?.agent ?: uiState.agentMode
+    val displayAgent = agents.firstOrNull { it.id == agentId }?.name ?: agentId
+    val displayModelRef = selectedModel ?: uiState.session?.model ?: run {
         val p = uiState.providerID
         val m = uiState.modelID
-        if (p != null && m != null) ModelRef(providerID = p, modelID = m) else null
+        if (p != null && m != null) ModelRef(providerID = p, modelID = m) else defaultModel
     }
     // Resolve human-readable labels (provider/model `.label` falls back to the raw id) so the
     // top bar and status strip show "Ollama Cloud" / "GLM-4" instead of raw ids.
@@ -291,10 +298,10 @@ fun ChatScreen(
                     tokens = uiState.session?.tokens,
                     status = uiState.sessionStatus,
                     retryAttempt = uiState.retryAttempt,
-                    onClick = if (providers.isNotEmpty()) {
+                    onClick = if (providers.isNotEmpty() || catalogError) {
                         { pickerTarget = PickerTarget.MODEL }
                     } else null,
-                    onModeClick = if (agents.isNotEmpty()) {
+                    onModeClick = if (agents.isNotEmpty() || catalogError) {
                         { pickerTarget = PickerTarget.AGENT }
                     } else null,
                 )
@@ -798,6 +805,8 @@ fun ChatScreen(
             PickerTarget.MODEL -> ModelPickerSheet(
                 providers = providers,
                 selectedModel = displayModelRef,
+                isCatalogUnavailable = catalogError,
+                onRetry = viewModel::reloadCatalog,
                 onSelectModel = { ref ->
                     viewModel.selectModel(ref)
                     pickerTarget = null
@@ -806,7 +815,9 @@ fun ChatScreen(
             )
             PickerTarget.AGENT -> AgentPickerSheet(
                 agents = agents,
-                selectedAgent = displayAgent,
+                selectedAgent = agentId,
+                isCatalogUnavailable = catalogError,
+                onRetry = viewModel::reloadCatalog,
                 onSelectAgent = { name ->
                     viewModel.selectAgent(name)
                     pickerTarget = null
@@ -815,7 +826,8 @@ fun ChatScreen(
             )
             PickerTarget.VARIANT -> VariantPickerSheet(
                 variants = currentModelVariants,
-                selectedVariant = selectedVariant,
+                selectedVariant = if (selectedVariant != null) selectedVariant?.id
+                else displayModelRef?.variant?.takeIf { it in currentModelVariants },
                 modelLabel = displayModelLabel,
                 onSelectVariant = { variant ->
                     viewModel.selectVariant(variant)

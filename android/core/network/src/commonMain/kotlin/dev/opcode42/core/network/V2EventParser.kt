@@ -3,10 +3,12 @@ package dev.opcode42.core.network
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.Message
 import dev.opcode42.core.model.MessageTime
+import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.Opcode42Json
 import dev.opcode42.core.model.PromptDelivery
 import dev.opcode42.core.model.SessionInboxItem
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
@@ -26,13 +28,19 @@ internal fun parseV2StreamFrame(raw: String): V2StreamFrame? {
     }
     val id = envelope.text("id") ?: return null
     val type = envelope.text("type") ?: return null
-    val data = envelope["data"] as? JsonObject ?: return null
+    val payload = envelope["data"] ?: return null
+    if (type in catalogEvents && payload != JsonNull) return V2StreamFrame(id, event = AppEvent.V2CatalogChanged)
+    val data = payload as? JsonObject ?: return null
     if (type == "server.connected") {
         val stream = data.text("stream") ?: return null
         return V2StreamFrame(id, connected = stream.isNotBlank())
     }
     val sessionId = data.text("sessionID") ?: return V2StreamFrame(id)
     val event = when (type) {
+        "session.agent.selected" -> data.text("agent")?.let { AppEvent.V2SessionAgentSelected(sessionId, it) }
+        "session.model.selected" -> (data["model"] as? JsonObject)?.modelRef()?.let {
+            AppEvent.V2SessionModelSelected(sessionId, it)
+        }
         "session.inbox.enqueued" -> inboxEnqueued(envelope, data, sessionId)
         "session.inbox.delivered", "session.inbox.cancelled" -> data.text("inboxID")?.let {
             AppEvent.V2InboxResolved(sessionId, it, delivered = type == "session.inbox.delivered")
@@ -117,3 +125,13 @@ private fun transcriptPart(type: String, sessionId: String, data: JsonObject): A
 
 private fun JsonObject.text(key: String): String? =
     (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+
+private val catalogEvents = setOf("model.updated", "provider.updated", "agent.updated")
+
+
+private fun JsonObject.modelRef(): ModelRef? {
+    val provider = text("providerID") ?: return null
+    val model = text("id") ?: return null
+    return ModelRef(provider, model, text("variant"))
+}

@@ -2,6 +2,7 @@ package dev.opcode42.core.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Serializable
 data class Session(
@@ -19,6 +20,8 @@ data class Session(
     val share: SessionShare? = null,
     val time: SessionTime? = null,
     val version: String? = null,
+    val agent: String? = null,
+    @Transient val model: ModelRef? = null,
 )
 
 @Serializable
