@@ -76,7 +76,7 @@ class OpenCodeV2TerminalTest : AndroidJourney() {
     }
 
     private fun command(text: String) {
-        val input = field("terminal-input")
+        val input = element(By.res("terminal-input").enabled(true))
         input.text = text
         element(By.res("terminal-input").text(text))
         clickTarget(By.res("terminal-send").clickable(true).enabled(true))
