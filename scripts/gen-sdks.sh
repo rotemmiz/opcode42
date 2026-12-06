@@ -56,7 +56,8 @@ if [[ -z "$JAR" ]]; then
     mkdir -p "$CACHE_DIR"
     URL="https://repo1.maven.org/maven2/org/openapitools/openapi-generator-cli/$OPENAPI_GENERATOR_VERSION/openapi-generator-cli-$OPENAPI_GENERATOR_VERSION.jar"
     echo "downloading openapi-generator-cli $OPENAPI_GENERATOR_VERSION ..." >&2
-    if ! curl -fsSL -o "$JAR.tmp" "$URL"; then
+    if ! curl -fsSL --connect-timeout 15 --max-time 180 --retry 2 --retry-max-time 30 \
+      -o "$JAR.tmp" "$URL"; then
       echo "error: could not download $URL (set OPENAPI_GENERATOR_JAR to a local copy for offline use)." >&2
       rm -f "$JAR.tmp"
       exit 4
