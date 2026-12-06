@@ -102,6 +102,7 @@ fun ChatScreen(
     sessionMutationInProgress: Boolean = false,
     onExportTranscript: () -> Unit = {},
     infoPanelWidth: androidx.compose.ui.unit.Dp = 320.dp,
+    onPickAttachment: () -> Unit,
     /**
      * Multi-pane sidebar slot: when [infoContent] is non-null the chat hosts the context
      * sidebar inside its own Scaffold content, so the top bar spans the chat area (stream
@@ -186,8 +187,10 @@ fun ChatScreen(
     val replyingForm by viewModel.replyingForm.collectAsStateWithLifecycle()
     val replyingPermission by viewModel.replyingPermission.collectAsStateWithLifecycle()
 
-    LaunchedEffect(pendingForm?.id) {
-        if (pendingForm != null) {
+    LaunchedEffect(decisionConnection, pendingForm?.id) {
+        val form = pendingForm?.let { decisionConnection to it.id }
+        if (form != null && form != viewModel.lastAnnouncedForm) {
+            viewModel.lastAnnouncedForm = form
             stickToBottom.value = true
             listState.requestScrollToItem(0)
         }
@@ -332,6 +335,7 @@ fun ChatScreen(
             }
             PromptInput(
                 draft = composerDraft,
+                onPickAttachment = onPickAttachment,
                 onSend = { text, attachments, accepted ->
                     viewModel.sendPrompt(text, attachments, draftDirectory, onAccepted = accepted)
                 },
@@ -891,7 +895,7 @@ fun ChatScreen(
         if (showStashSheet) {
             StashSheet(
                 store = viewModel.stash,
-                composerDraftProvider = { composerDraft.value },
+                composerDraftProvider = { composerDraft.field.text },
                 onLoad = { draft -> stashLoadDraft = draft },
                 onDismiss = { showStashSheet = false },
             )

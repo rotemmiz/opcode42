@@ -78,19 +78,29 @@ class OpenCodeV2MediaTest : AndroidJourney() {
         }
     }
 
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
     @Test
-    fun retainsDraftAndScrollAcrossAdaptiveLayoutChanges() {
+    fun retainsDraftAttachmentAndScrollAcrossAdaptiveLayoutChanges() {
         val isEmulator = device.executeShellCommand("getprop ro.kernel.qemu").trim() == "1"
         val postures = if (isEmulator) device.executeShellCommand("cmd device_state print-states") else ""
         val closed = postureId(postures, "CLOSED")
         val opened = postureId(postures, "OPENED")
+        val file = "v2-adaptive-${System.nanoTime()}.png"
+        val resolver = instrumentation.targetContext.contentResolver
+        val image = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+        }))
         try {
+            instrumentation.context.assets.open("v2-media-fixture.png").use { png ->
+                checkNotNull(resolver.openOutputStream(image)).use { png.copyTo(it) }
+            }
             device.setOrientationPortrait()
             waitUntil("The display did not enter portrait") { device.displayHeight > device.displayWidth }
             if (closed != null && opened != null) {
-                checkFoldedLayouts(closed, opened)
+                checkFoldedLayouts(closed, opened, file)
             } else {
-                val verify = openRotationChat()
+                val verify = openRotationChat(file)
                 device.setOrientationLandscape()
                 waitUntil("The display did not enter landscape") { device.displayWidth > device.displayHeight }
                 verify("Portrait-to-landscape rotation")
@@ -99,6 +109,7 @@ class OpenCodeV2MediaTest : AndroidJourney() {
                 }
             }
         } finally {
+            resolver.delete(image, null, null)
             device.setOrientationNatural()
             device.unfreezeRotation()
         }
@@ -107,7 +118,7 @@ class OpenCodeV2MediaTest : AndroidJourney() {
     private fun postureId(states: String, name: String) =
         Regex("identifier=(\\d+), name='$name'").find(states)?.groupValues?.get(1)?.toInt()
 
-    private fun checkFoldedLayouts(closed: Int, opened: Int) {
+    private fun checkFoldedLayouts(closed: Int, opened: Int, file: String) {
         val sizes = device.executeShellCommand("wm size")
         val originalOverride = Regex("Override size: (\\d+x\\d+)").find(sizes)?.groupValues?.get(1)
         val restoreSize = originalOverride ?: "reset"
@@ -130,7 +141,7 @@ class OpenCodeV2MediaTest : AndroidJourney() {
             }
             waitUntil("The foldable did not switch to its narrower display") { device.displayWidth < openWidth }
             val narrowWidth = device.displayWidth
-            val verify = openRotationChat()
+            val verify = openRotationChat(file)
             setPosture(opened)
             if (simulateCoverDisplay) device.executeShellCommand("wm size $restoreSize")
             waitUntil("The foldable did not reopen to its wider display") { device.displayWidth > narrowWidth }
@@ -167,13 +178,16 @@ class OpenCodeV2MediaTest : AndroidJourney() {
         verify("Desktop multiwindow")
     }
 
-    private fun openRotationChat(): (String) -> Unit {
+    private fun openRotationChat(file: String): (String) -> Unit {
         connect()
         openRail()
         clickTarget(By.res("session-row:$rotationSession"))
         element(By.res("chat-title").text("Android rotation fixture"))
         val newest = By.textContains("Rotation transcript 20")
         element(newest)
+        icon("Attach file")
+        pickDownload(file)
+        element(By.desc("Remove $file"))
 
         val oldest = By.textContains("Rotation transcript 01")
         scrollTo(oldest, By.res("chat-transcript"), Direction.UP)
@@ -190,8 +204,9 @@ class OpenCodeV2MediaTest : AndroidJourney() {
                 !device.hasObject(newest) && visibleTranscriptRows().any { it in before }
             }
             assertEquals("$transition changed the unsent draft", draft, prompt.text)
+            element(By.desc("Remove $file"))
             val after = visibleTranscriptRows()
-            report("$transition kept the chat identity and unsent draft. Visible transcript: $before -> $after.")
+            report("$transition kept the chat identity, unsent draft, and image attachment. Visible transcript: $before -> $after.")
             before = after
         }
     }

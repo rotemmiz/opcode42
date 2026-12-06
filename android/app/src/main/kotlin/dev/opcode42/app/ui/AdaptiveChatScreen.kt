@@ -193,6 +193,7 @@ fun AdaptiveChatScreen(
     // Both rail layouts host the same transcript at different composition locations.
     val transcriptState = rememberLazyListState()
     val stickToBottom = rememberSaveable(sessionId) { mutableStateOf(true) }
+    val pickAttachment = rememberPromptAttachmentPicker(chatViewModel)
 
     // A tapped CHANGES row opens the diff viewer for that file; null = closed.
     var openDiff by remember { mutableStateOf<SnapshotFileDiff?>(null) }
@@ -399,6 +400,7 @@ fun AdaptiveChatScreen(
         ChatScreen(
             sessionId = sessionId,
             listState = transcriptState,
+            onPickAttachment = pickAttachment,
             stickToBottom = stickToBottom,
             onOpenTerminal = onOpenTerminal,
             onOpenPersistentTerminal = onOpenPersistentTerminal,
@@ -431,6 +433,12 @@ fun AdaptiveChatScreen(
             infoPanelWidth = infoPanelWidth(layout),
             viewModel = chatViewModel,
         )
+    }
+
+    // Moving the chat between rail layouts retains the editor and its focus target.
+    val currentChat by rememberUpdatedState(chat)
+    val movableChat = remember {
+        movableContentOf<(@Composable () -> Unit)?> { info -> currentChat(info) }
     }
 
     // The inline rail: a single pane that MORPHS between the open 220dp rail and the
@@ -513,7 +521,7 @@ fun AdaptiveChatScreen(
                             )
                         },
                 ) {
-                    chat(null)
+                    movableChat(null)
                 }
             }
             // Wider windows: the sessions rail sits BESIDE the chat (outside it), so the
@@ -533,7 +541,7 @@ fun AdaptiveChatScreen(
                     label = "chatSwap",
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) { _ ->
-                    chat(infoSlot)
+                    movableChat(infoSlot)
                 }
             }
         }
