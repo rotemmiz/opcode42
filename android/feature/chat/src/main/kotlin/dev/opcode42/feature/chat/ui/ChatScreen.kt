@@ -32,9 +32,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -42,8 +40,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -182,7 +178,6 @@ fun ChatScreen(
     val decisions = uiState
     val decisionConnection = decisions.decisionConnection
     val pendingPermission = decisions.pendingPermissions.firstOrNull()
-    val pendingQuestion = decisions.pendingQuestions.firstOrNull()
     val pendingForm = decisions.pendingForms.firstOrNull()
     val replyingForm by viewModel.replyingForm.collectAsStateWithLifecycle()
     val replyingPermission by viewModel.replyingPermission.collectAsStateWithLifecycle()
@@ -193,24 +188,6 @@ fun ChatScreen(
             viewModel.lastAnnouncedForm = form
             stickToBottom.value = true
             listState.requestScrollToItem(0)
-        }
-    }
-
-    // Optimistic history rows for resolved questions: the store clears the pending entry on
-    // reply, so the card disappears from the list. These maps preserve the "Answered: …" /
-    // "Skipped" row for a moment so the user sees what they answered. Keyed by request id.
-    val resolvedQuestions = remember { mutableStateMapOf<String, List<List<String>>>() }
-    val skippedQuestions = remember { mutableStateMapOf<String, Boolean>() }
-
-    // PR 1.6 — Double-tap guard: the request id a reply is currently in-flight for, or null.
-    // Set synchronously on tap (so a second tap before the network round-trip lands is a
-    // no-op via `isReplying`), and cleared once the corresponding pending entry is gone from
-    // the store — which happens on the reply's SSE confirmation, the optimistic clear, or
-    // the 404-swallow path (PR 1.3) when the request was already resolved server-side.
-    var replyingQuestion by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(uiState.pendingQuestions) {
-        if (replyingQuestion != null && uiState.pendingQuestions.none { it.id == replyingQuestion }) {
-            replyingQuestion = null
         }
     }
 
@@ -339,7 +316,7 @@ fun ChatScreen(
                 onSend = { text, attachments, accepted ->
                     viewModel.sendPrompt(text, attachments, draftDirectory, onAccepted = accepted)
                 },
-                enabled = !uiState.isSending && pendingPermission == null && pendingQuestion == null && pendingForm == null &&
+                enabled = !uiState.isSending && pendingPermission == null && pendingForm == null &&
                     !(isDraft && draftLocationPending),
                 busy = uiState.sessionStatus in activeTurnStatuses,
                 onStop = { viewModel.abort() },
@@ -619,11 +596,6 @@ fun ChatScreen(
                         // so the list just needs to scroll normally.
                     ) {
                         // reverseLayout: emit newest-first so the freshest content is index 0 (bottom).
-                        // D3 — Non-modal in-stream QuestionCard: a pending question renders as a
-                        // LazyColumn item (not a transient modal). Emitted FIRST so that in
-                        // reverseLayout it sits at the bottom, next to the latest message (where
-                        // the user is looking), not at the top of the transcript. Flips to a
-                        // static "Answered: …" / "Skipped" row after resolution.
                         pendingForm?.let { form ->
                             item(key = "form:${form.id}") {
                                 key(decisionConnection) {
@@ -635,31 +607,6 @@ fun ChatScreen(
                                         modifier = Modifier.padding(horizontal = 14.dp),
                                     )
                                 }
-                            }
-                        }
-                        if (pendingQuestion != null) {
-                            item(
-                                key = "question:${pendingQuestion!!.id}",
-                                contentType = { "question" },
-                            ) {
-                                QuestionCard(
-                                    question = pendingQuestion!!,
-                                    resolvedAnswers = resolvedQuestions[pendingQuestion!!.id],
-                                    resolvedSkipped = skippedQuestions.contains(pendingQuestion!!.id),
-                                    onReply = { answers ->
-                                        resolvedQuestions[pendingQuestion!!.id] = answers
-                                        replyingQuestion = pendingQuestion!!.id
-                                        viewModel.replyQuestion(pendingQuestion!!.id, answers)
-                                    },
-                                    onReject = {
-                                        skippedQuestions[pendingQuestion!!.id] = true
-                                        replyingQuestion = pendingQuestion!!.id
-                                        viewModel.rejectQuestion(pendingQuestion!!.id)
-                                    },
-                                    isReplying = replyingQuestion == pendingQuestion!!.id,
-                                    modifier = Modifier.testTag("chat-question"),
-                                    pendingCount = uiState.pendingQuestions.size,
-                                )
                             }
                         }
                         // Optimistic (just-sent, unconfirmed) messages are the newest, then the server
@@ -697,7 +644,6 @@ fun ChatScreen(
                             MessageBlock(
                                 message = message,
                                 parts = effectiveParts,
-                                diffs = uiState.diffs,
                                 childMessages = uiState.childSessionMessages,
                                 onLoadChildSession = viewModel::loadChildSession,
                                 onNavigateToSession = onNavigateToSession,
@@ -997,17 +943,16 @@ private fun OverflowMenu(
 private fun MessageBlock(
     message: Message,
     parts: List<Part>,
-    diffs: Map<String, List<SnapshotFileDiff>> = emptyMap(),
     childMessages: Map<String, List<Message>> = emptyMap(),
     onLoadChildSession: (String) -> Unit = {},
     onNavigateToSession: (String) -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         if (message.role == "user") {
-            UserMessageBlock(parts, diffs, childMessages, onLoadChildSession, onNavigateToSession)
+            UserMessageBlock(parts, childMessages, onLoadChildSession, onNavigateToSession)
         } else {
             if (message.isSummary) CompactionMarker()
-            AssistantMessageBlock(parts, diffs, childMessages, onLoadChildSession, onNavigateToSession)
+            AssistantMessageBlock(parts, childMessages, onLoadChildSession, onNavigateToSession)
         }
     }
 }
@@ -1035,7 +980,6 @@ private fun CompactionMarker() {
 @Composable
 private fun StreamParts(
     parts: List<Part>,
-    diffs: Map<String, List<SnapshotFileDiff>>,
     childMessages: Map<String, List<Message>> = emptyMap(),
     onLoadChildSession: (String) -> Unit = {},
     onNavigateToSession: (String) -> Unit = {},
@@ -1046,7 +990,6 @@ private fun StreamParts(
             is RenderItem.Tools -> ToolRowGroup(item.parts)
             is RenderItem.Single -> PartRenderer(
                 item.part,
-                diffs = diffs,
                 childMessages = childMessages,
                 onLoadChildSession = onLoadChildSession,
                 onNavigateToSession = onNavigateToSession,
@@ -1054,7 +997,6 @@ private fun StreamParts(
             is RenderItem.Patch -> PartRenderer(
                 item.part,
                 editParts = item.editParts,
-                diffs = diffs,
                 childMessages = childMessages,
                 onLoadChildSession = onLoadChildSession,
                 onNavigateToSession = onNavigateToSession,
@@ -1066,7 +1008,6 @@ private fun StreamParts(
 @Composable
 private fun UserMessageBlock(
     parts: List<Part>,
-    diffs: Map<String, List<SnapshotFileDiff>> = emptyMap(),
     childMessages: Map<String, List<Message>> = emptyMap(),
     onLoadChildSession: (String) -> Unit = {},
     onNavigateToSession: (String) -> Unit = {},
@@ -1090,7 +1031,7 @@ private fun UserMessageBlock(
                 .background(container)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
-            StreamParts(parts, diffs, childMessages, onLoadChildSession, onNavigateToSession)
+            StreamParts(parts, childMessages, onLoadChildSession, onNavigateToSession)
         }
     }
 }
@@ -1098,7 +1039,6 @@ private fun UserMessageBlock(
 @Composable
 private fun AssistantMessageBlock(
     parts: List<Part>,
-    diffs: Map<String, List<SnapshotFileDiff>> = emptyMap(),
     childMessages: Map<String, List<Message>> = emptyMap(),
     onLoadChildSession: (String) -> Unit = {},
     onNavigateToSession: (String) -> Unit = {},
@@ -1107,7 +1047,7 @@ private fun AssistantMessageBlock(
     // turns; markdown/code/diff rendering stays as-is. Distinguished from user bubbles by
     // having no container.
     Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-        StreamParts(parts, diffs, childMessages, onLoadChildSession, onNavigateToSession)
+        StreamParts(parts, childMessages, onLoadChildSession, onNavigateToSession)
     }
 }
 

@@ -1,8 +1,6 @@
 package dev.opcode42.feature.sessions
 
 import dev.opcode42.core.model.PermissionRequest
-import dev.opcode42.core.model.QuestionInfo
-import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.model.SessionTime
 import dev.opcode42.core.store.AppState
@@ -43,7 +41,7 @@ class SessionListProjectionTest {
         query: String = "",
         filter: SessionFilter = SessionFilter.All,
     ) = projectSessionList(
-        SessionInputs(state.sessions, state.sessionStatus, state.permissions, state.questions),
+        SessionInputs(state.sessions, state.sessionStatus, state.permissions),
         showArchived, query, filter, now,
     )
 
@@ -180,16 +178,11 @@ class SessionListProjectionTest {
                     PermissionRequest(id = "p2", sessionID = "a"),
                 ),
             ),
-            questions = mapOf("b" to listOf(QuestionRequest(
-                id = "q1", sessionID = "b",
-                questions = listOf(QuestionInfo(question = "Which env?", header = "Environment")),
-            ))),
         )
         val ui = project(state)
         assertEquals("busy", ui.statuses["a"])
         assertEquals("p1", ui.pendingPermissions["a"]?.id)
         assertNull(ui.pendingPermissions["b"])
-        assertEquals("q1", ui.pendingQuestions["b"]?.id)
     }
 
     @Test fun groups_areDateBucketed_recentFirst() {

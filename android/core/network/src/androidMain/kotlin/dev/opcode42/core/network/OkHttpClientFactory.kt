@@ -13,12 +13,6 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
-    // SseEventParser lives in commonMain (no DI annotations) so it can be shared
-    // with a future iOS target; provide it as a Hilt @Singleton here.
-    @Provides
-    @Singleton
-    fun provideSseEventParser(): SseEventParser = SseEventParser()
-
     /**
      * The default (REST) client. A finite read timeout is essential: without it a stalled or
      * half-open daemon connection hangs the calling coroutine forever. Long-lived streams use

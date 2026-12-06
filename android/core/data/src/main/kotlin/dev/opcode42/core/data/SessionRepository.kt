@@ -5,7 +5,6 @@ import dev.opcode42.core.model.PermissionRequest
 import dev.opcode42.core.model.PermissionDecision
 import dev.opcode42.core.model.toPermissionRequest
 import dev.opcode42.core.model.Project
-import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.model.SessionRevert
 import dev.opcode42.core.model.SessionBrowseFilter
@@ -33,7 +32,6 @@ data class SessionsSnapshot(
     val sessions: List<Session> = emptyList(),
     val status: Map<String, String> = emptyMap(),
     val permissions: Map<String, List<PermissionRequest>> = emptyMap(),
-    val questions: Map<String, List<QuestionRequest>> = emptyMap(),
     val projects: List<Project> = emptyList(),
     val hasMore: Boolean = false,
     val connectionIdentity: Any? = null,
@@ -45,7 +43,7 @@ data class SessionsSnapshot(
  * (the SSE stream later echoes the same change) and return a [Result] the UI can surface.
  */
 interface SessionRepository {
-    /** Reactive session-list state (sessions + status + pending permissions/questions). */
+    /** Reactive session-list state (sessions + status + pending permissions). */
     val snapshot: Flow<SessionsSnapshot>
 
     /** SSE connection state (connected/connecting/disconnected/failed). */
@@ -73,8 +71,6 @@ interface SessionRepository {
     suspend fun replyPermission(connectionIdentity: Any?, sessionId: String, requestId: String, reply: String, message: String? = null): Result<Unit>
     suspend fun replyForm(connectionIdentity: Any?, sessionId: String, formId: String, answer: JsonObject): Result<Unit>
     suspend fun cancelForm(connectionIdentity: Any?, sessionId: String, formId: String): Result<Unit>
-    suspend fun replyQuestion(requestId: String, answers: List<List<String>>): Result<Unit>
-    suspend fun rejectQuestion(requestId: String): Result<Unit>
 
     /** Reconcile the selected session without discarding a newer native decision event. */
     suspend fun reconcilePending(sessionId: String): Result<Unit>
@@ -91,7 +87,7 @@ class DefaultSessionRepository @Inject constructor(
     override val snapshot: Flow<SessionsSnapshot> = store.state.map {
         SessionsSnapshot(
             it.sessions.filter { session -> session.id in it.listedSessionIds },
-            it.sessionStatus, it.permissions, it.questions, it.projects, it.sessionCursor != null, it.connectionIdentity,
+            it.sessionStatus, it.permissions, it.projects, it.sessionCursor != null, it.connectionIdentity,
         )
     }
 
@@ -312,16 +308,6 @@ class DefaultSessionRepository @Inject constructor(
         check(target.identity === connectionIdentity && store.state.value.connectionIdentity === connectionIdentity) {
             "The server changed before the reply."
         }
-    }
-
-    override suspend fun replyQuestion(requestId: String, answers: List<List<String>>): Result<Unit> = resultOf {
-        client.replyQuestion(requestId, answers)
-        store.dispatch(AppEvent.QuestionReplied(requestId))
-    }
-
-    override suspend fun rejectQuestion(requestId: String): Result<Unit> = resultOf {
-        client.rejectQuestion(requestId)
-        store.dispatch(AppEvent.QuestionRejected(requestId))
     }
 
     override suspend fun reconcileRailPermissions(directory: String?): Result<Unit> = resultOf {

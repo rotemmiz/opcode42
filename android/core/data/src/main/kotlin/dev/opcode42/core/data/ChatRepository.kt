@@ -11,7 +11,6 @@ import dev.opcode42.core.model.Part
 import dev.opcode42.core.model.PermissionRequest
 import dev.opcode42.core.model.ProvidersResponse
 import dev.opcode42.core.model.PromptDelivery
-import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.model.ServerFileSuggestion
 import dev.opcode42.core.model.SessionInboxItem
@@ -48,10 +47,8 @@ data class ChatSnapshot(
     val optimistic: List<OptimisticMessage> = emptyList(),
     val permissions: List<PermissionRequest> = emptyList(),
     val forms: List<FormInfo> = emptyList(),
-    val questions: List<QuestionRequest> = emptyList(),
     val status: String = "idle",
     val retryAttempt: Int? = null,
-    val diffs: Map<String, List<SnapshotFileDiff>> = emptyMap(),
     val hasOlderMessages: Boolean = false,
     val completedTurns: Long = 0L,
     val turnError: String? = null,
@@ -129,12 +126,7 @@ class DefaultChatRepository @Inject constructor(
 
     override fun observe(sessionId: String): Flow<ChatSnapshot> = store.state.map { s ->
         val messages = s.messages[sessionId] ?: emptyList()
-        // Project parts/diffs down to THIS session so an unrelated session's stream update
-        // doesn't change this snapshot — which lets distinctUntilChanged actually elide it
-        // (parts carry their own sessionID; diffs are keyed by this session's message ids).
-        // Note: a message whose live-parts bucket is emptied by PartRemoved drops out here, so
-        // effectiveParts falls back to the REST-loaded message.parts — the intended behavior.
-        val messageIds = messages.mapTo(HashSet(messages.size)) { it.id }
+        // Ignore live parts from other sessions so their updates leave this snapshot unchanged.
         val inbox = s.inbox[sessionId].orEmpty()
         val queuedIds = inbox.filter { it.delivery == PromptDelivery.Queue }.mapTo(mutableSetOf()) { it.id }
         ChatSnapshot(
@@ -145,10 +137,8 @@ class DefaultChatRepository @Inject constructor(
             permissions = s.permissions[sessionId].orEmpty(),
             forms = s.forms[sessionId].orEmpty(),
             connectionIdentity = s.connectionIdentity,
-            questions = s.questions[sessionId] ?: emptyList(),
             status = s.sessionStatus[sessionId] ?: "idle",
             retryAttempt = s.retryAttempts[sessionId],
-            diffs = s.diffs.filterKeys { it in messageIds },
             hasOlderMessages = s.historyCursors[sessionId] != null,
             completedTurns = s.completedTurns[sessionId] ?: 0L,
             turnError = s.turnErrors[sessionId],
@@ -212,7 +202,6 @@ class DefaultChatRepository @Inject constructor(
             current.copy(
                 optimisticMessages = current.optimisticMessages + (sessionId to optimistic),
                 parts = current.parts - durable - removedIds,
-                diffs = current.diffs - removedIds,
                 sessions = if (updatedSession == null) current.sessions else
                     (listOf(updatedSession) + current.sessions).distinctBy { it.id }.sortedBy { it.id },
                 messages = current.messages + (sessionId to messages),

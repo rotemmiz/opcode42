@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
 
 /**
  * The shared shell for every collapsible card in the chat stream — Edit, Bash, Write,
- * Subagent, Question. One visual language: hairline `OutlineVariant` border on
+ * Subagent. One visual language: hairline `OutlineVariant` border on
  * `SurfaceContainer`, a 46dp header row with a leading glyph + annotated title +
  * optional trailing meta + chevron, and a divided body that only renders when expanded.
  *

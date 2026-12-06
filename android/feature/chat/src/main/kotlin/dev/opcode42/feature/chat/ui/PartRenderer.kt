@@ -48,7 +48,6 @@ import kotlinx.serialization.json.jsonPrimitive
 fun PartRenderer(
     part: Part,
     modifier: Modifier = Modifier,
-    diffs: Map<String, List<SnapshotFileDiff>> = emptyMap(),
     editParts: List<ToolPart> = emptyList(),
     childMessages: Map<String, List<Message>> = emptyMap(),
     onLoadChildSession: (String) -> Unit = {},
@@ -73,7 +72,7 @@ fun PartRenderer(
             else -> ToolRowGroup(listOf(part), modifier)
         }
         is FilePart -> FilePartView(part, modifier)
-        is PatchPart -> PatchPartView(part, modifier, diffs[part.messageID] ?: emptyList(), editParts)
+        is PatchPart -> PatchPartView(part, modifier, editParts)
         is StepStartPart, is StepFinishPart -> Unit  // invisible separators
         is UnknownPart -> Unit
     }
@@ -179,14 +178,10 @@ internal fun syntheticDiff(editPart: ToolPart, filePath: String): SnapshotFileDi
 private fun PatchPartView(
     part: PatchPart,
     modifier: Modifier = Modifier,
-    fileDiffs: List<SnapshotFileDiff> = emptyList(),
     editParts: List<ToolPart> = emptyList(),
 ) {
-    // When the diff API has no data, synthesize diffs from the edit ToolPart inputs.
-    // Include `part` as a key so that streaming additions to `part.files` re-run the block.
-    val effectiveDiffs = remember(part, fileDiffs, editParts) {
-        if (fileDiffs.isNotEmpty()) fileDiffs
-        else part.files.mapNotNull { filePath ->
+    val effectiveDiffs = remember(part, editParts) {
+        part.files.mapNotNull { filePath ->
             val ep = editParts.firstOrNull { tp ->
                 tp.inputString("file_path", "filePath", "path") == filePath
             } ?: return@mapNotNull null

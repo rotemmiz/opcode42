@@ -258,14 +258,12 @@ fun AdaptiveChatScreen(
     val rightPanelVisible = layout.showRightPanel && infoPanelOpen
 
     // Badge the menu button when a session *other than the current one* needs the user,
-    // so a background permission/question is noticeable while the menu is collapsed.
+    // so a background permission is noticeable while the menu is collapsed.
     val needsAttentionElsewhere = remember(
         sessionListState.pendingPermissions,
-        sessionListState.pendingQuestions,
         sessionId,
     ) {
-        (sessionListState.pendingPermissions.keys + sessionListState.pendingQuestions.keys)
-            .any { it != sessionId }
+        sessionListState.pendingPermissions.keys.any { it != sessionId }
     }
 
     val toggleMenu: () -> Unit = {
@@ -324,10 +322,6 @@ fun AdaptiveChatScreen(
                 onReplyPermission = { connection, sessionId, requestId, reply ->
                     sessionListViewModel.replyPermission(connection, sessionId, requestId, reply)
                 },
-                onReplyQuestion = { id, answers ->
-                    sessionListViewModel.replyQuestion(id, answers)
-                },
-                onSkipQuestion = sessionListViewModel::rejectQuestion,
                 onImportTranscript = {
                     val location = sessionListState.location
                     transcriptTransfer.openImport(location.resolvedDirectory ?: location.directoryToResolve)
@@ -592,8 +586,6 @@ internal fun NavRailPane(
     onFork: (String) -> Unit,
     onDelete: (String) -> Unit,
     onReplyPermission: (Any?, String, String, String) -> Unit,
-    onReplyQuestion: (String, List<List<String>>) -> Unit,
-    onSkipQuestion: (String) -> Unit,
     onImportTranscript: () -> Unit,
     transcriptTransferBusy: Boolean,
     onCollapse: () -> Unit,
@@ -710,8 +702,6 @@ internal fun NavRailPane(
             onFork = onFork,
             onDelete = onDelete,
             onReplyPermission = onReplyPermission,
-            onReplyQuestion = onReplyQuestion,
-            onSkipQuestion = onSkipQuestion,
             compact = true,
             containerColor = SurfaceContainerLow,
             progress = progress,

@@ -10,7 +10,6 @@ import dev.opcode42.core.sdk.WorkspaceOption
 import dev.opcode42.core.data.isNotFound
 import dev.opcode42.core.data.toUserMessage
 import dev.opcode42.core.model.PermissionRequest
-import dev.opcode42.core.model.QuestionRequest
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.network.ActiveConnectionProvider
 import dev.opcode42.core.store.ConnectionState
@@ -77,7 +76,6 @@ data class SessionListUiState(
     val pendingPermissions: Map<String, PermissionRequest> = emptyMap(),
     val decisionConnection: Any? = null,
     /** sessionID → first pending question, for an inline reply field in the menu. */
-    val pendingQuestions: Map<String, QuestionRequest> = emptyMap(),
     /**
      * parentID → *active* child sessions (the sub-agent `task` spawn of a parent turn). Children
      * are always excluded from the top-level list (they carry `parentID`); this map surfaces the
@@ -117,7 +115,6 @@ internal data class SessionInputs(
     val sessions: List<Session>,
     val sessionStatus: Map<String, String>,
     val permissions: Map<String, List<PermissionRequest>>,
-    val questions: Map<String, List<QuestionRequest>>,
 )
 
 /**
@@ -176,12 +173,8 @@ internal fun projectSessionList(
     val pendingPermissions = inputs.permissions
         .mapNotNull { (id, list) -> list.firstOrNull()?.let { id to it } }
         .toMap()
-    val pendingQuestions = inputs.questions
-        .mapNotNull { (id, list) -> list.firstOrNull()?.let { id to it } }
-        .toMap()
-
     fun working(s: Session) = isSessionBusy(statuses[s.id])
-    fun needsInput(s: Session) = pendingPermissions.containsKey(s.id) || pendingQuestions.containsKey(s.id)
+    fun needsInput(s: Session) = pendingPermissions.containsKey(s.id)
 
     // Tab counts always reflect the full active set, so the badges don't change with the tab.
     val allCount = active.size
@@ -218,7 +211,6 @@ internal fun projectSessionList(
         showArchived = showArchived,
         statuses = statuses,
         pendingPermissions = pendingPermissions,
-        pendingQuestions = pendingQuestions,
         childrenByParent = childrenByParent,
     )
 }
@@ -256,7 +248,7 @@ class SessionListViewModel @Inject constructor(
             _filter,
         ) { inputs, showArchived, query, filter ->
             projectSessionList(
-                SessionInputs(inputs.sessions, inputs.status, inputs.permissions, inputs.questions),
+                SessionInputs(inputs.sessions, inputs.status, inputs.permissions),
                 showArchived, query, filter,
             ).copy(
                 projects = inputs.projects,
@@ -463,11 +455,6 @@ class SessionListViewModel @Inject constructor(
         }
     }
 
-    // ── In-menu pending-action replies ────────────────────────────────────────
-    // Mirrors ChatViewModel.replyPermission/replyQuestion/rejectQuestion so a session
-    // that needs the user can be answered straight from the sessions menu, without
-    // opening it. The store maps drop the request on the *Replied/*Rejected event.
-
     /** Approve or deny a session's pending permission from the menu. */
     fun replyPermission(connectionIdentity: Any?, sessionId: String, requestId: String, reply: String) {
         viewModelScope.launch {
@@ -476,22 +463,6 @@ class SessionListViewModel @Inject constructor(
                     if (it.isNotFound()) sessionRepo.reconcilePending(sessionId)
                     else emitError("reply", it)
                 }
-        }
-    }
-
-    /** Answer a session's pending question from the menu. */
-    fun replyQuestion(requestId: String, answers: List<List<String>>) {
-        viewModelScope.launch {
-            sessionRepo.replyQuestion(requestId, answers)
-                .onFailure { if (!it.isNotFound()) emitError("reply", it) }
-        }
-    }
-
-    /** Skip a session's pending question from the menu. */
-    fun rejectQuestion(requestId: String) {
-        viewModelScope.launch {
-            sessionRepo.rejectQuestion(requestId)
-                .onFailure { if (!it.isNotFound()) emitError("reject", it) }
         }
     }
 }

@@ -96,8 +96,6 @@ fun SessionBrowser(
     onFork: (String) -> Unit,
     onDelete: (String) -> Unit,
     onReplyPermission: (Any?, String, String, String) -> Unit,
-    onReplyQuestion: (String, List<List<String>>) -> Unit,
-    onSkipQuestion: (String) -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     containerColor: Color = Surface,
@@ -119,13 +117,11 @@ fun SessionBrowser(
     // One row renderer, reused by the flat (rail) and date-grouped (full list) layouts below.
     val rowContent: @Composable (Session) -> Unit = { session ->
         val permission = uiState.pendingPermissions[session.id]
-        val question = uiState.pendingQuestions[session.id]
         SessionRow(
             session = session,
             isActive = session.id == activeSessionId,
             status = uiState.statuses[session.id],
             pendingPermission = permission,
-            pendingQuestion = question,
             showArchived = uiState.showArchived,
             mutationInProgress = session.id in uiState.mutatingSessions,
             onClick = { onOpen(session) },
@@ -136,8 +132,6 @@ fun SessionBrowser(
             onDelete = { onDelete(session.id) },
             onApprove = { permission?.let { onReplyPermission(uiState.decisionConnection, session.id, it.id, "once") } },
             onDeny = { permission?.let { onReplyPermission(uiState.decisionConnection, session.id, it.id, "reject") } },
-            onReply = { answers -> question?.let { onReplyQuestion(it.id, answers) } },
-            onSkip = { question?.let { onSkipQuestion(it.id) } },
             compact = compact,
             progress = progress,
             railVisible = railVisible,
