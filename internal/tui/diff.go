@@ -671,27 +671,18 @@ func (m Model) diffPatchPane(width, height int) string {
 func (m Model) diffPatchPaneSplit(f SnapshotFileDiff, width, height int) string {
 	s := m.styles
 	rows := unifiedToSplit(f.Patch)
-	// Prefix filename + blank so scroll offsets match the unified path
-	// (first-change scroll lands on the first hunk at index 2+).
-	type line struct {
-		kind string // "hdr" | "blank" | "row"
-		row  splitRow
-	}
-	raw := make([]line, 0, len(rows)+2)
-	raw = append(raw, line{kind: "hdr"}, line{kind: "blank"})
-	for _, r := range rows {
-		raw = append(raw, line{kind: "row", row: r})
-	}
-	start, end := windowFromAnchor(m.diff.scroll, len(raw), height)
+	layout := newSplitLayout(rows, width)
+	// Prefix filename + blank so scroll offsets match the unified path.
+	start, end := windowFromAnchor(m.diff.scroll, len(rows)+2, height)
 	out := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
-		switch raw[i].kind {
-		case "hdr":
+		switch i {
+		case 0:
 			out = append(out, padRow(s.Base.Bold(true).Render(truncate(f.File, width)), width, s.P.Bg))
-		case "blank":
+		case 1:
 			out = append(out, padRow("", width, s.P.Bg))
 		default:
-			out = append(out, strings.Split(renderSplitRows([]splitRow{raw[i].row}, f.File, s.P, width), "\n")[0])
+			out = append(out, layout.renderRow(rows[i-2], f.File, s.P))
 		}
 	}
 	return padLinesWidth(out, height, width, s.P.Bg)

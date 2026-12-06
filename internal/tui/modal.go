@@ -998,41 +998,63 @@ func (m Model) buildModalPanel() modalPanelBuild {
 	s := m.styles
 	ink := s.On(s.P.BgElev) // all nested text must pin BgElev (not stream Bg)
 
-	// innerWidth is the usable content width inside Padding(1,2): width - 2*2 = width-4.
-	// All rows are padded/truncated to innerWidth for uniform background fill.
-	const (
-		width      = 56
-		innerWidth = width - 4 // width minus 2×horizontal padding (Padding(1,2) → 2 cols each side)
-	)
+	// The default card is 58 cells including the borders. Narrow terminals
+	// use the available columns, with reduced padding only at extreme sizes.
+	width := 58
+	if m.width > 0 {
+		width = min(width, max(3, m.width))
+	}
+	padding := min(2, (width-3)/2)
+	innerWidth := width - 2 - 2*padding
+	panelStyle := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(s.P.BorderActive).
+		BorderBackground(s.P.BgElev).
+		Background(s.P.BgElev).
+		Padding(1, padding).
+		Width(width)
 
-	// surfaceRow renders a plain (non-selected) row with the panel surface
-	// background so every trailing cell is painted. Each call returns a string
-	// whose visible width == innerWidth. (plan 08c M8)
+	// Labels and remote error messages each occupy one display row so long
+	// values cannot change the card geometry or its mouse hit targets.
+	whitespace := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", "    ")
+	fitRow := func(content string) string {
+		return truncate(whitespace.Replace(content), innerWidth)
+	}
 	surfaceRow := func(content string) string {
-		return ink.Row(innerWidth, content)
+		return ink.Row(innerWidth, fitRow(content))
+	}
+	footerRows := func(content string) string {
+		// Key instructions may wrap at the current width because they do
+		// not affect the selectable rows or change as selection moves.
+		return ink.Row(innerWidth, ink.Faint.Render(content))
+	}
+	selectedRow := func(content string) string {
+		return s.Selection.Width(innerWidth).Render(fitRow(content))
+	}
+	fieldRow := func(input textinput.Model) string {
+		available := max(1, innerWidth-lipgloss.Width(input.Prompt)-1)
+		if input.Width() == 0 || input.Width() > available {
+			input.SetWidth(available)
+			input.SetCursor(input.Position())
+		}
+		return surfaceRow(input.View())
 	}
 
 	// The rename overlay is a single text field, not a list — no selectable
 	// rows to hover/click.
 	if m.modal == modalRename || m.modal == modalNativeAuth {
-		title, field, footer := "Rename session", m.renameInput.View(), "enter save · esc cancel"
+		title, field, footer := "Rename session", m.renameInput, "enter save · esc cancel"
 		if m.modal == modalNativeAuth {
-			title, field, footer = "Check the OpenCode server password", m.nativePasswordInput.View(), "enter connect · esc cancel"
+			title, field, footer = "Check the OpenCode server password", m.nativePasswordInput, "enter connect · esc cancel"
 		}
 		body := lipgloss.JoinVertical(lipgloss.Left,
 			surfaceRow(ink.Section.Render(title)),
 			surfaceRow(""),
-			field,
+			fieldRow(field),
 			surfaceRow(""),
-			surfaceRow(ink.Faint.Render(footer)),
+			footerRows(footer),
 		)
-		panel := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(s.P.BorderActive).
-			BorderBackground(s.P.BgElev).
-			Background(s.P.BgElev).
-			Padding(1, 2).Width(width + 2).Render(body) // v2: +2 for the border cols Width now includes
-		return modalPanelBuild{panel: panel}
+		return modalPanelBuild{panel: panelStyle.Render(body)}
 	}
 
 	// The connect overlay (plan 08e §D2) is a manual URL field + a nearby-
@@ -1046,7 +1068,7 @@ func (m Model) buildModalPanel() modalPanelBuild {
 		lines = append(lines, surfaceRow(ink.Section.Render("Connect")))
 		lines = append(lines, surfaceRow(""))
 		lines = append(lines, surfaceRow(ink.Faint.Render("Daemon URL")))
-		lines = append(lines, m.connectURLInput.View())
+		lines = append(lines, fieldRow(m.connectURLInput))
 		if m.connectError != "" {
 			lines = append(lines, surfaceRow(ink.Faint.Render(m.connectError)))
 		}
@@ -1069,7 +1091,7 @@ func (m Model) buildModalPanel() modalPanelBuild {
 			for i := start; i < end; i++ {
 				row := m.connectRowLabel(m.discoveredServers[i])
 				if i == m.modalSel && !m.connectFieldFocus {
-					lines = append(lines, s.Selection.Width(innerWidth).Render(" "+row))
+					lines = append(lines, selectedRow(" "+row))
 				} else {
 					lines = append(lines, surfaceRow(ink.Base.Render(" "+row)))
 				}
@@ -1079,14 +1101,8 @@ func (m Model) buildModalPanel() modalPanelBuild {
 			}
 		}
 		lines = append(lines, surfaceRow(""))
-		lines = append(lines, surfaceRow(ink.Faint.Render("enter connect · tab URL/list · esc close")))
-		panel := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(s.P.BorderActive).
-			BorderBackground(s.P.BgElev).
-			Background(s.P.BgElev).
-			Padding(1, 2).Width(width + 2).
-			Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+		lines = append(lines, footerRows("enter connect · tab URL/list · esc close"))
+		panel := panelStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 		return modalPanelBuild{panel: panel, rowFirstLine: rowFirstLine, rowStart: start, rowEnd: end, ok: end > start}
 	}
 
@@ -1123,7 +1139,7 @@ func (m Model) buildModalPanel() modalPanelBuild {
 		if m.nativeMode && m.paletteQuery != "" {
 			search = "Search  " + m.paletteQuery
 		}
-		lines = append(lines, surfaceRow(ink.Faint.Render(truncate(search, innerWidth-2))))
+		lines = append(lines, surfaceRow(ink.Faint.Render(search)))
 		lines = append(lines, surfaceRow(""))
 	}
 
@@ -1138,16 +1154,11 @@ func (m Model) buildModalPanel() modalPanelBuild {
 	}
 	rowFirstLine := len(lines)
 	for i := start; i < end; i++ {
-		// Truncate to one line so a long label can't wrap and inflate height
-		// when that row scrolls into (or is selected in) the window.
-		label := truncate(rows[i], innerWidth-1)
+		label := " " + rows[i]
 		if i == m.modalSel {
-			// Selection bar: amber bg, dark bold text — full inner width so the
-			// highlight extends to the right edge of the panel.
-			lines = append(lines, s.Selection.Width(innerWidth).Render(" "+label))
+			lines = append(lines, selectedRow(label))
 		} else {
-			// Non-selected rows: surface-filled so no transparent trailing cells.
-			lines = append(lines, surfaceRow(ink.Base.Render(" "+label)))
+			lines = append(lines, surfaceRow(ink.Base.Render(label)))
 		}
 	}
 	// Pad short windows so the list band is always maxRows tall when windowed
@@ -1165,16 +1176,9 @@ func (m Model) buildModalPanel() modalPanelBuild {
 		}
 	}
 	lines = append(lines, surfaceRow(""))
-	lines = append(lines, surfaceRow(ink.Faint.Render(footer)))
+	lines = append(lines, footerRows(footer))
 
-	panel := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(s.P.BorderActive).
-		BorderBackground(s.P.BgElev).
-		Background(s.P.BgElev).
-		Padding(1, 2).
-		Width(width + 2). // v2: +2 for the border cols Width now includes
-		Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+	panel := panelStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 
 	return modalPanelBuild{panel: panel, rowFirstLine: rowFirstLine, rowStart: start, rowEnd: end, ok: end > start}
 }

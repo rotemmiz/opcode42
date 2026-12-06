@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/rotemmiz/opcode42/internal/tui/theme"
 )
@@ -481,20 +482,10 @@ func humanInt(n int) string {
 }
 
 func truncate(s string, n int) string {
-	if n <= 0 { // no room — drop it rather than overflow the column
+	if n <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= n {
-		return s
-	}
-	if n == 1 {
-		return "…"
-	}
-	r := []rune(s)
-	if len(r) > n-1 {
-		r = r[:n-1]
-	}
-	return string(r) + "…"
+	return ansi.Truncate(s, n, "…")
 }
 
 // padRight left-aligns s in a field of width by right-padding with spaces.

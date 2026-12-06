@@ -167,6 +167,11 @@ func (m Model) composeCanvas() *lipgloss.Canvas {
 				canvas.SetCell(x, y, &uv.Cell{Content: " ", Width: 1, Style: bgStyle})
 				continue
 			}
+			// A wide grapheme owns the following zero-width cells. Painting
+			// those placeholders as spaces shifts all later columns on this row.
+			if c.Width == 0 {
+				continue
+			}
 			if c.Style.IsZero() {
 				c.Style = bgStyle
 				if c.Content == "" || c.Content == " " {
