@@ -83,7 +83,8 @@ for MODE in "${MODES[@]}"; do
 
   for tape in tapes/[0-9]*.tape; do
     echo "  · $(basename "$tape")"
-    vhs "$tape" >"out/$(basename "$tape").log" 2>&1 || {
+    env -u NO_COLOR TERM=xterm-256color COLORTERM=truecolor CLICOLOR_FORCE=1 \
+      vhs "$tape" >"out/$(basename "$tape").log" 2>&1 || {
       echo "$(basename "$tape") failed. See out/$(basename "$tape").log." >&2
       exit 1
     }

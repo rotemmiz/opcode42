@@ -146,7 +146,8 @@ Sleep 1s
 Screenshot first-message.png
 Sleep 500ms
 TAPE
-  vhs comparison.tape >"$OUT/$name-vhs.log" 2>&1
+  env -u NO_COLOR TERM=xterm-256color COLORTERM=truecolor CLICOLOR_FORCE=1 \
+    vhs comparison.tape >"$OUT/$name-vhs.log" 2>&1
   for file in transcript.png first-message.png transcript.gif transcript.ascii; do
     if [[ ! -s "$file" ]]; then
       echo "VHS did not create $file. See $OUT/$name-vhs.log" >&2

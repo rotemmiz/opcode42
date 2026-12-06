@@ -622,13 +622,25 @@ func (m Model) composerModeLine(width int) string {
 			left += faint.Render(" · ") + dim.Render("no model")
 		}
 	}
-	if badge := m.nativeBuildBadge(); badge != "" && !m.sidebarVisible() {
-		left += faint.Render("  " + badge)
+	if !m.sidebarVisible() {
+		left += m.renderNativeBuildBadge(elev)
 	}
 	if width < 8 {
 		return left
 	}
 	return lipgloss.NewStyle().Background(elev).Width(width).Render(left)
+}
+
+func (m Model) renderNativeBuildBadge(background theme.Color) string {
+	badge := m.nativeBuildBadge()
+	if badge == "" {
+		return ""
+	}
+	ink := m.styles.P.Cyan
+	if m.conn == Reconnecting {
+		ink = m.styles.P.Amber
+	}
+	return m.styles.InkOn(ink, background).Render("  " + badge)
 }
 
 // composerHintLine is the row under the elevated box (opencode prompt status

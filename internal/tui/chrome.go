@@ -345,13 +345,13 @@ func (m Model) sidebarView() string {
 	dot := s.InkOn(s.P.Green, panelBg).Render("•")
 	// Space + label must own panelBg; an unstyled " " becomes stream-Bg white
 	// on the light sidebar (same for Bold — rebuild from InkOn so Bg sticks).
-	build := " dev"
-	if badge := m.nativeBuildBadge(); badge != "" {
-		build = "  " + badge
+	build := m.renderNativeBuildBadge(panelBg)
+	if build == "" {
+		build = faint.Render(" dev")
 	}
 	foot.WriteString(dot + s.SpaceOn(panelBg) +
 		s.InkOn(s.P.Fg, panelBg).Bold(true).Render("Opcode42") +
-		faint.Render(build) + "\n")
+		build + "\n")
 
 	pad := m.height - lipgloss.Height(body) - lipgloss.Height(foot.String())
 	if pad < 0 {
