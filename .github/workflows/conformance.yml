@@ -36,6 +36,8 @@ jobs:
         with:
           go-version: "1.26"
           cache: true
+      - name: Verify pinned V2 operation ledger
+        run: python3 conformance/rewrite/generate.py --check
       - name: Build opcoded
         run: make build
       - name: Start opcoded
