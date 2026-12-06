@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.opcode42.core.store.ConnectionState
+import dev.opcode42.feature.connections.ConnectionProblem
+import dev.opcode42.feature.connections.SavedConnectionCheck
 import dev.opcode42.feature.connections.ServerConnection
 import dev.opcode42.core.design.theme.Opcode42Mono
 import dev.opcode42.core.design.theme.Hairline
@@ -44,9 +46,14 @@ import dev.opcode42.feature.settings.ThemeMode
 fun SettingsScreen(
     onNavigateBack: () -> Unit,
     onAddServer: () -> Unit,
+    onActiveServerChanged: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val onChanged by rememberUpdatedState(onActiveServerChanged)
+    LaunchedEffect(viewModel) {
+        viewModel.activeServerChanged.collect { onChanged() }
+    }
     val adaptiveInfo = androidx.compose.material3.adaptive.currentWindowAdaptiveInfo()
     val isTwoPane = adaptiveInfo.windowSizeClass.windowWidthSizeClass != androidx.window.core.layout.WindowWidthSizeClass.COMPACT
 
@@ -245,17 +252,24 @@ private fun ServersSection(
     onAddServer: () -> Unit,
 ) {
     CategoryHeader("Servers")
+    val checkingKey = (state.savedConnectionCheck as? SavedConnectionCheck.Checking)?.key
+    val failed = state.savedConnectionCheck as? SavedConnectionCheck.Failed
     state.connections.forEach { conn ->
-        val isActive = conn.key() == state.activeKey
-        ServerRow(
-            connection = conn,
-            isActive = isActive,
-            connectionState = if (isActive) state.activeConnectionState
-                else ConnectionState.Disconnected,
-            onSetActive = { viewModel.setActiveServer(conn.key()) },
-            onRemove = { viewModel.removeServer(conn.key()) },
-        )
-        HorizontalDivider()
+        key(conn.key()) {
+            val isActive = conn.key() == state.activeKey
+            ServerRow(
+                connection = conn,
+                isActive = isActive,
+                connectionState = if (isActive) state.activeConnectionState
+                    else ConnectionState.Disconnected,
+                checking = checkingKey == conn.key(),
+                actionsEnabled = checkingKey == null,
+                problem = failed?.takeIf { it.key == conn.key() }?.problem,
+                onSetActive = { viewModel.setActiveServer(conn.key()) },
+                onRemove = { viewModel.removeServer(conn.key()) },
+            )
+            HorizontalDivider()
+        }
     }
     ListItem(
         headlineContent = { Text("Add Server") },
@@ -278,7 +292,7 @@ private fun AboutSection(state: SettingsUiState) {
         headlineContent = { Text("Opcode42") },
         supportingContent = {
             val appLine = if (version.isNotBlank()) "Mobile client • $version" else "Mobile client"
-            val daemonLine = state.daemonVersion?.let { "Daemon • $it" }
+            val daemonLine = state.activeProtocol?.let { "Daemon • $it" }
             Column {
                 Text(appLine)
                 daemonLine?.let { Text(it) }
@@ -346,6 +360,9 @@ private fun ServerRow(
     connection: ServerConnection,
     isActive: Boolean,
     connectionState: ConnectionState,
+    checking: Boolean,
+    actionsEnabled: Boolean,
+    problem: ConnectionProblem?,
     onSetActive: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -355,6 +372,8 @@ private fun ServerRow(
     // grey (no server / disconnected). Only the active server has a live SSE state;
     // inactive servers show grey.
     val dotColor = when {
+        checking -> MaterialTheme.colorScheme.secondary
+        problem != null -> MaterialTheme.colorScheme.error
         !isActive -> MaterialTheme.colorScheme.outlineVariant
         connectionState is ConnectionState.Connected -> MaterialTheme.colorScheme.tertiary
         connectionState is ConnectionState.Connecting -> MaterialTheme.colorScheme.secondary
@@ -367,8 +386,18 @@ private fun ServerRow(
             Text(connection.displayName ?: connection.http.url)
         },
         supportingContent = {
-            if (connection.displayName != null) {
-                Text(connection.http.url, fontFamily = FontFamily.Monospace)
+            Column {
+                if (connection.displayName != null) {
+                    Text(connection.http.url, fontFamily = FontFamily.Monospace)
+                }
+                connection.protocolLabel?.let { Text(it) }
+                if (checking) Text("Checking server…")
+                if (problem != null) {
+                    Text(problem.message, color = MaterialTheme.colorScheme.error)
+                    if (problem == ConnectionProblem.Authentication) {
+                        Text("Use Add Server with this URL to update the password.")
+                    }
+                }
             }
         },
         leadingContent = {
@@ -383,18 +412,19 @@ private fun ServerRow(
             Box {
                 IconButton(
                     onClick = { showMenu = true },
+                    enabled = actionsEnabled,
                     modifier = Modifier.testTag("server-menu:${connection.key()}"),
                 ) {
                     Icon(Icons.Default.MoreVert, contentDescription = "More")
                 }
                 DropdownMenu(
-                    expanded = showMenu,
+                    expanded = showMenu && actionsEnabled,
                     onDismissRequest = { showMenu = false },
                     modifier = Modifier.border(androidx.compose.foundation.BorderStroke(1.dp, Hairline), MaterialTheme.shapes.extraSmall)
                 ) {
                     if (!isActive) {
                         DropdownMenuItem(
-                            text = { Text("Set as active", fontFamily = Opcode42Mono, fontSize = 13.sp) },
+                            text = { Text(if (problem != null) "Retry connection" else "Set as active", fontFamily = Opcode42Mono, fontSize = 13.sp) },
                             onClick = { onSetActive(); showMenu = false },
                         )
                     }
@@ -405,7 +435,7 @@ private fun ServerRow(
                 }
             }
         },
-        modifier = Modifier.clickable(onClick = onSetActive),
+        modifier = Modifier.clickable(enabled = !isActive && actionsEnabled, onClick = onSetActive),
     )
 }
 

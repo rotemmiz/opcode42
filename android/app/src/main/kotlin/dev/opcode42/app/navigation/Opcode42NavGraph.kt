@@ -4,9 +4,16 @@ import android.net.Uri
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
@@ -16,10 +23,13 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.opcode42.app.ui.AdaptiveChatScreen
 import dev.opcode42.feature.chat.DRAFT_SESSION_ID
+import dev.opcode42.feature.connections.ConnectionsViewModel
+import dev.opcode42.feature.connections.SavedConnectionCheck
 import dev.opcode42.feature.connections.ui.AddServerScreen
 import dev.opcode42.feature.connections.ui.ConnectScreen
 import dev.opcode42.feature.chat.ui.TasksScreen
 import dev.opcode42.feature.settings.AppPreferences
+import dev.opcode42.feature.sessions.SessionListViewModel
 import dev.opcode42.feature.settings.ui.SettingsScreen
 import dev.opcode42.feature.terminal.ui.TerminalScreen
 
@@ -65,17 +75,28 @@ fun Opcode42NavGraph(
 ) {
     val navController = rememberNavController()
 
-    // First-run gate: if no server is configured, start at the Connect screen instead of the
-    // chat draft. Read once at composition; a server added from Connect navigates to NewChat.
-    val connectionsViewModel: dev.opcode42.feature.connections.ConnectionsViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+    val connectionsViewModel: ConnectionsViewModel = hiltViewModel()
+    val sessionListViewModel: SessionListViewModel = hiltViewModel()
     val connections by connectionsViewModel.connections.collectAsStateWithLifecycle()
-    val hasServer = connections.isNotEmpty()
-    val startDestination = if (hasServer) Screen.NewChat.route else Screen.Connect.route
+    val active by connectionsViewModel.active.collectAsStateWithLifecycle()
+    val savedCheck by connectionsViewModel.savedConnectionCheck.collectAsStateWithLifecycle()
+    val startDestination = remember {
+        if (connections.isEmpty()) Screen.Connect.route else Screen.NewChat.route
+    }
+
+    LaunchedEffect(savedCheck, active) {
+        if (active == null && savedCheck is SavedConnectionCheck.Failed &&
+            navController.currentDestination?.route != Screen.Settings.route
+        ) {
+            navController.navigate(Screen.Settings.route) { launchSingleTop = true }
+        }
+    }
 
     // A push-notification tap deep-links straight to the relevant Chat screen.
     // Keyed on the tap token (not the session id) so a repeat push for the same
     // session still re-navigates.
-    LaunchedEffect(deepLinkToken) {
+    LaunchedEffect(deepLinkToken, active?.key()) {
+        if (active == null) return@LaunchedEffect
         val sessionId = deepLinkSessionId ?: return@LaunchedEffect
         navController.navigate(Screen.Chat.route(sessionId)) {
             launchSingleTop = true
@@ -142,7 +163,12 @@ fun Opcode42NavGraph(
             popExitTransition = { if (isChatFamily(targetState)) ExitTransition.None else null },
         ) { backStackEntry ->
             val sessionId = backStackEntry.arguments?.getString("sessionId") ?: return@composable
+            if (active == null) {
+                Connecting()
+                return@composable
+            }
             AdaptiveChatScreen(
+                sessionListViewModel = sessionListViewModel,
                 sessionId = sessionId,
                 onNavigateBack = { navController.popBackStack() },
                 onOpenTerminal = { directory ->
@@ -194,7 +220,12 @@ fun Opcode42NavGraph(
             popEnterTransition = { if (isChatFamily(initialState)) EnterTransition.None else null },
             popExitTransition = { if (isChatFamily(targetState)) ExitTransition.None else null },
         ) {
+            if (active == null) {
+                Connecting()
+                return@composable
+            }
             AdaptiveChatScreen(
+                sessionListViewModel = sessionListViewModel,
                 sessionId = DRAFT_SESSION_ID,
                 onNavigateBack = { navController.popBackStack() },
                 onOpenTerminal = { directory ->
@@ -227,6 +258,17 @@ fun Opcode42NavGraph(
                 onAddServer = {
                     navController.navigate(Screen.AddServer.route)
                 },
+                onActiveServerChanged = {
+                    val destination = when {
+                        connectionsViewModel.connections.value.isEmpty() -> Screen.Connect
+                        connectionsViewModel.active.value == null -> Screen.Settings
+                        else -> Screen.NewChat
+                    }
+                    navController.navigate(destination.route) {
+                        popUpTo(navController.graph.id)
+                        launchSingleTop = true
+                    }
+                },
             )
         }
 
@@ -240,5 +282,13 @@ fun Opcode42NavGraph(
                 onBack = { navController.popBackStack() },
             )
         }
+    }
+}
+
+
+@Composable
+private fun Connecting() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator()
     }
 }

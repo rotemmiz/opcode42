@@ -1,5 +1,9 @@
 package dev.opcode42.app.e2e
 
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Base64
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -12,6 +16,10 @@ import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import dev.opcode42.app.MainActivity
 import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -63,8 +71,21 @@ abstract class AndroidJourney {
 
     protected fun field(tag: String) = reveal(By.res(tag))
 
+    private fun findFresh(selector: BySelector, timeout: Long): UiObject2? {
+        if (Build.VERSION.SDK_INT < 34) return device.wait(Until.findObject(selector), timeout)
+        // The platform cache can retain a Compose node's previous text or enabled state.
+        val automation = instrumentation.uiAutomation
+        val deadline = SystemClock.uptimeMillis() + timeout
+        do {
+            automation.clearCache()
+            device.findObject(selector)?.let { return it }
+            SystemClock.sleep(150)
+        } while (SystemClock.uptimeMillis() < deadline)
+        return null
+    }
+
     protected fun element(selector: BySelector): UiObject2 =
-        device.wait(Until.findObject(selector), 15_000) ?: run {
+        findFresh(selector, 15_000) ?: run {
             val tree = ByteArrayOutputStream().also { device.dumpWindowHierarchy(it) }
             throw AssertionError("Timed out waiting for $selector\n$tree")
         }
@@ -90,9 +111,18 @@ abstract class AndroidJourney {
 
     private fun reveal(selector: BySelector): UiObject2 {
         repeat(4) {
-            device.wait(Until.findObject(selector), 750)?.let { return it }
+            findFresh(selector, 750)?.let { return it }
             val scroll = device.findObject(By.scrollable(true)) ?: return element(selector)
             if (!scroll.scroll(Direction.DOWN, 0.7f)) return element(selector)
+        }
+        return element(selector)
+    }
+
+    protected fun scrollTo(selector: BySelector, scroller: BySelector, direction: Direction): UiObject2 {
+        repeat(12) {
+            findFresh(selector, 750)?.let { return it }
+            // Compose can move the list without producing the scroll result UiAutomator expects.
+            element(scroller).scroll(direction, 0.85f)
         }
         return element(selector)
     }
@@ -103,8 +133,19 @@ abstract class AndroidJourney {
     }
 
     protected fun send(text: String) {
-        prompt.text = text
-        icon("Send")
+        val editable = By.res("chat-prompt").enabled(true)
+        val typed = By.res("chat-prompt").text(text).enabled(true)
+        // The draft composer can be replaced by the session composer after a first send.
+        for (attempt in 1..3) {
+            try {
+                element(editable).text = text
+                if (findFresh(typed, 750) != null) break
+            } catch (stale: StaleObjectException) {
+                if (attempt == 3) throw stale
+            }
+        }
+        element(typed)
+        clickTarget(By.desc("Send").clickable(true).enabled(true))
     }
 
     protected fun overflow(action: String) {
@@ -123,5 +164,62 @@ abstract class AndroidJourney {
 
     protected fun back() {
         device.pressBack()
+    }
+
+    protected fun request(
+        method: String,
+        path: String,
+        body: String? = null,
+        accepted: Set<Int> = emptySet(),
+    ): JSONObject {
+        val connection = URL("$url$path").openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = method
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 20_000
+            if (password.isNotEmpty()) {
+                val credentials = "${username.ifEmpty { "opencode" }}:$password"
+                val token = Base64.encodeToString(credentials.toByteArray(), Base64.NO_WRAP)
+                connection.setRequestProperty("Authorization", "Basic $token")
+            }
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.use { it.write(body.toByteArray()) }
+            }
+            val status = connection.responseCode
+            if (accepted.isNotEmpty()) {
+                check(status in accepted) { "$method $path returned HTTP $status, expected $accepted" }
+                return JSONObject()
+            }
+            check(status in 200..299) { "$method $path returned HTTP $status" }
+            return if (method == "DELETE") JSONObject()
+            else connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+        } catch (error: SocketTimeoutException) {
+            throw AssertionError("Timed out on $method $path", error)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    protected fun report(message: String) {
+        instrumentation.sendStatus(0, Bundle().apply { putString("stream", "\n$message\n") })
+    }
+
+    protected fun withCleanup(cleanup: () -> Unit, run: () -> Unit) {
+        var failure: Throwable? = null
+        try {
+            run()
+        } catch (error: Throwable) {
+            failure = error
+            throw error
+        } finally {
+            try {
+                cleanup()
+            } catch (error: Throwable) {
+                if (failure == null) throw error
+                failure.addSuppressed(error)
+            }
+        }
     }
 }

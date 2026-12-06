@@ -26,9 +26,8 @@ object NetworkModule {
      */
     @Provides
     @Singleton
-    fun provideOkHttpClient(authInterceptor: AuthInterceptor): OkHttpClient =
+    fun provideOkHttpClient(): OkHttpClient =
         OkHttpClient.Builder()
-            .addInterceptor(authInterceptor)
             .addInterceptor(
                 HttpLoggingInterceptor().apply {
                     level = HttpLoggingInterceptor.Level.BASIC
@@ -41,8 +40,7 @@ object NetworkModule {
 
     /**
      * Client for long-lived streams — the SSE event bus and the PTY WebSocket — which must not
-     * time out mid-stream. Derived from the REST client so auth, logging, and the other timeouts
-     * stay identical; only the read timeout is disabled.
+     * time out mid-stream. Keep the REST client's logging and connection timeouts.
      */
     @Provides
     @Singleton

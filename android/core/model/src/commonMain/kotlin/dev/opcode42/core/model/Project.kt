@@ -15,6 +15,7 @@ data class Project(
     val sandboxes: List<String> = emptyList(),
     val vcs: String? = null,
     val time: ProjectTime? = null,
+    val name: String? = null,
 )
 
 @Serializable

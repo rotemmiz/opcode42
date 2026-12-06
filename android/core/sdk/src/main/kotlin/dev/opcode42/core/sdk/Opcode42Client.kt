@@ -3,7 +3,6 @@ package dev.opcode42.core.sdk
 import dev.opcode42.core.model.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.json.*
-import okhttp3.Request
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -18,40 +17,17 @@ import javax.inject.Singleton
 class Opcode42Client @Inject constructor(
     private val transport: HttpTransport,
 ) {
+    val v2 = V2ReadClient(transport)
+
+    suspend fun discover(url: String, password: String?): ServerInfo = v2.discover(url, password)
+
     // ─── Session ──────────────────────────────────────────────────────────────
-
-    suspend fun listSessions(directory: String? = null): List<Session> =
-        transport.get("/session", directory) { json ->
-            val arr = json as? JsonArray ?: return@get emptyList()
-            arr.map { Opcode42Json.decodeFromJsonElement(Session.serializer(), it) }
-        }
-
-    /**
-     * `GET /project` — the daemon's projects, each with a worktree + sandboxes. Used to
-     * enumerate every directory so the session list can aggregate across projects without
-     * a configured working folder. Tolerates a non-array body (returns empty).
-     */
-    suspend fun listProjects(): List<Project> = transport.get("/project", null) { json ->
-        val arr = json as? JsonArray ?: return@get emptyList()
-        arr.mapNotNull { runCatching { Opcode42Json.decodeFromJsonElement(Project.serializer(), it) }.getOrNull() }
-    }
-
-    /** `GET /global/health` — the daemon's health + version (for the Settings About section). */
-    suspend fun getHealth(): String? = transport.get("/global/health", null) { json ->
-        (json as? JsonObject)?.get("version")?.jsonPrimitive?.content
-    }
 
     suspend fun createSession(directory: String? = null): Session = transport.post(
         path = "/session",
         body = buildJsonObject { directory?.let { put("directory", it) } },
         directory = directory,
     ) { json -> Opcode42Json.decodeFromJsonElement(Session.serializer(), json) }
-
-    suspend fun getMessages(sessionId: String, directory: String? = null): List<Message> =
-        transport.get("/session/$sessionId/message", directory = directory) { json ->
-            val arr = json as? JsonArray ?: return@get emptyList()
-            arr.mapNotNull { parseMessage(it, sessionId) }
-        }
 
     suspend fun sendPrompt(
         sessionId: String,
@@ -117,7 +93,7 @@ class Opcode42Client @Inject constructor(
      * `git status`): the *net* changed files, not the per-message snapshot churn. Each entry
      * carries file/additions/deletions/status; there's no patch, so it decodes into
      * [SnapshotFileDiff] (its `patch` stays null — same wire shape as `VcsFileStatus`). A
-     * backend without `/vcs` (the Go daemon currently 501s) throws and the caller swallows it.
+     * backend without `/vcs/status` returns a non-2xx response, which the caller handles.
      */
     suspend fun getVcsStatus(directory: String): List<SnapshotFileDiff> =
         transport.get("/vcs/status", directory = directory) { json ->
@@ -130,24 +106,13 @@ class Opcode42Client @Inject constructor(
      * GET /vcs/diff?directory=&mode=git — the working-tree changes *with patches* (the heavier
      * sibling of [getVcsStatus], which carries no patch). Each `VcsFileDiff` has the same wire
      * shape as a session snapshot diff, so it decodes into [SnapshotFileDiff] with `patch`
-     * populated — letting the diff viewer render it through the chat's `UnifiedDiffView`. Uses a
-     * manual URL (like [getSessionDiff]) for the extra `mode` query param. Best-effort: a backend
-     * without `/vcs` returns non-2xx, which throws and the caller swallows it.
+     * populated — letting the diff viewer render it through the chat's `UnifiedDiffView`.
      */
-    suspend fun getVcsDiff(directory: String, mode: String = "git"): List<SnapshotFileDiff> {
-        val base = transport.requireBaseUrl()
-        val url = "$base/vcs/diff" +
-            "?directory=${HttpTransport.enc(directory)}" +
-            "&mode=${HttpTransport.enc(mode)}"
-        val req = Request.Builder().url(url)
-            .header("X-Opencode-Directory", HttpTransport.enc(directory))
-            .get()
-            .build()
-        return transport.execute(req) { json ->
+    suspend fun getVcsDiff(directory: String, mode: String = "git"): List<SnapshotFileDiff> =
+        transport.execute(transport.request("/vcs/diff", directory, mapOf("mode" to mode)).build()) { json ->
             (json as? JsonArray)?.map { Opcode42Json.decodeFromJsonElement(SnapshotFileDiff.serializer(), it) }
                 ?: emptyList()
         }
-    }
 
     /** GET /provider — providers and their models, for the model picker. */
     suspend fun listProviders(directory: String? = null): ProvidersResponse =
@@ -170,16 +135,8 @@ class Opcode42Client @Inject constructor(
 
     /** GET /find/file?query= — fuzzy file paths for @-mentions. */
     suspend fun findFiles(query: String, directory: String? = null, limit: Int = 20): List<String> {
-        val base = transport.requireBaseUrl()
-        val params = buildString {
-            append("?query=").append(HttpTransport.enc(query))
-            append("&limit=").append(limit)
-            directory?.let { append("&directory=").append(HttpTransport.enc(it)) }
-        }
-        val req = Request.Builder().url("$base/find/file$params").also {
-            directory?.let { d -> it.header("X-Opencode-Directory", HttpTransport.enc(d)) }
-        }.get().build()
-        return transport.execute(req) { json ->
+        val request = transport.request("/find/file", directory, mapOf("query" to query, "limit" to limit.toString()))
+        return transport.execute(request.build()) { json ->
             (json as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
         }
     }
@@ -228,20 +185,14 @@ class Opcode42Client @Inject constructor(
      * avoid re-replaying the whole buffer (`internal/server/pty_ws.go` parseCursor).
      */
     fun connectPty(ptyId: String, authToken: String, cursor: Long? = null, directory: String? = null): PtyClient {
-        val base = transport.requireBaseUrl()
-        // Replace http(s):// with ws(s)://
-        val wsBase = base
-            .replace(Regex("^https://"), "wss://")
-            .replace(Regex("^http://"), "ws://")
-        val url = buildString {
-            append("$wsBase/pty/$ptyId/connect?auth_token=${HttpTransport.enc(authToken)}")
-            if (cursor != null) append("&cursor=$cursor")
-            directory?.let { append("&directory=${HttpTransport.enc(it)}") }
+        val query = buildMap {
+            put("auth_token", authToken)
+            cursor?.let { put("cursor", it.toString()) }
         }
         val output = Channel<String>(Channel.UNLIMITED)
         val cursorCh = Channel<Long>(Channel.CONFLATED)
         val listener = PtyClient.createListener(output, cursorCh)
-        val request = Request.Builder().url(url).build()
+        val request = transport.request("/pty/$ptyId/connect", directory, query).build()
         val ws = transport.webSocket(request, listener)
         return PtyClient(ws, output, cursorCh)
     }
@@ -269,14 +220,7 @@ class Opcode42Client @Inject constructor(
         messageId: String,
         directory: String,
     ): List<SnapshotFileDiff> {
-        val base = transport.requireBaseUrl()
-        val url = "$base/session/$sessionId/diff" +
-            "?messageID=${HttpTransport.enc(messageId)}" +
-            "&directory=${HttpTransport.enc(directory)}"
-        val req = Request.Builder().url(url)
-            .header("X-Opencode-Directory", HttpTransport.enc(directory))
-            .get()
-            .build()
+        val req = transport.request("/session/$sessionId/diff", directory, mapOf("messageID" to messageId)).build()
         return transport.execute(req) { json ->
             (json as? JsonArray)?.map { Opcode42Json.decodeFromJsonElement(SnapshotFileDiff.serializer(), it) }
                 ?: emptyList()
@@ -457,10 +401,7 @@ class Opcode42Client @Inject constructor(
      * (no registration) already holds.
      */
     suspend fun unregisterPush(deviceId: String): Boolean {
-        val req = Request.Builder()
-            .url(transport.buildUrl("/push/register/${HttpTransport.enc(deviceId)}", null))
-            .delete()
-            .build()
+        val req = transport.request("/push/register/${HttpTransport.enc(deviceId)}").delete().build()
         return transport.call(req) { resp ->
             if (resp.isSuccessful || resp.code == 404) true
             else throw HttpException(resp.code, resp.body?.string())

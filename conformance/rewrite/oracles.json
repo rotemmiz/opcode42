@@ -1,0 +1,135 @@
+{
+  "frozen-v1": {
+    "listener": "v1",
+    "tag": null,
+    "commit": "0d67d659fccfdc98ad66bd926e5fca23ef006d3a",
+    "openapi": {
+      "path": "../openapi-reference.json",
+      "source": "https://raw.githubusercontent.com/anomalyco/opencode/0d67d659fccfdc98ad66bd926e5fca23ef006d3a/packages/sdk/openapi.json",
+      "sha256": "f01e4a0e0432907457d5726d71c522205cdcbb31e7a1178df2a8d260ef0cb48a",
+      "operation_count": 131
+    }
+  },
+  "v1.15.11": {
+    "listener": "v1",
+    "tag": "v1.15.11",
+    "commit": "d2bd7eaad54bf39de04bf6e279d5953bd1666574",
+    "openapi": {
+      "path": "openapi/v1.15.11.json",
+      "source": "https://raw.githubusercontent.com/anomalyco/opencode/d2bd7eaad54bf39de04bf6e279d5953bd1666574/packages/sdk/openapi.json",
+      "sha256": "e8487ab3f123b34196baeba11053a301b1331f464f3200d33948370a50137897",
+      "operation_count": 131
+    },
+    "release": "https://github.com/anomalyco/opencode/releases/tag/v1.15.11",
+    "packages": {
+      "cli": "opencode-ai",
+      "client": "@opencode-ai/sdk",
+      "plugin": "@opencode-ai/plugin",
+      "version": "1.15.11"
+    },
+    "archives": {
+      "darwin-arm64": {
+        "url": "https://github.com/anomalyco/opencode/releases/download/v1.15.11/opencode-darwin-arm64.zip",
+        "sha256": "f82f0bdb285836971c63677dd18d7005dbaf46bfd04e22383905bf8453f4db8c",
+        "binary_sha256": "fe28e57fd7c7e5d133e66ee906c519d2b1c3b263c59165123be91d680b105c9a"
+      },
+      "linux-x64": {
+        "url": "https://github.com/anomalyco/opencode/releases/download/v1.15.11/opencode-linux-x64.tar.gz",
+        "sha256": "49317253722c698394980e1921ff28e919d79bb29d5c3f4cf314a4adaf7037cd"
+      }
+    },
+    "capture": {
+      "arguments": [
+        "serve",
+        "--hostname",
+        "127.0.0.1",
+        "--port",
+        "<port>"
+      ],
+      "password_env": "OPENCODE_SERVER_PASSWORD",
+      "readiness": "/global/health",
+      "legacy_api_session_items": "items"
+    }
+  },
+  "v1.19.6": {
+    "listener": "v1",
+    "tag": "v1.19.6",
+    "commit": "f4e363c8295fa90a03dddc451882fffe8fbce357",
+    "openapi": {
+      "path": "openapi/v1.19.6.json",
+      "source": "https://raw.githubusercontent.com/anomalyco/opencode/f4e363c8295fa90a03dddc451882fffe8fbce357/packages/sdk/openapi.json",
+      "sha256": "d224c1a7506ae981c8d4fc1a8d1f58ac185e27324f94d4daf1b8f84fc2552d26",
+      "operation_count": 188
+    },
+    "release": "https://github.com/anomalyco/opencode/releases/tag/v1.19.6",
+    "packages": {
+      "cli": "opencode-ai",
+      "client": "@opencode-ai/sdk",
+      "plugin": "@opencode-ai/plugin",
+      "version": "1.19.6"
+    },
+    "archives": {
+      "darwin-arm64": {
+        "url": "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-darwin-arm64.zip",
+        "sha256": "c0be3f34dde2fdcb31b25120f303c6ed5b69b828f16e5e0fbecff21a882adda1",
+        "binary_sha256": "caf965f08f58574a79a9b5b579856d1cf443e8ed55d310e3529ddd5ae8cf5698"
+      },
+      "linux-x64": {
+        "url": "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz",
+        "sha256": "47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057"
+      }
+    },
+    "capture": {
+      "arguments": [
+        "serve",
+        "--hostname",
+        "127.0.0.1",
+        "--port",
+        "<port>"
+      ],
+      "password_env": "OPENCODE_SERVER_PASSWORD",
+      "readiness": "/global/health",
+      "legacy_api_session_items": "data"
+    }
+  },
+  "v2.4.5": {
+    "listener": "v2",
+    "tag": "v2.4.5",
+    "commit": "891bb1ba27226896e237752663fa4d9e5067ed1d",
+    "openapi": {
+      "path": "openapi/v2.4.5.json",
+      "source": "https://raw.githubusercontent.com/anomalyco/opencode/891bb1ba27226896e237752663fa4d9e5067ed1d/packages/protocol/openapi.json",
+      "sha256": "085c4941a49528de14951e1bf0592a5facb4c731823217a28262f87fe0ae591d",
+      "operation_count": 205
+    },
+    "release": "https://github.com/anomalyco/opencode/releases/tag/v2.4.5",
+    "packages": {
+      "cli": "@opencode/cli",
+      "client": "@opencode/client",
+      "plugin": "@opencode/plugin",
+      "version": "2.4.5"
+    },
+    "archives": {
+      "darwin-arm64": {
+        "url": "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-darwin-arm64.zip",
+        "sha256": "97077ee772f5ec5f6a5ab9c8365b1022c3fe83368f4aec83d38eb544dfb3400e",
+        "binary_sha256": "946d56e33f6887931a8b4a77169084ac9efe8da5865d3f4f5b71cfb9f38d726d"
+      },
+      "linux-x64": {
+        "url": "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-linux-x64.tar.gz",
+        "sha256": "51a439e5522d4dd05c2ac8e97cf3cfddeffdc3d4116f644acb901741d940fdff"
+      }
+    },
+    "capture": {
+      "arguments": [
+        "serve",
+        "--hostname",
+        "127.0.0.1",
+        "--port",
+        "<port>"
+      ],
+      "password_env": "OPENCODE_PASSWORD",
+      "readiness": "/api/info"
+    }
+  }
+}

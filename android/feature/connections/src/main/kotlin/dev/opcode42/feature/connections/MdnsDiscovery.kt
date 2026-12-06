@@ -4,13 +4,20 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.opcode42.core.sdk.HttpException
+import dev.opcode42.core.sdk.Opcode42Client
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -19,13 +26,13 @@ import javax.inject.Singleton
  * A discovered mDNS server — the resolved host:port + the service name (e.g. `opencode-4096`).
  */
 data class DiscoveredServer(val name: String, val host: String, val port: Int) {
-    val url: String get() = "http://$host:$port"
+    val url: String get() = if (':' in host) "http://[$host]:$port" else "http://$host:$port"
 }
 
 /**
  * LAN mDNS discovery for opencode/Opcode42 daemons. Browses two service types in parallel:
- *  - `_http._tcp` — what opencode advertises (`packages/opencode/src/server/mdns.ts:14-20`).
- *  - `_opencode._tcp` — Opcode42's brand service type (plan 13).
+ *  - `_http._tcp` for HTTP services advertised through DNS-SD.
+ *  - `_opencode._tcp` for Opcode42 service advertisements.
  *
  * Filters by service-name prefix `opencode-` / `opcode42-` so non-opencode HTTP services on the
  * LAN are not surfaced. Acquires a [WifiManager.MulticastLock] while discovering (multicast
@@ -34,6 +41,7 @@ data class DiscoveredServer(val name: String, val host: String, val port: Int) {
 @Singleton
 class MdnsDiscovery @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val client: Lazy<Opcode42Client>,
 ) {
     private val _servers = MutableStateFlow<List<DiscoveredServer>>(emptyList())
     val servers: StateFlow<List<DiscoveredServer>> = _servers.asStateFlow()
@@ -41,7 +49,7 @@ class MdnsDiscovery @Inject constructor(
     private var nsdManager: NsdManager? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private val activeListeners = mutableMapOf<String, NsdManager.DiscoveryListener>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var browseJob: Job? = null
 
     /**
      * Start browsing. Safe to call repeatedly; a no-op if already running.
@@ -53,7 +61,10 @@ class MdnsDiscovery @Inject constructor(
      * On real devices, the NsdManager path works and the loopback probe is a harmless no-op.
      */
     fun start() {
-        if (nsdManager != null) return
+        if (browseJob != null) return
+        val job = SupervisorJob()
+        browseJob = job
+        val scope = CoroutineScope(job + Dispatchers.IO)
         val manager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
         nsdManager = manager
 
@@ -70,9 +81,7 @@ class MdnsDiscovery @Inject constructor(
                     override fun onDiscoveryStarted(serviceType: String) {}
                     override fun onDiscoveryStopped(serviceType: String) {}
 
-                    override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                        activeListeners.remove(serviceType)
-                    }
+                    override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
 
                     override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
 
@@ -80,11 +89,13 @@ class MdnsDiscovery @Inject constructor(
                         val name = info.serviceName
                         // Only opencode/opcode42 daemons — filter by name prefix.
                         if (!name.startsWith("opencode-") && !name.startsWith("opcode42-")) return
-                        resolve(info)
+                        resolve(manager, info, scope)
                     }
 
                     override fun onServiceLost(info: NsdServiceInfo) {
-                        _servers.value = _servers.value.filterNot { it.name == info.serviceName }
+                        if (scope.coroutineContext[Job]?.isActive == true) {
+                            _servers.update { servers -> servers.filterNot { it.name == info.serviceName } }
+                        }
                     }
                 }
                 activeListeners[serviceType] = listener
@@ -95,41 +106,38 @@ class MdnsDiscovery @Inject constructor(
         // Emulator fallback: probe 10.0.2.2 (host loopback) on common opencode ports.
         // On a real device these ports are unlikely to be open on a random 10.0.2.2, so the
         // probe is a harmless no-op there.
-        probeLoopbackCandidate()
+        val host = "10.0.2.2"
+        for (port in listOf(4096, 3000, 8080, 443)) {
+            probe(DiscoveredServer("opencode-$port (host)", host, port), scope)
+        }
     }
 
-    /**
-     * Probe the emulator's host-loopback (10.0.2.2) on common opencode ports. If a daemon
-     * responds, add it as a discovered server so the Connect screen can offer it even when
-     * mDNS multicast doesn't cross the emulator NAT.
-     */
-    private fun probeLoopbackCandidate() {
+    private fun probe(server: DiscoveredServer, scope: CoroutineScope) {
         scope.launch {
-            val host = "10.0.2.2"
-            listOf(4096, 3000, 8080, 443).forEach { port ->
-                val reachable = runCatching {
-                    val socket = java.net.Socket()
-                    socket.connect(java.net.InetSocketAddress(host, port), 800)
-                    socket.close()
-                    true
-                }.getOrDefault(false)
-                if (reachable) {
-                    val server = DiscoveredServer("opencode-$port (host)", host, port)
-                    _servers.value = (_servers.value + server).distinctBy { it.host to it.port }
-                }
+            val known = try {
+                client.get().discover(server.url, password = null)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpException) {
+                // Show a challenged candidate so the user can enter credentials and verify it.
+                e.code == 401
+            } catch (_: Exception) {
+                false
+            }
+            ensureActive()
+            if (known) {
+                _servers.update { servers -> (servers + server).distinctBy { it.host to it.port } }
             }
         }
     }
 
-    private fun resolve(info: NsdServiceInfo) {
-        val manager = nsdManager ?: return
+    private fun resolve(manager: NsdManager, info: NsdServiceInfo, scope: CoroutineScope) {
         val resolveListener = object : NsdManager.ResolveListener {
             override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                 val host = serviceInfo.host?.hostAddress ?: return
                 val port = serviceInfo.port
-                val server = DiscoveredServer(serviceInfo.serviceName, host, port)
-                // Dedupe by (host, port) across the two browse types.
-                _servers.value = (_servers.value + server).distinctBy { it.host to it.port }
+                probe(DiscoveredServer(serviceInfo.serviceName, host, port), scope)
             }
 
             override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
@@ -141,7 +149,9 @@ class MdnsDiscovery @Inject constructor(
      * Stop browsing and release the multicast lock. Call on screen dispose.
      */
     fun stop() {
-        activeListeners.forEach { (type, listener) ->
+        browseJob?.cancel()
+        browseJob = null
+        activeListeners.forEach { (_, listener) ->
             runCatching { nsdManager?.stopServiceDiscovery(listener) }
         }
         activeListeners.clear()

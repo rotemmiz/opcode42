@@ -15,6 +15,7 @@ data class SseEvent(
 /** Typed wrappers for events the app handles. */
 sealed class AppEvent {
     /** Server lifecycle */
+    data object ServerConnecting : AppEvent()
     data object ServerConnected : AppEvent()
     data object ServerHeartbeat : AppEvent()
     data object GlobalDisposed : AppEvent()

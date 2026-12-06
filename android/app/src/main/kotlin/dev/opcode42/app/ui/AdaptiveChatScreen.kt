@@ -67,6 +67,8 @@ import dev.opcode42.feature.sessions.relativeTime
 import dev.opcode42.feature.sessions.SessionListEvent
 import dev.opcode42.feature.sessions.SessionListUiState
 import dev.opcode42.feature.sessions.SessionListViewModel
+import dev.opcode42.core.model.Project
+import dev.opcode42.core.sdk.WorkspaceOption
 import dev.opcode42.feature.sessions.ui.SessionBrowser
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -279,6 +281,12 @@ fun AdaptiveChatScreen(
                 onOpenTasksBoard = onOpenTasksBoard,
                 onQueryChange = sessionListViewModel::setQuery,
                 onFilterChange = sessionListViewModel::setFilter,
+                onSelectLocation = { project, workspace ->
+                    sessionListViewModel.selectLocation(project, workspace)
+                    if (sessionId != DRAFT_SESSION_ID) onNewSession()
+                },
+                onLoadMore = sessionListViewModel::loadMoreSessions,
+                onRetrySessions = sessionListViewModel::loadSessions,
                 onRename = sessionListViewModel::renameSession,
                 onArchive = sessionListViewModel::archiveSession,
                 onFork = { id -> sessionListViewModel.forkSession(id) { onNavigateToSession(it.id) } },
@@ -516,6 +524,9 @@ internal fun NavRailPane(
     onOpenTasksBoard: () -> Unit,
     onQueryChange: (String) -> Unit,
     onFilterChange: (SessionFilter) -> Unit,
+    onSelectLocation: (Project?, WorkspaceOption?) -> Unit,
+    onLoadMore: () -> Unit,
+    onRetrySessions: () -> Unit,
     onRename: (String, String) -> Unit,
     onArchive: (String) -> Unit,
     onFork: (String) -> Unit,
@@ -623,6 +634,9 @@ internal fun NavRailPane(
             onOpen = { session -> onSelectSession(session.id) },
             onQueryChange = onQueryChange,
             onFilterChange = onFilterChange,
+            onSelectLocation = onSelectLocation,
+            onLoadMore = onLoadMore,
+            onRetry = onRetrySessions,
             onRename = onRename,
             onArchive = onArchive,
             onFork = onFork,

@@ -6,7 +6,9 @@ import dev.opcode42.core.sdk.BaseUrlProvider
 import dev.opcode42.core.sdk.HttpTransport
 import dev.opcode42.core.sdk.Opcode42Client
 import dev.opcode42.core.store.AppStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -72,6 +74,75 @@ class DefaultChatRepositoryTest {
 
         assertTrue(snap.parts.containsKey("m1"))
         assertFalse(snap.parts.containsKey("m2"))
+    }
+
+    @Test fun refreshSessionStatus_readsV2ActiveMapAndTreatsAnAbsentSessionAsIdle() = runTest {
+        server.enqueue(json("""{"data":{"ses1":{"type":"running"}}}"""))
+        server.enqueue(json("""{"data":{}}"""))
+
+        assertTrue(repo.refreshSessionStatus("ses1", "/dir").isSuccess)
+        assertEquals("running", repo.observe("ses1").first().status)
+        assertEquals("/api/session/active", server.takeRequest().requestUrl?.encodedPath)
+
+        assertTrue(repo.refreshSessionStatus("ses1", "/dir").isSuccess)
+        assertEquals("idle", repo.observe("ses1").first().status)
+    }
+
+    @Test fun loadMessages_opensAuthoritativeSessionAndPrependsOlderHistory() = runTest {
+        server.enqueue(json("""{"data":{"id":"s1","location":{"directory":"/real"}}}"""))
+        server.enqueue(json("""{"data":[{"id":"m2","type":"user","time":{"created":2},"text":"new"}],"cursor":{"next":"older+=/"}}"""))
+        server.enqueue(json("""{"data":[{"id":"m3","type":"user","time":{"created":1},"text":"old"}],"cursor":{"next":null}}"""))
+        assertTrue(repo.loadMessages("s1", "/previous-directory").isSuccess)
+        assertTrue(repo.observe("s1").first().hasOlderMessages)
+        assertEquals("/real", repo.observe("s1").first().session?.directory)
+        assertEquals("/api/session/s1", server.takeRequest().path)
+        assertEquals("desc", server.takeRequest().requestUrl?.queryParameter("order"))
+
+        assertTrue(repo.loadMessages("s1", null, older = true).isSuccess)
+        assertEquals("older+=/", server.takeRequest().requestUrl?.queryParameter("cursor"))
+        val snapshot = repo.observe("s1").first()
+        assertFalse(snapshot.hasOlderMessages)
+        assertEquals(listOf("old","new"), snapshot.messages.map { (it.parts.single() as TextPart).text })
+    }
+
+    private fun json(body: String) = MockResponse()
+        .setHeader("Content-Type", "application/json")
+        .setBody(body)
+
+    @Test fun loadMessages_refreshAfterGapStartsPagingFromTheNewPage() = runTest {
+        val session = """{"data":{"id":"s1","location":{"directory":"/work"}}}"""
+        server.enqueue(json(session))
+        server.enqueue(json("""{"data":[{"id":"old","type":"user","time":{"created":1},"text":"old"}],"cursor":{"next":"stale"}}"""))
+        server.enqueue(json(session))
+        server.enqueue(json("""{"data":[{"id":"new","type":"user","time":{"created":3},"text":"new"}],"cursor":{"next":"bridge"}}"""))
+        server.enqueue(json("""{"data":[{"id":"mid","type":"user","time":{"created":2},"text":"mid"}],"cursor":{"next":"reaches-old"}}"""))
+
+        assertTrue(repo.loadMessages("s1", null).isSuccess)
+        assertTrue(repo.loadMessages("s1", null).isSuccess)
+        assertEquals(listOf("new"), repo.observe("s1").first().messages.map { it.id })
+        assertTrue(repo.loadMessages("s1", null, older = true).isSuccess)
+        repeat(4) { server.takeRequest() }
+        assertEquals("bridge", server.takeRequest().requestUrl?.queryParameter("cursor"))
+        assertEquals(listOf("mid", "new"), repo.observe("s1").first().messages.map { it.id })
+    }
+
+    @Test fun statusSnapshot_doesNotOverwriteASseUpdateDuringTheFetch() = runTest {
+        val fetching = CompletableDeferred<Unit>()
+        val snapshot = CompletableDeferred<AppEvent.SessionStatus>()
+        val refresh = launch {
+            store.refreshSessionStatus("ses1") {
+                fetching.complete(Unit)
+                snapshot.await()
+            }
+        }
+        fetching.await()
+        store.dispatch(AppEvent.SessionStatus("ses1", "retry", retryAttempt = 2))
+        snapshot.complete(AppEvent.SessionStatus("ses1", "idle"))
+        refresh.join()
+
+        val status = repo.observe("ses1").first()
+        assertEquals("retry", status.status)
+        assertEquals(2, status.retryAttempt)
     }
 
     @Test fun loadDiff_isIdempotent_secondCallHitsNoNetwork() = runTest {

@@ -37,6 +37,7 @@ data class ChatSnapshot(
     val status: String = "idle",
     val retryAttempt: Int? = null,
     val diffs: Map<String, List<SnapshotFileDiff>> = emptyMap(),
+    val hasOlderMessages: Boolean = false,
 )
 
 /**
@@ -51,7 +52,9 @@ interface ChatRepository {
     /** Global connection state — the UI reloads messages on each (re)connect. */
     val connectionState: Flow<ConnectionState>
 
-    suspend fun loadMessages(sessionId: String, directory: String?): Result<Unit>
+    suspend fun loadMessages(sessionId: String, directory: String?, older: Boolean = false): Result<Unit>
+
+    suspend fun refreshSessionStatus(sessionId: String, directory: String?): Result<Unit>
 
     /** D1 — Fetch a subagent (child) session's message transcript and cache it for inline
      *  display in a SubAgentBlock. Returns the messages so the caller (ChatViewModel) can
@@ -117,18 +120,52 @@ class DefaultChatRepository @Inject constructor(
             status = s.sessionStatus[sessionId] ?: "idle",
             retryAttempt = s.retryAttempts[sessionId],
             diffs = s.diffs.filterKeys { it in messageIds },
+            hasOlderMessages = s.historyCursors[sessionId] != null,
         )
     }.distinctUntilChanged()
 
     override val connectionState: Flow<ConnectionState> =
         store.state.map { it.connectionState }.distinctUntilChanged()
 
-    override suspend fun loadMessages(sessionId: String, directory: String?): Result<Unit> = resultOf {
-        client.getMessages(sessionId, directory).forEach { store.dispatch(AppEvent.MessageUpdated(it)) }
+    override suspend fun loadMessages(sessionId: String, directory: String?, older: Boolean): Result<Unit> = resultOf {
+        val target = client.v2.target()
+        val state = store.state.value
+        if (state.connectionIdentity !== target.identity) return@resultOf
+        val cursor = if (older) state.historyCursors[sessionId] ?: return@resultOf else null
+        val session = if (older) null else client.v2.session(target, sessionId)
+        val page = client.v2.messages(target, sessionId, cursor)
+        store.updateForConnection(target.identity) { current ->
+            val existing = current.messages[sessionId].orEmpty()
+            val oldestLoaded = existing.firstOrNull()
+            val incomingIds = page.items.mapTo(HashSet()) { it.id }
+            val overlaps = existing.any { it.id in incomingIds }
+            val next = when {
+                older -> page.next.takeUnless { it == cursor }
+                overlaps && oldestLoaded?.id !in incomingIds &&
+                    sessionId in current.historyCursors -> current.historyCursors[sessionId]
+                else -> page.next
+            }
+            // A disjoint refresh can mean more than one page arrived while offline. Start at
+            // the new page's cursor so the older action can reach the intervening messages.
+            val cached = if (older || overlaps) existing else emptyList()
+            val messages = (page.items + cached).distinctBy { it.id }
+                .sortedWith(compareBy({ it.time.created }, { it.id }))
+            current.copy(
+                sessions = if (session == null) current.sessions else
+                    (listOf(session) + current.sessions).distinctBy { it.id }.sortedBy { it.id },
+                messages = current.messages + (sessionId to messages),
+                historyCursors = current.historyCursors + (sessionId to next),
+            )
+        }
+    }
+
+    override suspend fun refreshSessionStatus(sessionId: String, directory: String?): Result<Unit> = resultOf {
+        val target = client.v2.target()
+        store.refreshSessionStatus(sessionId, target.identity) { client.v2.sessionStatus(target, sessionId) }
     }
 
     override suspend fun loadChildMessages(childSessionId: String): List<Message> =
-        client.getMessages(childSessionId, null)
+        client.v2.messages(client.v2.target(), childSessionId).items.asReversed()
 
     override suspend fun send(
         sessionId: String,

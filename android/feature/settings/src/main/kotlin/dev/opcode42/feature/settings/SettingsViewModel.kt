@@ -5,9 +5,11 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.opcode42.core.data.SessionRepository
 import dev.opcode42.core.store.ConnectionState
+import dev.opcode42.feature.connections.SavedConnectionCheck
 import dev.opcode42.feature.connections.ServerConnection
 import dev.opcode42.feature.connections.ServerConnectionManager
 import dev.opcode42.feature.notifications.PushController
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -20,8 +22,8 @@ data class SettingsUiState(
     val dynamicColor: Boolean = false,
     /** SSE connection state for the active server — drives the server-row status dot (G1). */
     val activeConnectionState: ConnectionState = ConnectionState.Disconnected,
-    /** Daemon version from `GET /global/health`, for the About section (G1). null = not fetched. */
-    val daemonVersion: String? = null,
+    val activeProtocol: String? = null,
+    val savedConnectionCheck: SavedConnectionCheck = SavedConnectionCheck.Idle,
 )
 
 @HiltViewModel
@@ -32,7 +34,8 @@ class SettingsViewModel @Inject constructor(
     private val sessionRepo: SessionRepository,
 ) : ViewModel() {
 
-    private val _daemonVersion = MutableStateFlow<String?>(null)
+    private val _activeServerChanged = Channel<Unit>(Channel.CONFLATED)
+    val activeServerChanged = _activeServerChanged.receiveAsFlow()
 
     val uiState: StateFlow<SettingsUiState> = combine(
         connectionManager.connections,
@@ -47,18 +50,11 @@ class SettingsViewModel @Inject constructor(
             themeMode = themeMode,
             dynamicColor = dynamicColor,
             activeConnectionState = connState,
+            activeProtocol = active?.protocolLabel,
         )
-    }.combine(_daemonVersion) { state, ver ->
-        state.copy(daemonVersion = ver)
+    }.combine(connectionManager.savedConnectionCheck) { state, check ->
+        state.copy(savedConnectionCheck = check)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
-
-    init {
-        // Fetch the daemon version once for the About section.
-        viewModelScope.launch {
-            runCatching { sessionRepo.fetchDaemonVersion() }
-                .onSuccess { ver -> _daemonVersion.value = ver }
-        }
-    }
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { appPreferences.setThemeMode(mode) }
@@ -68,28 +64,21 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { appPreferences.setDynamicColor(enabled) }
     }
 
-    /**
-     * Removes a server. When the *active* server is removed we first unregister
-     * this device's push token from its daemon (the DELETE must hit the daemon
-     * we are leaving, so it runs before the active connection switches away),
-     * then re-sync registration against whichever server becomes active.
-     */
     fun removeServer(key: String) {
-        val wasActive = connectionManager.activeServerConnectionFlow.value?.key() == key
-        if (wasActive) {
-            viewModelScope.launch {
-                pushController.logoutAndAwait()
-                connectionManager.remove(key)
+        viewModelScope.launch {
+            if (connectionManager.remove(key, pushController::logoutAndAwait)) {
                 pushController.start()
+                _activeServerChanged.trySend(Unit)
             }
-        } else {
-            connectionManager.remove(key)
         }
     }
 
     fun setActiveServer(key: String) {
-        connectionManager.setActive(key)
-        // Register this device with the newly-active daemon.
-        pushController.start()
+        viewModelScope.launch {
+            if (connectionManager.setActive(key)) {
+                pushController.start()
+                _activeServerChanged.trySend(Unit)
+            }
+        }
     }
 }

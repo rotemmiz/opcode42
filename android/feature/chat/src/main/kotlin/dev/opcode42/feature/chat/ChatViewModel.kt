@@ -13,6 +13,7 @@ import dev.opcode42.core.store.ConnectionState
 import dev.opcode42.core.store.OptimisticMessage
 import dev.opcode42.feature.chat.data.StashStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -34,6 +35,8 @@ data class TodoItem(
 sealed interface ChatEvent {
     data class ShowError(val message: String) : ChatEvent
 }
+
+internal val activeTurnStatuses = setOf("busy", "running", "retry")
 
 data class ChatUiState(
     val session: Session? = null,
@@ -67,6 +70,7 @@ data class ChatUiState(
      *  unknown — the gauge then shows the token count without a denominator/percentage. */
     val contextLimit: Int? = null,
     val isLoading: Boolean = false,
+    val hasOlderMessages: Boolean = false,
     val isSending: Boolean = false,
 )
 
@@ -98,6 +102,7 @@ class ChatViewModel @Inject constructor(
     // Transient UI flags not derived from the store — combined into uiState below.
     private val _isSending = MutableStateFlow(false)
     private val _isLoading = MutableStateFlow(false)
+    private var historyJob: Job? = null
 
     /** Current git branch of the session directory; fetched once when the directory is known. */
     private val _branch = MutableStateFlow<String?>(null)
@@ -191,6 +196,7 @@ class ChatViewModel @Inject constructor(
                 contextTokens = stickyTokens,
                 contextLimit = stickyLimit,
                 isLoading = loading,
+                hasOlderMessages = snap.hasOlderMessages,
                 isSending = sending,
             )
         }
@@ -252,20 +258,14 @@ class ChatViewModel @Inject constructor(
     val navigateToSession = _navigateToSession.receiveAsFlow()
 
     init {
-        // Providers are directory-independent on opencode (the catalog is global). Load them
-        // eagerly in init (not gated on the session directory) so the context gauge's limit
-        // resolves as fast as possible — this fixes the flake where the bar blanked on switch
-        // because loadPickers waited for the directory to arrive first.
-        loadPickers(null)
         if (isDraft) {
-            // A draft has no server session yet: nothing to load, no SSE directory, no diffs.
+            loadPickers(null)
         } else {
             loadMessages()
-            // Re-load pickers against the session's directory once known (the daemon may scope
-            // providers per-directory); the eager load above covers the gap until then.
+            // The daemon can scope provider configuration to the session's directory.
             viewModelScope.launch {
-                val dir = uiState.first { it.session?.directory != null }.session?.directory
-                loadPickers(dir)
+                val session = chatRepo.observe(sessionId).first { it.session != null }.session
+                loadPickers(session?.directory)
             }
             // Fetch the directory's VCS branch for the header subtitle (once dir is known).
             // Best-effort: backends without /vcs (the Go daemon currently 501s) or non-repo
@@ -296,7 +296,7 @@ class ChatViewModel @Inject constructor(
                         sessionRepo.reconcilePending()
                     }
             }
-            // Reload messages after a reconnection (GlobalDisposed wipes state)
+            // Recover events from the gap before the stream opened or while it was offline.
             viewModelScope.launch {
                 chatRepo.connectionState
                     .distinctUntilChanged()
@@ -326,7 +326,7 @@ class ChatViewModel @Inject constructor(
                     // would race the stream, and launching coroutines per delta is the CPU
                     // burn this whole guard exists to prevent. "idle"/unknown/initial load all
                     // fall through; "busy"/"running"/"retry" are the streaming states.
-                    if (snap.status == "busy" || snap.status == "running" || snap.status == "retry") return@collect
+                    if (snap.status in activeTurnStatuses) return@collect
                     val dir = snap.session?.directory ?: return@collect
                     // Build the set of PatchPart messageIDs that still need a diff fetch.
                     val pending = snap.messages.flatMap { msg ->
@@ -352,6 +352,11 @@ class ChatViewModel @Inject constructor(
             chatRepo.listCommands(dir)
                 .onSuccess { _commands.value = it }
                 .onFailure { android.util.Log.w("ChatVM", "listCommands failed", it) }
+            chatRepo.listAgents(dir)
+                .onSuccess { agents -> _agents.value = agents.filter { it.isPrimary } }
+                .onFailure { android.util.Log.w("ChatVM", "listAgents failed", it) }
+        }
+        viewModelScope.launch {
             chatRepo.listProviders(dir)
                 .onSuccess { resp ->
                     // Only offer providers the daemon is actually authed against, so a picked
@@ -361,21 +366,24 @@ class ChatViewModel @Inject constructor(
                         if (connected.isEmpty()) resp.all else resp.all.filter { it.id in connected }
                 }
                 .onFailure { android.util.Log.w("ChatVM", "listProviders failed", it) }
-            chatRepo.listAgents(dir)
-                .onSuccess { agents -> _agents.value = agents.filter { it.isPrimary } }
-                .onFailure { android.util.Log.w("ChatVM", "listAgents failed", it) }
         }
     }
 
-    private fun loadMessages() {
-        viewModelScope.launch {
+    fun loadOlderMessages() {
+        if (historyJob?.isActive != true) loadMessages(older = true)
+    }
+
+    private fun loadMessages(older: Boolean = false) {
+        historyJob?.cancel()
+        historyJob = viewModelScope.launch {
             _isLoading.value = true
             try {
-                chatRepo.loadMessages(sessionId, directory)
-                    .onFailure { android.util.Log.e("ChatVM", "loadMessages failed", it) }
+                chatRepo.loadMessages(sessionId, directory, older)
+                    .onFailure { emitError("Load history", it) }
             } finally {
                 _isLoading.value = false
             }
+            if (!older) chatRepo.refreshSessionStatus(sessionId, directory)
         }
     }
 
