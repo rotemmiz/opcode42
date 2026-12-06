@@ -20,6 +20,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
@@ -97,18 +98,20 @@ class V2Catalog @Inject constructor(private val transport: HttpTransport) {
             // Finish a shared load if the chat that started it closes. A following chat can
             // reuse the result, but a changed connection still invalidates the response.
             withContext(NonCancellable) {
-                val resolved = transport.readV2(target, "/api/location", locationQuery(directory)) {
-                    it.jsonObject.string("directory")
-                }
-                checkConnection(target)
-                val loaded = entries[resolved]?.value ?: load(target, resolved).also { snapshot ->
+                withTimeoutOrNull(12_000) {
+                    val resolved = transport.readV2(target, "/api/location", locationQuery(directory)) {
+                        it.jsonObject.string("directory")
+                    }
                     checkConnection(target)
-                    entries[resolved] = Entry(snapshot, TimeSource.Monotonic.markNow())
-                    if (entries.size > CACHED_DIRECTORIES) entries.remove(entries.keys.first())
-                }
-                aliases[directory] = resolved
-                if (aliases.size > CACHED_ALIASES) aliases.remove(aliases.keys.first())
-                loaded
+                    val loaded = entries[resolved]?.value ?: load(target, resolved).also { snapshot ->
+                        checkConnection(target)
+                        entries[resolved] = Entry(snapshot, TimeSource.Monotonic.markNow())
+                        if (entries.size > CACHED_DIRECTORIES) entries.remove(entries.keys.first())
+                    }
+                    aliases[directory] = resolved
+                    if (aliases.size > CACHED_ALIASES) aliases.remove(aliases.keys.first())
+                    loaded
+                } ?: throw IOException("The V2 catalog request timed out")
             }
         }
         currentCoroutineContext().ensureActive()

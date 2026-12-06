@@ -36,6 +36,16 @@ class V2ReadClientTest {
         return Opcode42Client(HttpTransport(http, http, provider)).v2
     }
 
+    @Test fun sessionMetadataKeepsTheNativeModelVariantAndAgent() {
+        val json = Opcode42Json.parseToJsonElement(
+            """{"id":"ses_picked","agent":"catalog-builder","model":{"providerID":"fixture","id":"catalog-scripted",
+                "variant":"catalog-fast"},"location":{"directory":"/fixture"}}""",
+        )
+        val session = decodeV2Session(json)
+        assertEquals("catalog-builder", session.agent)
+        assertEquals(dev.opcode42.core.model.ModelRef("fixture", "catalog-scripted", "catalog-fast"), session.model)
+    }
+
     @Test fun capturesCredentialsBeforeSwitchingBetweenNestedBaseUrls() = runTest {
         MockWebServer().use { server ->
             var target = ServerRequestTarget(server.url("/nested").toString(), null, Any())

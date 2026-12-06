@@ -48,6 +48,7 @@ data class AppState(
 
     val projects: List<Project> = emptyList(),
     val catalogRevision: Long = 0L,
+    val sessionSelectionRevisions: Map<String, Long> = emptyMap(),
     val listedSessionIds: Set<String> = emptySet(),
     val sessionBrowseFilter: SessionBrowseFilter? = null,
     val sessionCursor: String? = null,

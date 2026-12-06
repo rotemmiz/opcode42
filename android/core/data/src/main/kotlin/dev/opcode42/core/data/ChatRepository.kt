@@ -22,6 +22,7 @@ import dev.opcode42.core.sdk.ServerRequestTarget
 import dev.opcode42.core.store.AppStore
 import dev.opcode42.core.store.ConnectionState
 import dev.opcode42.core.store.OptimisticMessage
+import dev.opcode42.core.store.reduce
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -243,8 +244,16 @@ class DefaultChatRepository @Inject constructor(
         }
         if (!scoped) throw CancellationException("The active server changed")
         try {
-            agent?.let { client.v2.switchAgent(target, sessionId, it) }
-            model?.let { client.v2.switchModel(target, sessionId, it) }
+            agent?.let {
+                applySelection(target, sessionId, AppEvent.V2SessionAgentSelected(sessionId, it)) {
+                    client.v2.switchAgent(target, sessionId, it)
+                }
+            }
+            model?.let {
+                applySelection(target, sessionId, AppEvent.V2SessionModelSelected(sessionId, it)) {
+                    client.v2.switchModel(target, sessionId, it)
+                }
+            }
             try {
                 client.v2.admitPrompt(target, sessionId, requestId, text, attachments, delivery)
             } catch (e: IOException) {
@@ -274,6 +283,19 @@ class DefaultChatRepository @Inject constructor(
             }
         }
         Unit
+    }
+
+    private suspend fun applySelection(
+        target: ServerRequestTarget,
+        sessionId: String,
+        event: AppEvent,
+        update: suspend () -> Unit,
+    ) {
+        val revision = store.state.value.sessionSelectionRevisions[sessionId]
+        update()
+        store.updateForConnection(target.identity) { state ->
+            if (state.sessionSelectionRevisions[sessionId] == revision) reduce(state, event) else state
+        }
     }
 
     private suspend fun confirmPrompt(target: ServerRequestTarget, sessionId: String, requestId: String): Boolean {

@@ -4,6 +4,7 @@ import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.TextPart
 import dev.opcode42.core.model.Message
 import dev.opcode42.core.model.MessageTime
+import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.PromptDelivery
 import dev.opcode42.core.model.SessionInboxItem
 import dev.opcode42.core.model.Session
@@ -112,6 +113,39 @@ class DefaultChatRepositoryTest {
         val snapshot = repo.observe("ses1").first()
         assertEquals(listOf("msg_fast", "msg_reply"), snapshot.messages.map { it.id })
         assertTrue(snapshot.optimistic.isEmpty())
+    }
+
+    @Test fun lateModelAcknowledgmentKeepsTheNewerStreamSelection() = runBlocking {
+        val updateStarted = CountDownLatch(1)
+        val releaseAck = CountDownLatch(1)
+        val local = ModelRef("fixture", "earlier")
+        val streamed = ModelRef("fixture", "newer")
+        store.dispatch(AppEvent.SessionUpdated(Session(id = "ses1", model = local)))
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.encodedPath) {
+                "/api/session/ses1/model" -> {
+                    updateStarted.countDown()
+                    if (releaseAck.await(5, TimeUnit.SECONDS)) MockResponse().setResponseCode(204)
+                    else MockResponse().setResponseCode(500)
+                }
+                "/api/session/ses1/prompt" -> json(
+                    """{"data":{"id":"msg_1","sessionID":"ses1","time":{"created":1},"type":"user","payload":{"text":"hello"},"delivery":"steer"}}""",
+                )
+                "/api/session/ses1/inbox" -> json("""{"data":[]}""")
+                "/api/session/active" -> json("""{"data":{"ses1":{"type":"running"}}}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val send = launch(kotlinx.coroutines.Dispatchers.Default) {
+            assertTrue(repo.send("ses1", "hello", null, emptyList(), local, null, requestId = "msg_1").isSuccess)
+        }
+        assertTrue(updateStarted.await(5, TimeUnit.SECONDS))
+        store.dispatch(AppEvent.V2SessionModelSelected("ses1", streamed))
+        releaseAck.countDown()
+        send.join()
+
+        assertEquals(streamed, repo.observe("ses1").first().session?.model)
     }
 
     @Test fun olderInboxReadCannotOverwriteTheLatestRead() = runTest {

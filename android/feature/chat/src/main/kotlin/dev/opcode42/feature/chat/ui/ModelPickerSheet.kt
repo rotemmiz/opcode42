@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -66,6 +67,8 @@ fun ModelPickerSheet(
     selectedModel: ModelRef?,
     onSelectModel: (ModelRef) -> Unit,
     onDismiss: () -> Unit,
+    isCatalogUnavailable: Boolean = false,
+    onRetry: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var filter by remember { mutableStateOf("") }
@@ -110,7 +113,9 @@ fun ModelPickerSheet(
                         ModelRow(
                             name = model.label,
                             descriptor = formatContextWindow(model.limit.context),
-                            selected = ref == selectedModel,
+                            selected = selectedModel?.let {
+                                ref.providerID == it.providerID && ref.modelID == it.modelID
+                            } == true,
                             onClick = { onSelectModel(ref) },
                         )
                     }
@@ -118,7 +123,9 @@ fun ModelPickerSheet(
                 if (visibleProviders.isEmpty()) {
                     item {
                         Text(
-                            text = if (providers.all { it.models.isEmpty() }) {
+                            text = if (isCatalogUnavailable) {
+                                "Couldn’t load the model catalog."
+                            } else if (providers.all { it.models.isEmpty() }) {
                                 "No models reported by this daemon."
                             } else {
                                 "No models match “$filter”."
@@ -127,6 +134,9 @@ fun ModelPickerSheet(
                             color = OnSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
                         )
+                        if (isCatalogUnavailable) {
+                            TextButton(onClick = onRetry) { Text("Retry") }
+                        }
                     }
                 }
             }
@@ -146,6 +156,8 @@ fun AgentPickerSheet(
     selectedAgent: String?,
     onSelectAgent: (String) -> Unit,
     onDismiss: () -> Unit,
+    isCatalogUnavailable: Boolean = false,
+    onRetry: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -177,11 +189,14 @@ fun AgentPickerSheet(
                 if (agents.isEmpty()) {
                     item {
                         Text(
-                            text = "No agent modes reported by this daemon.",
+                            text = if (isCatalogUnavailable) "Couldn’t load agent modes." else "No agent modes reported by this daemon.",
                             fontSize = 13.sp,
                             color = OnSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
                         )
+                        if (isCatalogUnavailable) {
+                            TextButton(onClick = onRetry) { Text("Retry") }
+                        }
                     }
                 }
             }

@@ -116,6 +116,8 @@ class ChatViewModel @Inject constructor(
      *  gauge's real window size. Declared above [uiState] because the combine reads it. */
     private val _providers = MutableStateFlow<List<ProviderInfo>>(emptyList())
     val providers: StateFlow<List<ProviderInfo>> = _providers.asStateFlow()
+    private val _catalogError = MutableStateFlow(false)
+    val catalogError: StateFlow<Boolean> = _catalogError.asStateFlow()
     private val _defaultModel = MutableStateFlow<ModelRef?>(null)
     val defaultModel: StateFlow<ModelRef?> = _defaultModel.asStateFlow()
     private var pickerLoad: Job? = null
@@ -236,8 +238,10 @@ class ChatViewModel @Inject constructor(
     val selectedAgent: StateFlow<String?> = _selectedAgent.asStateFlow()
 
     /** User's explicit variant pick for upcoming prompts; null = the model's default. */
-    private val _selectedVariant = MutableStateFlow<String?>(null)
-    val selectedVariant: StateFlow<String?> = _selectedVariant.asStateFlow()
+    data class VariantOverride(val id: String?)
+
+    private val _selectedVariant = MutableStateFlow<VariantOverride?>(null)
+    val selectedVariant: StateFlow<VariantOverride?> = _selectedVariant.asStateFlow()
 
     fun selectModel(model: ModelRef) {
         _selectedModel.value = model
@@ -248,12 +252,12 @@ class ChatViewModel @Inject constructor(
     fun selectAgent(id: String) { _selectedAgent.value = id }
 
     /** Sets the variant for upcoming prompts; `null` clears to the model default. */
-    fun selectVariant(variant: String?) { _selectedVariant.value = variant }
+    fun selectVariant(variant: String?) { _selectedVariant.value = VariantOverride(variant) }
 
     /** The effective model's label + variants, for the variant picker and the `/variant` gate. */
     val currentModelVariants: StateFlow<List<String>> =
         combine(_selectedModel, _providers, uiState, _defaultModel) { selected, providers, state, defaultModel ->
-            val ref = selected ?: run {
+            val ref = selected ?: state.session?.model ?: run {
                 val p = state.providerID
                 val m = state.modelID
                 if (p != null && m != null) ModelRef(providerID = p, modelID = m) else defaultModel
@@ -381,10 +385,13 @@ class ChatViewModel @Inject constructor(
         loadPickers(directory)
     }
 
+    fun reloadCatalog() = loadPickers(pickerDirectory)
+
     private fun loadPickers(directory: String?) {
         pickerDirectory = directory
         pickerLoad?.cancel()
         pickerLoad = viewModelScope.launch {
+            _catalogError.value = false
             launch {
                 chatRepo.listCommands(directory)
                     .onSuccess { _commands.value = it }
@@ -393,7 +400,10 @@ class ChatViewModel @Inject constructor(
             launch {
                 chatRepo.listAgents(directory)
                     .onSuccess { agents -> _agents.value = agents }
-                    .onFailure { android.util.Log.w("ChatVM", "listAgents failed", it) }
+                    .onFailure {
+                        _catalogError.value = true
+                        android.util.Log.w("ChatVM", "listAgents failed", it)
+                    }
             }
             launch {
                 chatRepo.listProviders(directory)
@@ -403,7 +413,10 @@ class ChatViewModel @Inject constructor(
                             ModelRef(providerID = it.key, modelID = it.value)
                         }
                     }
-                    .onFailure { android.util.Log.w("ChatVM", "listProviders failed", it) }
+                    .onFailure {
+                        _catalogError.value = true
+                        android.util.Log.w("ChatVM", "listProviders failed", it)
+                    }
             }
         }
     }
@@ -477,13 +490,16 @@ class ChatViewModel @Inject constructor(
                 } else {
                     PromptDelivery.Steer
                 }
-                val explicitModel = if (_selectedModel.value != null || _selectedVariant.value != null) {
+                val chosenModel = _selectedModel.value
+                val chosenVariant = _selectedVariant.value
+                val chosenAgent = _selectedAgent.value
+                val explicitModel = if (chosenModel != null || chosenVariant != null) {
                     effectiveModelForSend()
                 } else {
                     null
                 }
                 val candidate = PromptAttempt(
-                    targetId, text, attachments, explicitModel, _selectedAgent.value, delivery,
+                    targetId, text, attachments, explicitModel, chosenAgent, delivery,
                 )
                 val previous = pendingAttempt?.takeIf { it.first.copy(delivery = delivery) == candidate }
                 val attempt = previous?.first ?: candidate
@@ -495,6 +511,9 @@ class ChatViewModel @Inject constructor(
                 )
                 result.onSuccess {
                     pendingAttempt = null
+                    if (_selectedModel.value == chosenModel) _selectedModel.value = null
+                    if (_selectedVariant.value == chosenVariant) _selectedVariant.value = null
+                    if (_selectedAgent.value == chosenAgent) _selectedAgent.value = null
                     onAccepted()
                     if (targetSession != null) {
                         draftCreateIds.remove(draftDirectory)
@@ -556,7 +575,7 @@ class ChatViewModel @Inject constructor(
 
     /** Effective model for ops that require one (summarize): explicit pick, else the last-run model. */
     private fun effectiveModel(): ModelRef? =
-        _selectedModel.value ?: run {
+        _selectedModel.value ?: uiState.value.session?.model ?: run {
             val p = uiState.value.providerID
             val m = uiState.value.modelID
             if (p != null && m != null) ModelRef(providerID = p, modelID = m) else _defaultModel.value
@@ -567,7 +586,8 @@ class ChatViewModel @Inject constructor(
      *  selection from a prior model never leaks into a request for one without variants. */
     private fun effectiveModelForSend(): ModelRef? {
         val ref = effectiveModel() ?: return null
-        val variant = _selectedVariant.value ?: return ref
+        val variantOverride = _selectedVariant.value ?: return ref
+        val variant = variantOverride.id ?: return ref.copy(variant = null)
         val model = _providers.value
             .find { it.id == ref.providerID }?.models?.get(ref.modelID) ?: return ref
         if (model.variantIds.isEmpty() || variant !in model.variantIds) return ref

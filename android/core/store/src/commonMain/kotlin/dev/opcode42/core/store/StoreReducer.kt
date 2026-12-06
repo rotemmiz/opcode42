@@ -11,13 +11,28 @@ import dev.opcode42.core.model.*
  */
 fun reduce(state: AppState, event: AppEvent): AppState = when (event) {
     is AppEvent.ServerConnecting -> state.copy(connectionState = ConnectionState.Connecting)
-    is AppEvent.ServerConnected -> state.copy(connectionState = ConnectionState.Connected)
+    is AppEvent.ServerConnected -> state.copy(
+        connectionState = ConnectionState.Connected,
+        catalogRevision = state.catalogRevision + 1,
+    )
     is AppEvent.ServerHeartbeat -> state
     is AppEvent.V2CatalogChanged -> state.copy(catalogRevision = state.catalogRevision + 1)
     is AppEvent.GlobalDisposed -> AppState(connectionIdentity = state.connectionIdentity)
 
     is AppEvent.SessionUpdated -> state.copy(
         sessions = state.sessions.upsertById(event.session) { it.id }
+    )
+    is AppEvent.V2SessionAgentSelected -> state.copy(
+        sessions = state.sessions.map { if (it.id == event.sessionId) it.copy(agent = event.agent) else it },
+        sessionSelectionRevisions = state.sessionSelectionRevisions + (
+            event.sessionId to ((state.sessionSelectionRevisions[event.sessionId] ?: 0L) + 1L)
+        ),
+    )
+    is AppEvent.V2SessionModelSelected -> state.copy(
+        sessions = state.sessions.map { if (it.id == event.sessionId) it.copy(model = event.model) else it },
+        sessionSelectionRevisions = state.sessionSelectionRevisions + (
+            event.sessionId to ((state.sessionSelectionRevisions[event.sessionId] ?: 0L) + 1L)
+        ),
     )
     is AppEvent.SessionRemoved -> state.copy(
         sessions = state.sessions.filter { it.id != event.sessionId }

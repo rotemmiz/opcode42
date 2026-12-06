@@ -11,7 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -33,7 +33,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class V2CatalogTest {
-    @Test fun mapsReleasedCatalogAliasesVariantsAndAgentNamesInTheCapturedWorkspace() = runTest {
+    @Test fun mapsReleasedCatalogAliasesVariantsAndAgentNamesInTheCapturedWorkspace() = runBlocking {
         val file = generateSequence(File(".").absoluteFile) { it.parentFile }
             .map { File(it, "conformance/rewrite/fixtures/android-catalog-v2.4.5.json") }
             .first { it.isFile }
@@ -86,7 +86,7 @@ class V2CatalogTest {
         }
     }
 
-    @Test fun mapsScopedSnapshotsAndReloadsAfterConnectionOrLocationChanges() = runTest {
+    @Test fun mapsScopedSnapshotsAndReloadsAfterConnectionOrLocationChanges() = runBlocking {
         MockWebServer().use { server ->
             val catalog = CatalogFixture(server)
             val scoped = catalog.reader.get(catalog.target, "/alias path/λ")
@@ -145,7 +145,7 @@ class V2CatalogTest {
         }
     }
 
-    @Test fun coalescesRequestsForALargeCatalogAndKeepsAll10001Models() = runTest {
+    @Test fun coalescesRequestsForALargeCatalogAndKeepsAll10001Models() = runBlocking {
         MockWebServer().use { server ->
             val catalog = CatalogFixture(server, count = 10_001)
             val snapshots = List(3) { async { catalog.reader.get(catalog.target, "/many models") } }.awaitAll()
@@ -160,7 +160,7 @@ class V2CatalogTest {
         }
     }
 
-    @Test fun connectionSwitchDiscardsAResponseAlreadyInFlight() = runTest {
+    @Test fun connectionSwitchDiscardsAResponseAlreadyInFlight() = runBlocking {
         MockWebServer().use { server ->
             val modelRequested = CountDownLatch(1)
             val releaseModel = CountDownLatch(1)
@@ -184,7 +184,7 @@ class V2CatalogTest {
         }
     }
 
-    @Test fun rejectsAnOversizedChunkedCatalogAndRetriesInsteadOfCachingFailure() = runTest {
+    @Test fun rejectsAnOversizedChunkedCatalogAndRetriesInsteadOfCachingFailure() = runBlocking {
         MockWebServer().use { server ->
             val catalog = CatalogFixture(server, oversizedFirstLoad = true)
             val failure = runCatching { catalog.reader.get(catalog.target, "/oversized") }.exceptionOrNull()

@@ -1,5 +1,6 @@
 package dev.opcode42.app.e2e
 
+import android.os.SystemClock
 import androidx.test.uiautomator.By
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -52,7 +53,24 @@ class OpenCodeV2CatalogTest : AndroidJourney() {
         val tokens = assistant.getJSONObject("tokens")
         assertEquals(100, tokens.getInt("input"))
         assertEquals(8, tokens.getInt("output"))
+
+        command("variant")
+        click("Default")
+        send("Android V2 default variant probe")
+        waitForVariant(session, "default")
+        request("POST", "/api/experimental/session/$id/wait", accepted = setOf(204))
+
         report("Verified the chosen model, variant, and agent in the V2 session and completed transcript.")
+    }
+
+    private fun waitForVariant(session: String, expected: String) {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        do {
+            val model = request("GET", session).getJSONObject("data").getJSONObject("model")
+            if (model.optString("variant") == expected) return
+            SystemClock.sleep(150)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("The session did not switch to model variant $expected")
     }
 
     private fun assertSelection(data: JSONObject) {
