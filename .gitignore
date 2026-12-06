@@ -37,3 +37,4 @@ coverage.*
 /sdk/go/gen/openapi-3.0.derived.json
 android/.kotlin/
 .claude/worktrees/
+/.release-assets/

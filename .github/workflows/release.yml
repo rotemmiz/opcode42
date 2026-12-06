@@ -1,25 +1,116 @@
 name: release
 
 # Cuts a release when a semver tag is pushed (plan 13 §Packaging & Ops):
-# multi-arch binaries + archives to GitHub Releases and multi-arch container
-# images to ghcr.io via goreleaser. PR CI validates the same config in a
-# snapshot dry-run (see ci.yml: goreleaser-snapshot).
+# The signed Android APK, binaries and archives go to GitHub Releases.
+# GoReleaser also publishes multi-arch images to ghcr.io.
 on:
   push:
     tags:
       - "v*"
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
 
 jobs:
-  goreleaser:
+  android-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-35 build-tools;35.0.0
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Assemble the Android release variant
+        run: bash scripts/build-android-release.sh assemble "$GITHUB_REF_NAME" "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/app-release-unsigned.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-unsigned-apk
+          path: ${{ runner.temp }}/app-release-unsigned.apk
+          if-no-files-found: error
+          overwrite: true
+
+  android-sign:
+    needs: android-build
+    runs-on: ubuntu-latest
+    environment: android-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: build-tools;35.0.0
+          log-accepted-android-sdk-licenses: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-unsigned-apk
+          path: ${{ runner.temp }}/android-unsigned
+      - name: Sign and verify the Android release APK
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          bash scripts/build-android-release.sh sign "$GITHUB_REF_NAME" "$GITHUB_RUN_NUMBER" \
+            "$RUNNER_TEMP/android-unsigned/app-release-unsigned.apk" "$RUNNER_TEMP/android-release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release-apk
+          path: ${{ runner.temp }}/android-release/*.apk
+          if-no-files-found: error
+          overwrite: true
+
+  goreleaser:
+    needs: android-sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Check whether the release can be prepared
+        id: release-state
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -r --arg tag "$GITHUB_REF_NAME" '
+              if any(.[][]; .tag_name == $tag and (.draft | not)) then "published"
+              elif any(.[][]; .draft and ((.tag_name == $tag) != (.name == $tag))) then "draft-conflict"
+              elif any(.[][]; .draft and .tag_name == $tag) then "draft"
+              else "new" end')
+          case "$state" in
+            published) echo "Release $GITHUB_REF_NAME is already published"; exit 1 ;;
+            draft-conflict) echo "A draft’s title and tag disagree for $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+          resume=false
+          if [[ $state == draft && $GITHUB_RUN_ATTEMPT != 1 ]]; then
+            resume=true
+          fi
+          echo "resume=$resume" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
           fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-release-apk
+          path: .release-assets
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
@@ -38,6 +129,7 @@ jobs:
         uses: goreleaser/goreleaser-action@v6
         with:
           version: "~> v2"
-          args: release --clean
+          args: release --clean --fail-fast
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPCODE42_RELEASE_RESUME: ${{ steps.release-state.outputs.resume }}

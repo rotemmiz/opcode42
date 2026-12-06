@@ -10,10 +10,10 @@ cd opcode42/android
 ./gradlew assembleDebug          # outputs app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Release:
+To build the unsigned, minified release variant locally:
 
 ```sh
-./gradlew assembleRelease        # needs signing config; minified + resource-shrunk
+./gradlew assembleRelease        # outputs app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
 ## Install on a device or emulator
@@ -35,7 +35,27 @@ No product flavors. Two build types (`app/build.gradle.kts`):
 | `versionName` suffix | `-debug` | — |
 | Minify / shrink resources | off | on (R8 + `proguard-rules.pro`) |
 
-`versionName = "0.1.0"`, `versionCode = 1`. Java/Kotlin target 17.
+Local builds default to version name `0.1.0` and version code `1`. Java and Kotlin target 17.
+
+## GitHub release APK
+
+The `release` workflow builds `opcode42-android-vX.Y.Z.apk` for each version tag and attaches it to the GitHub release with its SHA-256 in `checksums.txt`. Android displays the tag version without `v`. Its version code is the release workflow run number, which increases for new runs and stays the same on retries. Push release tags in the order they should upgrade on Android. A retry can finish uploading to an existing draft whose title is still the tag. Promote the draft after the workflow succeeds.
+
+Configure these GitHub Actions secrets in the `android-release` environment and restrict that environment to tags matching `v*`. The build and signing jobs use separate runners. The signing job receives the unsigned APK and the release credentials.
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_RELEASE_KEYSTORE_BASE64` | Base64 of the release keystore |
+| `ANDROID_RELEASE_STORE_PASSWORD` | Keystore password |
+| `ANDROID_RELEASE_KEY_ALIAS` | Alias of the signing key in the keystore |
+| `ANDROID_RELEASE_KEY_PASSWORD` | Signing key password |
+
+Keep a secure offline backup of the signing key and retain the same key for APK upgrades. The build requires all four values and verifies the signer, alignment, application ID and tag version before release packaging. PR CI exercises the same script with a disposable signer. To reproduce it locally with your signing environment configured, run from the repo root.
+
+```sh
+bash scripts/build-android-release.sh assemble v1.2.3 42 /tmp/opcode42-unsigned.apk
+bash scripts/build-android-release.sh sign v1.2.3 42 /tmp/opcode42-unsigned.apk /tmp/opcode42-release
+```
 
 ## Running tests
 

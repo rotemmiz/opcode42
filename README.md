@@ -105,7 +105,7 @@ By default the daemon binds loopback only. Binding a non-loopback interface (`--
 
 ## Deployment & Packaging
 
-Releases ship a single static, CGO-free binary per platform plus multi-arch container images, built with [goreleaser](https://goreleaser.com) (`.goreleaser.yaml`). Tagging `vX.Y.Z` runs the `release` workflow; PR CI validates the same config via a snapshot dry-run.
+Each tagged GitHub release includes a signed Android APK and a static, CGO-free daemon binary for each supported platform. The `release` workflow also builds multi-arch container images. PR CI verifies the Android release build and GoReleaser snapshot packaging. [Android release configuration](android/BUILD.md#github-release-apk)
 
 ```sh
 # Container (binds 0.0.0.0, so a password is required):
