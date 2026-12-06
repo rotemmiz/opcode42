@@ -48,7 +48,7 @@ fi
 if [[ "$test_class" == OpenCodeV2ActiveFoldTest ]]; then
     # The console changes the emulator's hinge sensor. Start only on an open foldable.
     if [[ "$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" != 1 ]] ||
-        ! "${device[@]}" shell cmd device_state state | grep -q "name='OPENED'"; then
+        ! "${device[@]}" shell cmd device_state state | grep -E "^Committed state:.*name='OPENED'" >/dev/null; then
         echo "The active fold journey needs an open foldable Android emulator." >&2
         exit 1
     fi
@@ -69,17 +69,27 @@ restore_fold_posture() {
     if [[ "$instrumentation_finished" != 1 ]]; then
         "${device[@]}" shell am force-stop "$PACKAGE" >/dev/null 2>&1 || true
     fi
-    "${device[@]}" emu unfold >> "$results/posture-controller.log" 2>&1 || return 1
-    local current
-    current="$("${device[@]}" shell wm size | tr -d '\r' | sed -n 's/^Override size: //p')" || return 1
-    if [[ "${current:-reset}" != "$fold_size" ]]; then
-        "${device[@]}" shell wm size "$fold_size" >> "$results/posture-controller.log" 2>&1 || return 1
+    local current attempt posture_restored=0 size_restored=0
+    if "${device[@]}" emu unfold >> "$results/posture-controller.log" 2>&1; then
+        for ((attempt = 0; attempt < 16; attempt++)); do
+            if "${device[@]}" shell cmd device_state state | grep -E "^Committed state:.*name='OPENED'" >/dev/null; then
+                posture_restored=1
+                break
+            fi
+            sleep 0.25
+        done
     fi
-    current="$("${device[@]}" shell wm size | tr -d '\r' | sed -n 's/^Override size: //p')" || return 1
+    current="$("${device[@]}" shell wm size | tr -d '\r' | sed -n 's/^Override size: //p')" || current=unavailable
     if [[ "${current:-reset}" != "$fold_size" ]]; then
+        "${device[@]}" shell wm size "$fold_size" >> "$results/posture-controller.log" 2>&1 || true
+    fi
+    if current="$("${device[@]}" shell wm size | tr -d '\r' | sed -n 's/^Override size: //p')" &&
+       [[ "${current:-reset}" == "$fold_size" ]]; then
+        size_restored=1
+    else
         echo "Unable to restore the foldable's original wm size override ($fold_size)." >&2
-        return 1
     fi
+    [[ "$posture_restored" == 1 && "$size_restored" == 1 ]]
 }
 
 usability_snapshot=
