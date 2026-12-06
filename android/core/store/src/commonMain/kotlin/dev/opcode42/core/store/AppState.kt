@@ -37,7 +37,6 @@ data class AppState(
     val completedTurns: Map<String, Long> = emptyMap(),
     val turnErrors: Map<String, String> = emptyMap(),
     val inbox: Map<String, List<SessionInboxItem>> = emptyMap(),
-    val inboxVersions: Map<String, Long> = emptyMap(),
 
     /** sessionID → list of optimistic (un-confirmed) messages awaiting server echo */
     val optimisticMessages: Map<String, List<OptimisticMessage>> = emptyMap(),

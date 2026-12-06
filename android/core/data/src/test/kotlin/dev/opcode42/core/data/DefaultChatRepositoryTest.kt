@@ -4,6 +4,8 @@ import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.TextPart
 import dev.opcode42.core.model.Message
 import dev.opcode42.core.model.MessageTime
+import dev.opcode42.core.model.PromptDelivery
+import dev.opcode42.core.model.SessionInboxItem
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.sdk.BaseUrlProvider
 import dev.opcode42.core.sdk.HttpTransport
@@ -91,6 +93,44 @@ class DefaultChatRepositoryTest {
         assertTrue(result.isSuccess)
         assertEquals(listOf("POST", "GET", "GET", "GET"), List(4) { server.takeRequest().method })
         assertEquals("msg_lost", repo.observe("ses1").first().inbox.single().id)
+    }
+
+    @Test fun sendRecoversACompletedReplyWhileTheEventStreamIsDown() = runBlocking {
+        server.enqueue(json("""{"data":{"id":"msg_fast","sessionID":"ses1","time":{"created":1},"type":"user",
+            "payload":{"text":"hello"},"delivery":"steer"}}"""))
+        server.enqueue(json("""{"data":[]}"""))
+        server.enqueue(json("""{"data":{}}"""))
+        server.enqueue(json("""{"data":{"id":"ses1","location":{"directory":"/work"}}}"""))
+        server.enqueue(json("""{"data":[
+            {"id":"msg_reply","type":"assistant","time":{"created":2,"completed":3},"agent":"build",
+             "model":{"providerID":"fixture","id":"scripted"},"content":[{"type":"text","text":"reply"}]},
+            {"id":"msg_fast","type":"user","time":{"created":1},"text":"hello"}
+        ],"cursor":{}}"""))
+
+        assertTrue(repo.send("ses1", "hello", null, emptyList(), null, null, requestId = "msg_fast").isSuccess)
+
+        val snapshot = repo.observe("ses1").first()
+        assertEquals(listOf("msg_fast", "msg_reply"), snapshot.messages.map { it.id })
+        assertTrue(snapshot.optimistic.isEmpty())
+    }
+
+    @Test fun olderInboxReadCannotOverwriteTheLatestRead() = runTest {
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val stale = launch {
+            store.refreshInbox("ses1", null) {
+                waiting.complete(Unit)
+                release.await()
+                emptyList()
+            }
+        }
+        waiting.await()
+        val queued = SessionInboxItem("msg_queued", "ses1", 1, "user", PromptDelivery.Queue, "follow-up")
+        store.refreshInbox("ses1", null) { listOf(queued) }
+
+        release.complete(Unit)
+        stale.join()
+        assertEquals(listOf(queued), repo.observe("ses1").first().inbox)
     }
 
     @Test fun send_rollsBackOptimisticBubbleOnFailure() = runTest {

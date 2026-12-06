@@ -216,10 +216,8 @@ private fun <T> List<T>.upsertById(item: T, key: (T) -> String): List<T> {
 }
 
 
-private fun AppState.withV2Inbox(sessionId: String, items: List<SessionInboxItem>): AppState = copy(
-    inbox = inbox + (sessionId to items),
-    inboxVersions = inboxVersions + (sessionId to ((inboxVersions[sessionId] ?: 0L) + 1L)),
-)
+private fun AppState.withV2Inbox(sessionId: String, items: List<SessionInboxItem>): AppState =
+    copy(inbox = inbox + (sessionId to items))
 
 
 private fun Part?.v2Text(): String = when (this) {

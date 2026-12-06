@@ -22,6 +22,7 @@ type Script struct {
 	OutputTokens int     `json:"output_tokens"`
 }
 
+// Chunk emits a delta after the specified delay in milliseconds.
 type Chunk struct {
 	DelayMS int            `json:"delay_ms"`
 	Delta   map[string]any `json:"delta"`
@@ -42,6 +43,7 @@ type Request struct {
 	} `json:"tools"`
 }
 
+// Message captures one input message and its tool calls.
 type Message struct {
 	Role       string          `json:"role"`
 	Content    json.RawMessage `json:"content"`
@@ -49,6 +51,7 @@ type Message struct {
 	ToolCalls  []ToolCall      `json:"tool_calls,omitempty"`
 }
 
+// ToolCall records the function and arguments requested by the model.
 type ToolCall struct {
 	ID       string `json:"id"`
 	Function struct {
@@ -62,6 +65,7 @@ type frame struct {
 	body  string
 }
 
+// Model serves scripted responses and records the requests it receives.
 type Model struct {
 	id     string
 	frames []frame
@@ -94,6 +98,7 @@ func NewToolRoundTrip(call, reply Script, callID, fixtureValue string) (*Model, 
 	return first, nil
 }
 
+// New builds a loopback model handler from a validated response script.
 func New(script Script) (*Model, error) {
 	if script.Model == "" || script.FinishReason == "" || len(script.Chunks) == 0 ||
 		script.InputTokens < 0 || script.OutputTokens < 0 {

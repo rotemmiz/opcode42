@@ -148,13 +148,15 @@ class DefaultChatRepository @Inject constructor(
     override val connectionState: Flow<ConnectionState> =
         store.state.map { it.connectionState }.distinctUntilChanged()
 
-    override suspend fun loadMessages(sessionId: String, directory: String?, older: Boolean): Result<Unit> = resultOf {
-        val target = client.v2.target()
+    override suspend fun loadMessages(sessionId: String, directory: String?, older: Boolean): Result<Unit> =
+        resultOf { readHistory(client.v2.target(), sessionId, older) }
+
+    private suspend fun readHistory(target: ServerRequestTarget, sessionId: String, older: Boolean) {
         val state = store.state.value
-        if (state.connectionIdentity !== target.identity) return@resultOf
+        if (state.connectionIdentity !== target.identity) return
         val sessionBefore = state.sessions.firstOrNull { it.id == sessionId }
         val messagesBefore = state.messages[sessionId].orEmpty().associateBy { it.id }
-        val cursor = if (older) state.historyCursors[sessionId] ?: return@resultOf else null
+        val cursor = if (older) state.historyCursors[sessionId] ?: return else null
         val session = if (older) null else client.v2.session(target, sessionId)
         val page = client.v2.messages(target, sessionId, cursor)
         store.updateForConnection(target.identity) { current ->
@@ -213,12 +215,7 @@ class DefaultChatRepository @Inject constructor(
     }
 
     private suspend fun readInbox(target: ServerRequestTarget, sessionId: String) {
-        val version = store.state.value.inboxVersions[sessionId]
-        val items = client.v2.inbox(target, sessionId)
-        store.updateForConnection(target.identity) { current ->
-            if (current.inboxVersions[sessionId] != version) current
-            else current.copy(inbox = current.inbox + (sessionId to items))
-        }
+        store.refreshInbox(sessionId, target.identity) { client.v2.inbox(target, sessionId) }
     }
 
     override suspend fun loadChildMessages(childSessionId: String): List<Message> =
@@ -264,7 +261,15 @@ class DefaultChatRepository @Inject constructor(
         // admitted item into a failed send, but refresh pending controls when possible.
         withTimeoutOrNull(1_500) {
             resultOf { readInbox(target, sessionId) }
-            resultOf { store.refreshSessionStatus(sessionId, target.identity) { client.v2.sessionStatus(target, sessionId) } }
+            var idle = false
+            resultOf {
+                store.refreshSessionStatus(sessionId, target.identity) {
+                    client.v2.sessionStatus(target, sessionId).also { idle = it.status == "idle" }
+                }
+            }
+            if (idle && store.state.value.connectionState != ConnectionState.Connected) {
+                resultOf { readHistory(target, sessionId, older = false) }
+            }
         }
         Unit
     }

@@ -55,6 +55,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.opcode42.core.model.Message
 import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.PromptDelivery
+import dev.opcode42.core.model.ReasoningPart
+import dev.opcode42.core.model.TextPart
 import dev.opcode42.core.model.Part
 import dev.opcode42.core.model.PatchPart
 import dev.opcode42.core.model.SnapshotFileDiff
@@ -644,6 +646,8 @@ fun ChatScreen(
                                     message.parts.map { stored ->
                                         when (val live = liveById[stored.id]) {
                                             is PatchPart -> if (live.files.isEmpty()) stored else live
+                                            is TextPart -> if (stored is TextPart && stored.text.startsWith(live.text)) stored else live
+                                            is ReasoningPart -> if (stored is ReasoningPart && stored.text.startsWith(live.text)) stored else live
                                             null -> stored
                                             else -> live
                                         }
