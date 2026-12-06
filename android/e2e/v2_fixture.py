@@ -422,6 +422,28 @@ def start_media_fixture(stack, binary, config, state, output, fixture):
     return port, secondary
 
 
+def start_events_fixture(stack, binary, config, state, output, fixture, *, tool):
+    from v2_event_proxy import CONTROL, event_proxy
+
+    frames = None
+    if tool:
+        from v2_workspace_fixture import workspace_model
+
+        model = stack.enter_context(workspace_model(state, output, events=True))
+        upstream, _, _ = stack.enter_context(server(
+            binary, config, state / "events", output / "events-backend.log", "events-project", model_config=model,
+        ))
+        frames = output / "native-tool-events.jsonl"
+    else:
+        upstream, _ = start_stream_fixture(stack, binary, config, state, output, fixture)
+    log = output / "event-proxy.jsonl"
+    proxy = stack.enter_context(event_proxy(upstream, PASSWORD, log, tool_frames=frames))
+    fixture["events"] = {"control": CONTROL, "evidence": log.name}
+    if frames is not None:
+        fixture["events"]["tool_frames"] = frames.name
+    return proxy, None
+
+
 def stop(signum, frame):
     raise SystemExit(0)
 
@@ -430,7 +452,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oracle_file", type=Path, help="pinned release archive or verified release binary")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--profile", choices=("read", "stream", "catalog", "decisions", "workspace", "push", "media"), default="read")
+    parser.add_argument("--profile", choices=("read", "stream", "catalog", "decisions", "workspace", "push", "media", "events", "events-tool"), default="read")
     parser.add_argument("--verify-workspace", action="store_true", help="Run the workspace recipe on the host without a device")
     args = parser.parse_args()
     if args.verify_workspace and args.profile != "workspace":
@@ -464,6 +486,10 @@ def main():
             primary, secondary = start_push_fixture(stack, binary, oracle["capture"], state, output, fixture)
         elif args.profile == "media":
             primary, secondary = start_media_fixture(stack, binary, oracle["capture"], state, output, fixture)
+        elif args.profile in {"events", "events-tool"}:
+            primary, secondary = start_events_fixture(
+                stack, binary, oracle["capture"], state, output, fixture, tool=args.profile == "events-tool",
+            )
         else:
             primary, secondary = start_stream_fixture(
                 stack, binary, oracle["capture"], state, output, fixture, profile=args.profile,

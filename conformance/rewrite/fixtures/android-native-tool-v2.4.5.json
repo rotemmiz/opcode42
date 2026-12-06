@@ -1,0 +1,119 @@
+{
+  "oracle": "v2.4.5",
+  "provenance": {
+    "binarySHA256": "946d56e33f6887931a8b4a77169084ac9efe8da5865d3f4f5b71cfb9f38d726d",
+    "sourceSSESHA256": "2c9ba820dae10f623e42354792585be5df0a3d3733029ed4dd449c790731c91e",
+    "workload": "android/e2e/workspace-model/main.go --events",
+    "notes": "Captured from the released darwin-arm64 binary through the loopback event fixture. Synthetic IDs and workspace path replace release-generated values. Relative timestamps, frame order, tool payloads and durable sequence gaps are preserved. Only native shell tool frames are included."
+  },
+  "events": [
+    {
+      "id": "evt_android_native_tool_01",
+      "created": 1730000000000,
+      "type": "session.tool.input.started",
+      "location": {
+        "directory": "/fixture/events-project"
+      },
+      "data": {
+        "sessionID": "ses_android_native_tool",
+        "assistantMessageID": "msg_android_native_tool_assistant",
+        "id": "call_event_shell_fixture",
+        "name": "shell"
+      },
+      "durable": {
+        "aggregateID": "ses_android_native_tool",
+        "seq": 7,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_native_tool_02",
+      "created": 1730000000001,
+      "type": "session.tool.input.ended",
+      "location": {
+        "directory": "/fixture/events-project"
+      },
+      "data": {
+        "sessionID": "ses_android_native_tool",
+        "assistantMessageID": "msg_android_native_tool_assistant",
+        "id": "call_event_shell_fixture",
+        "text": "{\"command\":\"sleep 8; printf 'event fixture tool output\\\\n'\",\"description\":\"Pause before printing the event fixture output\",\"timeout\":15000}"
+      },
+      "durable": {
+        "aggregateID": "ses_android_native_tool",
+        "seq": 8,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_native_tool_03",
+      "created": 1730000000001,
+      "type": "session.tool.called",
+      "location": {
+        "directory": "/fixture/events-project"
+      },
+      "data": {
+        "sessionID": "ses_android_native_tool",
+        "assistantMessageID": "msg_android_native_tool_assistant",
+        "id": "call_event_shell_fixture",
+        "input": {
+          "command": "sleep 8; printf 'event fixture tool output\\n'",
+          "description": "Pause before printing the event fixture output",
+          "timeout": 15000
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_android_native_tool",
+        "seq": 9,
+        "version": 1
+      }
+    },
+    {
+      "id": "evt_android_native_tool_04",
+      "created": 1730000000226,
+      "type": "session.tool.progress",
+      "location": {
+        "directory": "/fixture/events-project"
+      },
+      "data": {
+        "sessionID": "ses_android_native_tool",
+        "assistantMessageID": "msg_android_native_tool_assistant",
+        "id": "call_event_shell_fixture",
+        "metadata": {
+          "shellID": "sh_android_native_tool"
+        }
+      }
+    },
+    {
+      "id": "evt_android_native_tool_05",
+      "created": 1730000008239,
+      "type": "session.tool.success",
+      "location": {
+        "directory": "/fixture/events-project"
+      },
+      "data": {
+        "sessionID": "ses_android_native_tool",
+        "assistantMessageID": "msg_android_native_tool_assistant",
+        "id": "call_event_shell_fixture",
+        "content": [
+          {
+            "type": "text",
+            "text": "event fixture tool output\n"
+          }
+        ],
+        "metadata": {
+          "status": "completed",
+          "truncated": false,
+          "exit": 0
+        },
+        "executed": false
+      },
+      "durable": {
+        "aggregateID": "ses_android_native_tool",
+        "seq": 11,
+        "version": 2
+      }
+    }
+  ]
+}

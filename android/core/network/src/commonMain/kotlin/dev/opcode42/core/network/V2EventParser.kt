@@ -3,6 +3,7 @@ package dev.opcode42.core.network
 import dev.opcode42.core.model.AppEvent
 import dev.opcode42.core.model.FormInfo
 import dev.opcode42.core.model.V2PermissionRequest
+import dev.opcode42.core.model.V2ToolPhase
 import dev.opcode42.core.model.toPermissionRequest
 import dev.opcode42.core.model.Message
 import dev.opcode42.core.model.MessageTime
@@ -13,6 +14,7 @@ import dev.opcode42.core.model.SessionInboxItem
 import dev.opcode42.core.model.SessionRevert
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -83,6 +85,8 @@ internal fun parseV2StreamFrame(raw: String): V2StreamFrame? {
         "session.retry.scheduled" -> AppEvent.SessionStatus(
             sessionId, "retry", (data["attempt"] as? JsonPrimitive)?.intOrNull,
         )
+        "session.tool.input.started", "session.tool.called", "session.tool.progress",
+        "session.tool.success", "session.tool.failed" -> toolUpdate(type, envelope, data, sessionId)
         "session.step.started" -> createAssistant(sessionId, data)
         "session.text.started", "session.reasoning.started",
         "session.text.delta", "session.reasoning.delta",
@@ -126,6 +130,30 @@ private fun createAssistant(sessionId: String, data: JsonObject): AppEvent? {
             modelID = model?.text("id"),
             providerID = model?.text("providerID"),
         ),
+    )
+}
+
+private fun toolUpdate(type: String, envelope: JsonObject, data: JsonObject, sessionId: String): AppEvent? {
+    val messageId = data.text("assistantMessageID") ?: return null
+    val callId = data.text("id") ?: return null
+    val phase = when (type) {
+        "session.tool.input.started" -> V2ToolPhase.Pending
+        "session.tool.success" -> V2ToolPhase.Completed
+        "session.tool.failed" -> V2ToolPhase.Failed
+        else -> V2ToolPhase.Running
+    }
+    val output = (data["content"] as? JsonArray)
+        ?.mapNotNull { (it as? JsonObject)?.text("text") }
+        ?.joinToString("\n")
+        ?.takeIf { it.isNotEmpty() }
+    return AppEvent.V2ToolUpdated(
+        sessionId, messageId, callId, phase,
+        name = data.text("name"),
+        input = data["input"] as? JsonObject,
+        metadata = data["metadata"] as? JsonObject,
+        output = output,
+        error = (data["error"] as? JsonObject)?.text("message"),
+        created = (envelope["created"] as? JsonPrimitive)?.longOrNull,
     )
 }
 

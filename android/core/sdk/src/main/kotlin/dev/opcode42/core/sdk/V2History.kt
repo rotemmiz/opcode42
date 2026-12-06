@@ -62,7 +62,8 @@ private fun decodeAssistantPart(id: String, sessionId: String, messageId: String
         "text" -> TextPart(id, sessionId, messageId, text = part.string("text"))
         "reasoning" -> ReasoningPart(id, sessionId, messageId, text = part.string("text"))
         "tool" -> ToolPart(
-            id, sessionId, messageId, callID = part.string("id"), tool = part.string("name"),
+            v2ToolPartId(messageId, part.string("id")), sessionId, messageId,
+            callID = part.string("id"), tool = part.string("name"),
             state = decodeToolState(part.getValue("state").jsonObject),
         )
         else -> null

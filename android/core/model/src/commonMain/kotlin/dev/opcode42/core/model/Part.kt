@@ -140,3 +140,6 @@ data class ToolStateError(
 /** V2 assistant content uses an ordinal instead of a standalone part ID. */
 fun v2ContentPartId(messageId: String, ordinal: Int): String =
     "$messageId:content:${ordinal.toString().padStart(10, '0')}"
+
+/** Native tool updates and transcript content both identify a call inside its assistant message. */
+fun v2ToolPartId(messageId: String, callId: String): String = "$messageId:tool:$callId"

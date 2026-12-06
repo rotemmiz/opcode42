@@ -55,12 +55,12 @@ private const val TOOL_LOG_PREVIEW_LINES = 7
 @Composable
 fun ToolOutputBlock(part: ToolPart, modifier: Modifier = Modifier) {
     var expanded by remember { mutableStateOf(false) }
-    val isBash = part.tool.lowercase() == "bash"
+    val isShell = part.isShellTool()
     val isError = part.state is ToolStateError
 
     val command = part.inputString("command")
     val filename = part.inputString("filePath", "path")?.substringAfterLast('/')
-    val body = if (isBash) {
+    val body = if (isShell) {
         when (val s = part.state) {
             is ToolStateCompleted -> s.output
             is ToolStateError -> s.error
@@ -79,9 +79,9 @@ fun ToolOutputBlock(part: ToolPart, modifier: Modifier = Modifier) {
         title = {
             Text(
                 text = buildAnnotatedString {
-                    if (isBash) {
+                    if (isShell) {
                         withStyle(SpanStyle(color = OnSurfaceFaint)) { append("$ ") }
-                        withStyle(SpanStyle(color = OnSurface)) { append(command ?: "bash") }
+                        withStyle(SpanStyle(color = OnSurface)) { append(command ?: part.tool) }
                     } else {
                         withStyle(SpanStyle(color = OnSurface)) { append("Write ") }
                         withStyle(SpanStyle(color = Tertiary)) { append(filename ?: "file") }
@@ -131,7 +131,7 @@ fun ToolOutputBlock(part: ToolPart, modifier: Modifier = Modifier) {
                 // stays plain (it's terminal output, not source).
                 val syntax = SyntaxColors.fromTheme()
                 val rendered = remember(shown, syntax) {
-                    if (!isBash && !isError) highlightCode(shown, syntax) else AnnotatedString(shown)
+                    if (!isShell && !isError) highlightCode(shown, syntax) else AnnotatedString(shown)
                 }
                 Text(
                     text = rendered,

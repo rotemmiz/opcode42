@@ -98,6 +98,8 @@ fun reduce(state: AppState, event: AppEvent): AppState = when (event) {
             ?: (state.turnErrors - event.sessionId),
     )
 
+    is AppEvent.V2ToolUpdated -> state.withToolUpdate(event)
+
     is AppEvent.V2TranscriptText -> {
         val partId = v2ContentPartId(event.messageId, event.ordinal)
         val parts = state.parts[event.messageId].orEmpty()
@@ -178,3 +180,37 @@ private fun AppState.withSessionSelection(
     sessions = sessions.map { if (it.id == sessionId) it.withSelectionEvents(previous, updated) else it },
     sessionSelections = sessionSelections + (sessionId to updated),
 )
+
+private fun AppState.withToolUpdate(event: AppEvent.V2ToolUpdated): AppState {
+    val parts = parts[event.messageId].orEmpty()
+    val id = v2ToolPartId(event.messageId, event.callId)
+    val previous = parts.firstOrNull { it.id == id } as? ToolPart
+        ?: messages[event.sessionId].orEmpty().firstOrNull { it.id == event.messageId }
+            ?.parts?.filterIsInstance<ToolPart>()?.firstOrNull { it.callID == event.callId }
+    val tool = event.name ?: previous?.tool ?: return this
+    val state = previous?.state
+    if (state is ToolStateCompleted || state is ToolStateError) return this
+
+    val oldInput = when (state) {
+        is ToolStatePending -> state.input
+        is ToolStateRunning -> state.input
+        else -> null
+    }
+    val input = event.input ?: oldInput
+    val running = state as? ToolStateRunning
+    val metadata = event.metadata ?: running?.metadata
+    val time = running?.time ?: event.created?.let { PartTime(it) }
+    val updated = when (event.phase) {
+        V2ToolPhase.Pending -> state ?: ToolStatePending(input = input)
+        V2ToolPhase.Running -> ToolStateRunning(input = input, metadata = metadata, time = time)
+        V2ToolPhase.Completed -> ToolStateCompleted(
+            input = input, output = event.output, metadata = metadata, time = time?.copy(end = event.created),
+        )
+        V2ToolPhase.Failed -> ToolStateError(
+            input = input, error = event.error ?: event.output ?: "Tool failed.",
+            metadata = metadata, time = time?.copy(end = event.created),
+        )
+    }
+    val part = ToolPart(id, event.sessionId, event.messageId, callID = event.callId, tool = tool, state = updated)
+    return copy(parts = this.parts + (event.messageId to parts.upsertById(part) { it.id }))
+}

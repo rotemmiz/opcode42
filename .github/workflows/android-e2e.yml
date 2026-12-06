@@ -9,7 +9,7 @@ on:
       - "bench/workloads/streamed-text.v1.json"
       - "conformance/rewrite/oracles.json"
       - "conformance/rewrite/fixtures/v2.4.5.json"
-      - "conformance/rewrite/fixtures/android-push-v2.4.5.json"
+      - "conformance/rewrite/fixtures/android-*-v2.4.5.json"
       - "scripts/android-e2e.sh"
       - ".github/workflows/android-e2e.yml"
       - "go.mod"
@@ -23,7 +23,7 @@ on:
       - "bench/workloads/streamed-text.v1.json"
       - "conformance/rewrite/oracles.json"
       - "conformance/rewrite/fixtures/v2.4.5.json"
-      - "conformance/rewrite/fixtures/android-push-v2.4.5.json"
+      - "conformance/rewrite/fixtures/android-*-v2.4.5.json"
       - "scripts/android-e2e.sh"
       - ".github/workflows/android-e2e.yml"
       - "go.mod"
@@ -136,6 +136,8 @@ jobs:
           scripts/android-e2e.sh v2-persistent-pty
           scripts/android-e2e.sh v2-push
           scripts/android-e2e.sh v2-media
+          scripts/android-e2e.sh v2-events
+          scripts/android-e2e.sh v2-events-tool
 
       - name: Upload screen recording and test logs
         if: always()
@@ -148,5 +150,7 @@ jobs:
             ${{ runner.temp }}/android-e2e/**/*.png
             ${{ runner.temp }}/android-e2e/**/*.mp4
             ${{ runner.temp }}/android-e2e/**/v2-fixture.json
+            ${{ runner.temp }}/android-e2e/**/event-proxy.jsonl
+            ${{ runner.temp }}/android-e2e/**/native-tool-events.jsonl
           if-no-files-found: ignore
           retention-days: 7
