@@ -51,6 +51,25 @@ Opcode and the released OpenCode TUI attach to separate instances of the same st
 
 Each side produces first-message and tail PNGs, a GIF, ASCII frames, the VHS input tape and log, and a JSON report verifying the served transcript. The `capture-native-v2*.py` runners cover the interactive workflows and take the pinned release archive and an output directory. The PTY and resize runners also require Pexpect. The editor and selection runner uses GNU Screen and loopback OpenSSH for its additional lanes.
 
+## Native OpenTUI widget
+
+Run the widget fixture with Python, Pexpect, and the pinned release archive.
+
+```bash
+python3 tools/tui-shots/capture-native-v2-widget.py /path/to/opencode-darwin-arm64.zip /path/to/output
+```
+
+The runner verifies the archive digest and starts a local daemon with an
+empty plugin catalog. It registers the widget in the stock client's
+disposable `$XDG_CONFIG_HOME/opencode/cli.json` and launches
+`opencode --server "$URL" "$WORKSPACE"`.
+[Oracle manifest](../../conformance/rewrite/oracles.json) · [Widget fixture](fixture-v2-widget/)
+
+The runner sends F9 through the terminal and verifies the Solid widget updates
+in the home footer. It uses a fixture password and makes no model calls. The
+output includes the before and after screens, terminal input and output, and
+the runtime and fixture digests.
+
 ## Side-by-side compare
 
 ```bash
