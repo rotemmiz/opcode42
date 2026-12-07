@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 from model_pair_outcome import read_json, read_provider_request_bodies
-from model_provider_usage import completion_payload, parse_json, read_response_journal, sse_events
+from model_provider_usage import completion_payloads, parse_json, read_response_journal
 from model_tool_schema import check_arguments
 
 
@@ -49,30 +49,12 @@ def index_of(value):
     return value
 
 
-def response_payloads(receipt, streamed):
-    if not streamed:
-        yield completion_payload(receipt.body, "chat.completion")
-        return
-    done = False
-    for event in sse_events(receipt.body):
-        if done:
-            raise ValueError("data after terminal Chat Completions event")
-        if event.strip() == b"[DONE]":
-            done = True
-        else:
-            yield completion_payload(event, "chat.completion.chunk")
-    if not done:
-        raise ValueError("Chat Completions stream has no terminal event")
-
-
 def extract_calls(receipt):
     """Return one complete choice, or raise when its tool calls cannot be resolved."""
     media = (receipt.content_type or "").partition(";")[0].strip().lower()
-    if media not in ("text/event-stream", "application/json"):
-        raise ValueError("unsupported Chat Completions response type")
     streamed = media == "text/event-stream"
     choices = {}
-    for payload in response_payloads(receipt, streamed):
+    for payload in completion_payloads(receipt):
         seen_choices = set()
         for part in payload["choices"]:
             choice_index = index_of(part["index"])
