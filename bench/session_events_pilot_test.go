@@ -29,6 +29,15 @@ import (
 
 const pilotPassword = "session-event-pilot-local"
 
+type pilotLaunch struct {
+	Source       string   `json:"source"`
+	Version      string   `json:"version"`
+	Arguments    []string `json:"arguments"`
+	Readiness    string   `json:"readiness"`
+	BinarySHA256 string   `json:"binary_sha256"`
+	PasswordEnv  string   `json:"password_env"`
+}
+
 type pilotWorkload struct {
 	ID           string                `json:"id"`
 	Subscribers  []int                 `json:"subscribers"`
@@ -487,7 +496,7 @@ func availablePilotPort() (int, error) {
 	return port, listener.Close()
 }
 
-func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscribers int, w pilotWorkload) (run pilotRun, runErr error) {
+func runSessionEventsPilot(ctx context.Context, binary, logPath string, launch pilotLaunch, subscribers int, w pilotWorkload) (run pilotRun, runErr error) {
 	run.Subscribers = subscribers
 	state, err := os.MkdirTemp("", "opcode42-session-events-state-")
 	if err != nil {
@@ -511,16 +520,29 @@ func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscrib
 		return run, err
 	}
 	defer func() { _ = logFile.Close() }()
+	args := slices.Clone(launch.Arguments)
+	for i, arg := range args {
+		if arg == "<port>" {
+			args[i] = strconv.Itoa(port)
+		}
+	}
+	env := []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + state, "CI=1",
+		"XDG_CONFIG_HOME=" + filepath.Join(state, "config"), "XDG_DATA_HOME=" + filepath.Join(state, "data"),
+		"XDG_CACHE_HOME=" + filepath.Join(state, "cache"), "XDG_STATE_HOME=" + filepath.Join(state, "state"),
+		"OPENCODE_DISABLE_AUTOUPDATE=true", "OPENCODE_DISABLE_MODELS_FETCH=true", "OPENCODE_DISABLE_ADS=true",
+	}
+	for _, assignment := range env {
+		if name, _, _ := strings.Cut(assignment, "="); name == launch.PasswordEnv {
+			return run, fmt.Errorf("password_env must not replace the benchmark environment: %s", name)
+		}
+	}
+	env = append(env, launch.PasswordEnv+"="+pilotPassword)
 	var began time.Time
 	newCommand := func() *exec.Cmd {
-		cmd := exec.Command(binary, "serve", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port))
+		cmd := exec.Command(binary, args...)
 		cmd.Dir = workspace
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"), "HOME=" + state, "CI=1", "OPENCODE_PASSWORD=" + pilotPassword,
-			"XDG_CONFIG_HOME=" + filepath.Join(state, "config"), "XDG_DATA_HOME=" + filepath.Join(state, "data"),
-			"XDG_CACHE_HOME=" + filepath.Join(state, "cache"), "XDG_STATE_HOME=" + filepath.Join(state, "state"),
-			"OPENCODE_DISABLE_AUTOUPDATE=true", "OPENCODE_DISABLE_MODELS_FETCH=true", "OPENCODE_DISABLE_ADS=true",
-		}
+		cmd.Env = env
 		cmd.Stdout, cmd.Stderr = logFile, logFile
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		began = time.Now()
@@ -565,19 +587,37 @@ func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscrib
 		PID     int    `json:"pid"`
 	}
 	for {
-		_, err := client.call(readyCtx, http.MethodGet, "/api/info", nil, &info, 200)
-		if err == nil && info.Version == "2.4.5" && info.PID == pid {
+		_, err := client.call(readyCtx, http.MethodGet, launch.Readiness, nil, &info, 200)
+		if err == nil {
+			if info.Version != launch.Version || info.PID != pid {
+				return run, fmt.Errorf("unexpected daemon identity: got version %q, PID %d; want %q, PID %d",
+					info.Version, info.PID, launch.Version, pid)
+			}
 			break
 		}
 		select {
 		case <-readyCtx.Done():
-			return run, fmt.Errorf("upstream did not become ready: %+v, last probe: %v", info, err)
+			return run, fmt.Errorf("daemon did not become ready: last probe: %v", err)
 		case <-exited:
-			return run, fmt.Errorf("upstream exited before readiness (see %s)", logPath)
+			return run, fmt.Errorf("daemon exited before readiness (see %s)", logPath)
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
 	run.ReadyMS = milliseconds(time.Since(began))
+	unauthenticated, err := client.request(readyCtx, http.MethodGet, launch.Readiness, nil)
+	if err != nil {
+		return run, err
+	}
+	unauthenticated.Header.Del("Authorization")
+	unauthenticated.Header.Set("Accept", "application/json")
+	response, err := client.client.Do(unauthenticated)
+	if err != nil {
+		return run, fmt.Errorf("probe daemon without credentials: %w", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		return run, fmt.Errorf("unauthenticated daemon returned HTTP %d, want 401", response.StatusCode)
+	}
 	var corpora []pilotHistoryCorpus
 	if w.History != nil {
 		corpora, err = client.seedPilotHistories(ctx, *w.History)
@@ -628,7 +668,7 @@ func runSessionEventsPilot(ctx context.Context, binary, logPath string, subscrib
 func TestV2SessionEventsPilot(t *testing.T) {
 	binary := os.Getenv("OPCODE42_PILOT_BINARY")
 	if binary == "" {
-		t.Skip("use bench/run_session_events_pilot.py with a pinned release archive")
+		t.Skip("use bench/run_session_events_pilot.py with a pinned release archive or candidate")
 	}
 	workloadRaw, err := os.ReadFile(os.Getenv("OPCODE42_PILOT_WORKLOAD"))
 	if err != nil {
@@ -643,7 +683,17 @@ func TestV2SessionEventsPilot(t *testing.T) {
 	}
 	provenance := json.RawMessage(os.Getenv("OPCODE42_PILOT_PROVENANCE"))
 	if !json.Valid(provenance) {
-		t.Fatal("missing release provenance from the archive verifier")
+		t.Fatal("missing pinned reference provenance")
+	}
+	var launch pilotLaunch
+	if err := json.Unmarshal([]byte(os.Getenv("OPCODE42_PILOT_LAUNCH")), &launch); err != nil {
+		t.Fatal(err)
+	}
+	if (launch.Source != "pinned-release" && launch.Source != "candidate-executable") ||
+		!slices.Contains(launch.Arguments, "<port>") || launch.Readiness != "/api/info" ||
+		launch.Version == "" || launch.BinarySHA256 == "" ||
+		launch.PasswordEnv == "" || strings.ContainsAny(launch.PasswordEnv, "=\x00") {
+		t.Fatal("invalid V2 daemon launch metadata")
 	}
 	output, err := os.MkdirTemp(os.Getenv("OPCODE42_PILOT_OUTPUT"), "session-events-pilot-")
 	if err != nil {
@@ -652,19 +702,20 @@ func TestV2SessionEventsPilot(t *testing.T) {
 	t.Logf("pilot artifacts: %s", output)
 	report := struct {
 		Oracle         json.RawMessage `json:"oracle"`
+		Daemon         pilotLaunch     `json:"daemon"`
 		Machine        MachineInfo     `json:"machine"`
 		Workload       pilotWorkload   `json:"workload"`
 		WorkloadSHA256 string          `json:"workload_sha256"`
 		Launch         []string        `json:"server_arguments"`
 		Runs           []pilotRun      `json:"runs"`
 	}{
-		Oracle: provenance, Machine: collectMachineInfo(), Workload: workload,
+		Oracle: provenance, Daemon: launch, Machine: collectMachineInfo(), Workload: workload,
 		WorkloadSHA256: fmt.Sprintf("%x", sha256.Sum256(workloadRaw)),
-		Launch:         []string{"serve", "--hostname", "127.0.0.1", "--port", "<port>"},
+		Launch:         launch.Arguments,
 	}
 	for _, subscribers := range workload.Subscribers {
 		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
-		run, err := runSessionEventsPilot(ctx, binary, filepath.Join(output, fmt.Sprintf("subscribers-%d.log", subscribers)), subscribers, workload)
+		run, err := runSessionEventsPilot(ctx, binary, filepath.Join(output, fmt.Sprintf("subscribers-%d.log", subscribers)), launch, subscribers, workload)
 		cancel()
 		if err != nil {
 			run.Error = err.Error()
