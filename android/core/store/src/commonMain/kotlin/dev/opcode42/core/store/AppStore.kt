@@ -79,6 +79,7 @@ class AppStore {
         _state.value = current.copy(
             sessions = current.sessions.filterNot { it.id in deleted },
             listedSessionIds = current.listedSessionIds - deleted,
+            sessionListWriteRevision = current.sessionListWriteRevision + 1,
             messages = current.messages - deleted,
             parts = current.parts.filterValues { entries -> entries.none { it.sessionID in deleted } },
             permissions = current.permissions - deleted,

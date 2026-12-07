@@ -103,31 +103,40 @@ class DefaultSessionRepository @Inject constructor(
                 )
             }
         }
-        val state = store.state.value
-        if (state.connectionIdentity !== target.identity || state.sessionBrowseFilter != filter) return@resultOf
-        val cursor = if (append) state.sessionCursor ?: return@resultOf else null
-        val (projects, page) = coroutineScope {
-            val projects = async {
-                if (append || state.projects.isNotEmpty()) state.projects else client.v2.projects(target)
+        var retry: Boolean
+        do {
+            val state = store.state.value
+            if (state.connectionIdentity !== target.identity || state.sessionBrowseFilter != filter) return@resultOf
+            val cursor = if (append) state.sessionCursor ?: return@resultOf else null
+            val (projects, page) = coroutineScope {
+                val projects = async {
+                    if (append || state.projects.isNotEmpty()) state.projects else client.v2.projects(target)
+                }
+                val page = client.v2.sessions(
+                    target, cursor, filter.projectId, filter.directory, filter.search, filter.archived,
+                )
+                projects.await() to page
             }
-            val page = client.v2.sessions(
-                target, cursor, filter.projectId, filter.directory, filter.search, filter.archived,
-            )
-            projects.await() to page
-        }
-        store.updateForConnection(target.identity) { current ->
-            if (current.sessionBrowseFilter != filter) return@updateForConnection current
-            val previous = if (append) current.listedSessionIds else emptySet()
-            val sessions = page.items.map {
-                it.withSelectionEvents(state.sessionSelections[it.id], current.sessionSelections[it.id])
+            retry = false
+            store.updateForConnection(target.identity) { current ->
+                if (current.sessionBrowseFilter != filter) return@updateForConnection current
+                // A page fetched before a durable write can overwrite that write in the rail.
+                if (current.sessionListWriteRevision != state.sessionListWriteRevision) {
+                    retry = true
+                    return@updateForConnection current
+                }
+                val previous = if (append) current.listedSessionIds else emptySet()
+                val sessions = page.items.map {
+                    it.withSelectionEvents(state.sessionSelections[it.id], current.sessionSelections[it.id])
+                }
+                current.copy(
+                    projects = projects,
+                    sessions = (sessions + current.sessions).distinctBy { it.id }.sortedBy { it.id },
+                    listedSessionIds = previous + page.items.map { it.id },
+                    sessionCursor = page.next.takeUnless { it == cursor },
+                )
             }
-            current.copy(
-                projects = projects,
-                sessions = (sessions + current.sessions).distinctBy { it.id }.sortedBy { it.id },
-                listedSessionIds = previous + page.items.map { it.id },
-                sessionCursor = page.next.takeUnless { it == cursor },
-            )
-        }
+        } while (retry)
     }
 
     override suspend fun clearSessionList() {
@@ -194,7 +203,10 @@ class DefaultSessionRepository @Inject constructor(
             } else {
                 current.listedSessionIds - session.id
             }
-            reduce(current, AppEvent.SessionUpdated(updated)).copy(listedSessionIds = ids)
+            reduce(current, AppEvent.SessionUpdated(updated)).copy(
+                listedSessionIds = ids,
+                sessionListWriteRevision = current.sessionListWriteRevision + 1,
+            )
         }
         if (!applied) throw CancellationException("The active server changed")
         session
