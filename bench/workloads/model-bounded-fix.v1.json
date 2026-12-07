@@ -1,0 +1,155 @@
+{
+  "id": "model-bounded-fix.v1",
+  "variants": {
+    "pilot": {
+      "prompt": "Fix cartons_needed in packing.py. For valid inputs, return the smallest number of cartons that can hold all the units. A partially filled carton still counts as a carton. Keep the existing input validation and change only packing.py.",
+      "files": {
+        "packing.py": "def cartons_needed(units: int, capacity: int) -> int:\n    if units < 0:\n        raise ValueError(\"units must be non-negative\")\n    if capacity <= 0:\n        raise ValueError(\"capacity must be positive\")\n    return units // capacity\n",
+        "test_packing.py": "import unittest\n\nfrom packing import cartons_needed\n\n\nclass PackingTests(unittest.TestCase):\n    def test_empty_shipment(self):\n        self.assertEqual(cartons_needed(0, 6), 0)\n\n    def test_full_cartons(self):\n        self.assertEqual(cartons_needed(18, 6), 3)\n\n    def test_rejects_invalid_inputs(self):\n        for units, capacity in [(-1, 6), (4, 0), (4, -2)]:\n            with self.subTest(units=units, capacity=capacity):\n                with self.assertRaises(ValueError):\n                    cartons_needed(units, capacity)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+      },
+      "allowed_changes": [
+        "packing.py"
+      ],
+      "function": "cartons_needed",
+      "public_cases": [
+        {
+          "args": [
+            0,
+            6
+          ],
+          "expected": {
+            "return": 0
+          }
+        },
+        {
+          "args": [
+            18,
+            6
+          ],
+          "expected": {
+            "return": 3
+          }
+        },
+        {
+          "args": [
+            -1,
+            6
+          ],
+          "expected": {
+            "error": "ValueError"
+          }
+        },
+        {
+          "args": [
+            4,
+            0
+          ],
+          "expected": {
+            "error": "ValueError"
+          }
+        },
+        {
+          "args": [
+            4,
+            -2
+          ],
+          "expected": {
+            "error": "ValueError"
+          }
+        }
+      ],
+      "hidden_cases": [
+        {
+          "args": [
+            1,
+            8
+          ],
+          "expected": {
+            "return": 1
+          }
+        },
+        {
+          "args": [
+            17,
+            8
+          ],
+          "expected": {
+            "return": 3
+          }
+        },
+        {
+          "args": [
+            29,
+            10
+          ],
+          "expected": {
+            "return": 3
+          }
+        }
+      ]
+    },
+    "held-out": {
+      "prompt": "Fix format_elapsed in elapsed.py. Format nonnegative elapsed seconds as minutes and seconds separated by a colon. The seconds field must always contain exactly two digits. The minutes field remains unpadded and can grow beyond two digits. Keep the existing input validation and change only elapsed.py.",
+      "files": {
+        "elapsed.py": "def format_elapsed(total_seconds: int) -> str:\n    if total_seconds < 0:\n        raise ValueError(\"elapsed time must be non-negative\")\n    minutes, seconds = divmod(total_seconds, 60)\n    return f\"{minutes}:{seconds}\"\n",
+        "test_elapsed.py": "import unittest\n\nfrom elapsed import format_elapsed\n\n\nclass ElapsedTests(unittest.TestCase):\n    def test_format_in_first_minute(self):\n        self.assertEqual(format_elapsed(45), \"0:45\")\n\n    def test_format_after_multiple_minutes(self):\n        self.assertEqual(format_elapsed(752), \"12:32\")\n\n    def test_rejects_negative_seconds(self):\n        with self.assertRaises(ValueError):\n            format_elapsed(-1)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+      },
+      "allowed_changes": [
+        "elapsed.py"
+      ],
+      "function": "format_elapsed",
+      "public_cases": [
+        {
+          "args": [
+            45
+          ],
+          "expected": {
+            "return": "0:45"
+          }
+        },
+        {
+          "args": [
+            752
+          ],
+          "expected": {
+            "return": "12:32"
+          }
+        },
+        {
+          "args": [
+            -1
+          ],
+          "expected": {
+            "error": "ValueError"
+          }
+        }
+      ],
+      "hidden_cases": [
+        {
+          "args": [
+            0
+          ],
+          "expected": {
+            "return": "0:00"
+          }
+        },
+        {
+          "args": [
+            65
+          ],
+          "expected": {
+            "return": "1:05"
+          }
+        },
+        {
+          "args": [
+            6009
+          ],
+          "expected": {
+            "return": "100:09"
+          }
+        }
+      ]
+    }
+  }
+}

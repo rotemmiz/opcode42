@@ -39,6 +39,17 @@ jobs:
       - name: Test offline model grading
         run: python3 -B -m unittest discover -s bench -p 'test_grade_model_*.py'
 
+      - name: Cache the pinned Python repair image
+        run: |
+          image=$(PYTHONPATH=bench python3 -B -c 'from model_repair_runtime import IMAGE; print(IMAGE)')
+          platform=$(PYTHONPATH=bench python3 -B -c 'from model_repair_runtime import runtime_platform; print(runtime_platform())')
+          docker pull --platform "$platform" "$image"
+
+      - name: Verify repair grader in offline containers
+        env:
+          OPCODE42_REPAIR_DOCKER: "1"
+        run: python3 -B -m unittest discover -s bench -p test_grade_model_bounded_fix.py
+
   codegen-fresh:
     # The generated API surface (internal/api/gen/opcode42.gen.go) is committed and
     # used by every build; this job asserts it is reproducible from the vendored
