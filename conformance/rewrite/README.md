@@ -31,3 +31,10 @@ behavior remain pending until the native listener has route and live evidence.
 | Release and clients | Unmodified clients and installed apps | Run released terminal, mini, desktop and web, supported service, stdio and ACP flows, published SDKs, and the same APK and Opcode TUI journeys against Go. Include physical Android notifications, discovery and accessibility. |
 | Extended services | Jobs, notifications and optional services | Verify enabled and unavailable states, scheduling, notification clearing and taps, relay behavior, and remote integration behavior with fixture accounts. |
 | Release and performance | Resource use and lifecycle | Verify restart, rollback and soak, count the daemon and all helpers, and compare matched workloads only after baseline thresholds are ratified. |
+
+## Published SDK parity
+
+The [SDK smoke runner](RELEASED_SDK_SMOKE.md) checks both published SDKs
+against either the pinned release or a local candidate. It covers typed
+authentication, history paging, SDK-side event filtering, and plugin RPC
+across two locations.
