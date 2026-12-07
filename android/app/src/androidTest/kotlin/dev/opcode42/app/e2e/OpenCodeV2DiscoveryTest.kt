@@ -2,6 +2,7 @@ package dev.opcode42.app.e2e
 
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -37,7 +38,11 @@ class OpenCodeV2DiscoveryTest : AndroidJourney() {
         )
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val manager = checkNotNull(context.getSystemService(NsdManager::class.java))
-        val network = checkNotNull(context.getSystemService(ConnectivityManager::class.java).activeNetwork)
+        val connectivity = checkNotNull(context.getSystemService(ConnectivityManager::class.java))
+        // A hostless Wi-Fi network can be ready before Android makes it the default route.
+        val network = checkNotNull(connectivity.allNetworks.firstOrNull { candidate ->
+            connectivity.getNetworkCapabilities(candidate)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }) { "The emulator must have an active Wi-Fi interface for DNS-SD" }
         val nonce = UUID.randomUUID().toString().take(8)
 
         GuestForwarder(URI(url)).use { forwarder ->
@@ -64,25 +69,66 @@ class OpenCodeV2DiscoveryTest : AndroidJourney() {
             Advertisement(manager, network, opcodeName, "_opencode._tcp", forwarder.port).use {
                 val endpoint = expectAdvertisement(opcodeName, forwarder.port)
                 click(opcodeName)
-                assertEquals(endpoint, field("server-url").text)
-                click("Show advanced")
-                field("server-password").text = "incorrect-fixture-password"
-                click("Connect")
-                see("Check the server password and try again.")
-                field("server-password").text = password
-                click("Connect")
-                element(By.desc("Navigation menu"))
-
-                openRail()
-                click("Android V2 LAN discovery fixture")
-                element(By.res("chat-title").text("Android V2 LAN discovery fixture"))
-                settings()
-                if (device.hasObject(By.res("settings-section:Servers"))) {
-                    clickTarget(By.res("settings-section:Servers"))
-                }
-                see("V2 · " + checkNotNull(arguments.getString("serverVersion")))
+                connectToAdvertisedEndpoint(endpoint, checkNotNull(arguments.getString("serverVersion")))
             }
         }
+    }
+
+    @Test
+    fun discoversOnWifiAndConnectsToTheAdvertisedEndpoint() {
+        val arguments = InstrumentationRegistry.getArguments()
+        val serviceName = arguments.getString("lanServiceName")
+        assumeTrue("Run with a host DNS-SD advertisement on a physical Android device", !serviceName.isNullOrBlank())
+        assertTrue("A physical Android device is required", Build.HARDWARE !in setOf("ranchu", "goldfish"))
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val connectivity = checkNotNull(context.getSystemService(ConnectivityManager::class.java))
+        val network = connectivity.activeNetwork?.let(connectivity::getNetworkCapabilities)
+        assertTrue("The active network must be Wi-Fi", network?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true)
+
+        val endpoint = URI(url)
+        val address = endpoint.host?.split('.').orEmpty()
+        assertTrue(
+            "Use the host's LAN IPv4 HTTP URL",
+            endpoint.scheme == "http" && endpoint.port > 0 &&
+                address.size == 4 && address.first() != "127" &&
+                address.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true },
+        )
+        val serverVersion = checkNotNull(arguments.getString("serverVersion"))
+        val sessionId = checkNotNull(arguments.getString("lanSessionId"))
+        check(password.isNotEmpty()) { "The LAN fixture requires a password" }
+
+        see("Connect to server")
+        see("Nearby servers")
+        see(url)
+        assertTrue("The LAN URL must come from the discovered row", field("server-url").text != url)
+        click(checkNotNull(serviceName))
+        connectToAdvertisedEndpoint(url, serverVersion, sessionId)
+
+        val stored = request("GET", "/api/session/$sessionId").getJSONObject("data")
+        assertEquals(sessionId, stored.getString("id"))
+        assertEquals(FIXTURE_TITLE, stored.getString("title"))
+        report("E2E Verified direct LAN discovery over Wi-Fi, V2 $serverVersion, and the seeded session")
+    }
+
+    private fun connectToAdvertisedEndpoint(endpoint: String, serverVersion: String, sessionId: String? = null) {
+        assertEquals(endpoint, field("server-url").text)
+        click("Show advanced")
+        field("server-password").text = "incorrect-fixture-password"
+        click("Connect")
+        see("Check the server password and try again.")
+        field("server-password").text = password
+        click("Connect")
+        element(By.desc("Navigation menu"))
+
+        openRail()
+        if (sessionId == null) click(FIXTURE_TITLE) else clickTarget(By.res("session-row:$sessionId"))
+        element(By.res("chat-title").text(FIXTURE_TITLE))
+        settings()
+        if (device.hasObject(By.res("settings-section:Servers"))) {
+            clickTarget(By.res("settings-section:Servers"))
+        }
+        see("V2 · $serverVersion")
     }
 
     private fun expectAdvertisement(name: String, port: Int): String {
@@ -253,5 +299,9 @@ class OpenCodeV2DiscoveryTest : AndroidJourney() {
                 workers.shutdownNow()
             }
         }
+    }
+
+    private companion object {
+        const val FIXTURE_TITLE = "Android V2 LAN discovery fixture"
     }
 }

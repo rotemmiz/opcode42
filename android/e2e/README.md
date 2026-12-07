@@ -62,8 +62,10 @@ Both supported DNS-SD service types advertise one guest endpoint. The test
 verifies the connection row stays visible after the first advertisement is
 withdrawn and disappears after the last one is gone. It then reconnects
 through the discovered guest address and verifies wrong and correct passwords,
-the seeded session, and the server version. Use the physical runbook to verify
-discovery across devices on a test Wi-Fi network.
+the seeded session, and the server version. On a dedicated handset, set
+`ANDROID_E2E_LAN_ADDRESS` to the fixture host's private address on the test
+Wi-Fi network to run the direct discovery journey instead. See the
+[physical runbook](physical-v2.md#lan-discovery) for setup and evidence.
 
 The API 35 Android E2E workflow gates the V2 connection, read, session-management, and streaming journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
 
