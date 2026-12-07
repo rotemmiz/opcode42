@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
+from decimal import Decimal
 import json
 from pathlib import Path
 
-from model_pair_outcome import read_json, read_provider_requests
-from model_provider_usage import completion_payload, read_response_journal, sse_events
+from model_pair_outcome import read_json, read_provider_request_bodies
+from model_provider_usage import completion_payload, parse_json, read_response_journal, sse_events
 from model_tool_schema import check_arguments
 
 
@@ -72,16 +73,25 @@ def extract_calls(receipt):
     streamed = media == "text/event-stream"
     choices = {}
     for payload in response_payloads(receipt, streamed):
+        seen_choices = set()
         for part in payload["choices"]:
-            choice = choices.setdefault(index_of(part["index"]), Choice())
+            choice_index = index_of(part["index"])
+            if choice_index in seen_choices:
+                raise ValueError("choice index was repeated in a response payload")
+            seen_choices.add(choice_index)
+            choice = choices.setdefault(choice_index, Choice())
             if choice.finish is not None:
                 raise ValueError("choice continued after its finish reason")
             message = part["delta" if streamed else "message"]
             tools = message.get("tool_calls")
             if message.get("function_call") is not None or (tools is not None and not isinstance(tools, list)):
                 raise ValueError("unsupported tool call envelope")
+            seen_tools = set()
             for position, tool in enumerate(tools or []):
                 index = index_of(tool["index"] if streamed else position)
+                if index in seen_tools:
+                    raise ValueError("tool index was repeated in a choice payload")
+                seen_tools.add(index)
                 choice.tools.setdefault(index, ToolCall()).add(tool)
             choice.finish = part.get("finish_reason")
     if len(choices) != 1:
@@ -97,12 +107,16 @@ def is_failed_delivery(receipt):
             or receipt.downstream_complete is False)
 
 
-def replay_tool_quality(requests, response_lines, expected_count):
+def replay_tool_quality(requests, response_lines, expected_count, *, request_bodies=None):
     """Bind tool arguments to each POST's own tool catalog and retain evidence gaps."""
     responses = read_response_journal(response_lines, expected_count)
     if len(requests) != expected_count or any(not isinstance(row, dict) for row in requests):
         raise ValueError("provider request journal does not match the response ordinals")
-    request_keys = [json.dumps(request, sort_keys=True, separators=(",", ":"), allow_nan=False) for request in requests]
+    request_keys = request_bodies if request_bodies is not None else [
+        json.dumps(request, sort_keys=True, separators=(",", ":"), allow_nan=False) for request in requests
+    ]
+    if len(request_keys) != expected_count:
+        raise ValueError("provider request bodies do not match the response ordinals")
     observed = {"checked": 0, "valid": 0}
     reports = []
     previous_calls = {}
@@ -159,11 +173,16 @@ def replay_tool_quality(requests, response_lines, expected_count):
     }
 
 
+def replay_tool_journals(directory, expected_count):
+    bodies = read_provider_request_bodies(directory / "provider-requests.jsonl")
+    requests = [parse_json(body, parse_float=Decimal) for body in bodies]
+    with (directory / "provider-responses.jsonl").open(encoding="utf-8") as response_lines:
+        return replay_tool_quality(requests, response_lines, expected_count, request_bodies=bodies)
+
+
 def replay_attempt(directory):
     attempt = read_json(directory / "attempt.json")
-    requests = read_provider_requests(directory / "provider-requests.jsonl")
-    with (directory / "provider-responses.jsonl").open(encoding="utf-8") as response_lines:
-        return replay_tool_quality(requests, response_lines, attempt["provider_round_trips"])
+    return replay_tool_journals(directory, attempt["provider_round_trips"])
 
 
 def main():

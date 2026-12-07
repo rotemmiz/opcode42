@@ -722,11 +722,11 @@ after daemon shutdown. An unverified shutdown leaves workspace effects unknown.
 
 The paired ledger also measures tool argument validity from the recorded
 provider replies. Each call is checked against the tool schema advertised in
-its own request. Incomplete replies, ambiguous calls, and unsupported schema
-constraints leave the attempt-wide metric unknown. The per-attempt report
-keeps the checked subtotals and counts repeat requests as retries when the
-preceding delivery failed. Replaying an earlier call in request history adds
-no new sample.
+its own request using exact JSON decimals. Incomplete replies, ambiguous calls,
+and unsupported schema constraints leave the attempt-wide metric unknown.
+The per-attempt report keeps the checked subtotals and counts an identical
+request body as a retry when the preceding delivery failed. Replaying an
+earlier call in request history adds no new sample.
 
 ```sh
 python3 -B bench/model_pair_outcome.py /path/to/attempt

@@ -25,8 +25,8 @@ def invalid_number(_):
     raise ValueError("nonfinite JSON number")
 
 
-def parse_json(value):
-    return json.loads(value, object_pairs_hook=unique_object, parse_constant=invalid_number)
+def parse_json(value, *, parse_float=float):
+    return json.loads(value, object_pairs_hook=unique_object, parse_constant=invalid_number, parse_float=parse_float)
 
 
 def optional_count(obj, key):

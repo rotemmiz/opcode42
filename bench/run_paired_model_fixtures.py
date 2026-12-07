@@ -22,15 +22,13 @@ for module_path in ("conformance/rewrite", "android/e2e"):
 
 from capture import sha256
 from model_pair_cases import CASE_NAMES, build_case
-from model_pair_outcome import (
-    digest_settings, grade_outcome, grade_workspace, read_jsonl, read_optional_json, read_provider_requests,
-)
+from model_pair_outcome import digest_settings, grade_outcome, grade_workspace, read_jsonl, read_optional_json
 from model_pair_provider import FIXTURE_USAGE, MAX_BODY_BYTES, MAX_REQUESTS, MODEL_ID, scripted_provider
 from model_pair_recorder import RECORDER_TIMEOUT, recording_provider
 from model_pair_session import MODEL, SessionAPI, TurnTimeout, admit_turn, collect_history, open_session, require, wait_for_turn
 from model_provider_usage import read_usage_journal, summarize_usage
 from model_repair_runtime import IMAGE as REPAIR_IMAGE, runtime_platform
-from model_tool_quality import replay_tool_quality
+from model_tool_quality import replay_tool_journals
 from report_v2_model_evaluation import generate_report
 from restart_process_fixture import available_port, isolated_environment, restart_server
 from v2_daemon import ORACLE, select_daemon
@@ -271,9 +269,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
                if recorder is not None else {}),
         })
         try:
-            requests = read_provider_requests(directory / "provider-requests.jsonl")
-            with (directory / "provider-responses.jsonl").open(encoding="utf-8") as journal:
-                quality = replay_tool_quality(requests, journal, provider_round_trips)
+            quality = replay_tool_journals(directory, provider_round_trips)
             arguments, retries = quality["first_arguments"], quality["provider_retries"]
             save_json(directory / "tool-quality.json", quality)
             if status == "success":

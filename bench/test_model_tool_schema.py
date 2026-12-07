@@ -1,3 +1,4 @@
+from decimal import Decimal
 import json
 import unittest
 
@@ -102,12 +103,32 @@ class ToolArgumentSchema(unittest.TestCase):
                 catalog = [tool("read", {}, **schema)]
                 self.assertIsNone(check_arguments("read", "{}", catalog))
 
-    def test_lossy_numbers_cannot_pass_a_numeric_constraint(self):
+    def test_decimal_bounds_preserve_wire_precision(self):
+        bound = Decimal("0.100000000000000005")
+        catalog = [tool("test", {"value": {"type": "number", "minimum": bound}})]
+        self.assertIs(check_arguments("test", '{"value":0.1}', catalog), False)
+        self.assertIs(check_arguments("test", '{"value":0.100000000000000005}', catalog), True)
+
         catalog = [tool("test", {"value": {"type": "number", "maximum": 1}})]
-        for raw in ('{"value":1e400}', '{"value":1.0000000000000000001}'):
-            with self.subTest(raw=raw):
-                self.assertIsNone(check_arguments("test", raw, catalog))
+        self.assertIs(check_arguments("test", '{"value":1.0000000000000000001}', catalog), False)
+        self.assertIs(check_arguments("test", '{"value":1e400}', catalog), False)
         self.assertIs(check_arguments("test", '{"value":0.12}', catalog), True)
+
+    def test_rounded_float_constraints_are_unknown(self):
+        for rule in ({"minimum": 0.1}, {"enum": [0.1]}, {"const": {"nested": [0.1]}}):
+            with self.subTest(rule=rule):
+                self.assertIsNone(check_arguments("test", '{"value":0.1}', [tool("test", {"value": rule})]))
+
+    def test_decimal_enum_and_const_match_exactly_in_nested_values(self):
+        bound = Decimal("0.100000000000000005")
+        catalog = [tool("test", {
+            "value": {"enum": [bound]},
+            "nested": {"const": {"rates": [bound, 1, False]}},
+        })]
+        self.assertIs(check_arguments("test", '{"value":0.1}', catalog), False)
+        self.assertIs(check_arguments("test", '{"value":0.100000000000000005}', catalog), True)
+        self.assertIs(check_arguments("test", '{"nested":{"rates":[0.100000000000000005,1.0,false]}}', catalog), True)
+        self.assertIs(check_arguments("test", '{"nested":{"rates":[0.100000000000000005,1.0,0]}}', catalog), False)
 
 
 if __name__ == "__main__":

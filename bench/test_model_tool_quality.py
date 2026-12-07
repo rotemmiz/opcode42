@@ -1,8 +1,11 @@
+import base64
 import json
+from pathlib import Path
+import tempfile
 import unittest
 
 from model_provider_usage import response_record
-from model_tool_quality import replay_tool_quality
+from model_tool_quality import replay_tool_journals, replay_tool_quality
 
 
 READ = {"type": "function", "function": {"name": "read", "parameters": {
@@ -37,8 +40,8 @@ def sse(*frames, done=True):
     return bytes(data)
 
 
-def stream_call(identifier):
-    return sse([chunk(delta={"role": "assistant", "tool_calls": [{"index": 0, **call(identifier)}]})],
+def stream_call(identifier, arguments=VALID):
+    return sse([chunk(delta={"role": "assistant", "tool_calls": [{"index": 0, **call(identifier, arguments)}]})],
                [chunk(finish="tool_calls")])
 
 
@@ -48,6 +51,16 @@ def stream_text():
 
 def receipt(index, body, *, status=200, media="text/event-stream", complete=True, downstream=True):
     return json.dumps({**response_record(index, status, media, body, complete), "downstream_complete": downstream})
+
+
+def replay_raw(request_bodies, responses):
+    with tempfile.TemporaryDirectory() as scratch:
+        directory = Path(scratch)
+        requests = [json.dumps({"request": index, "body_base64": base64.b64encode(body).decode("ascii")})
+                    for index, body in enumerate(request_bodies, 1)]
+        (directory / "provider-requests.jsonl").write_text("\n".join(requests) + "\n", encoding="utf-8")
+        (directory / "provider-responses.jsonl").write_text("\n".join(responses) + "\n", encoding="utf-8")
+        return replay_tool_journals(directory, len(request_bodies))
 
 
 class ToolQualityReplayTests(unittest.TestCase):
@@ -77,6 +90,15 @@ class ToolQualityReplayTests(unittest.TestCase):
                    [chunk(finish="tool_calls"), chunk(1, finish="tool_calls")])
         result = replay_tool_quality([request()], [receipt(1, body)], 1)
         self.assertIsNone(result["first_arguments"])
+
+    def test_duplicate_tool_index_in_one_stream_frame_cannot_supply_more_fragments(self):
+        body = sse([chunk(delta={"tool_calls": [
+            {"index": 0, **call("call_a", '{"path":"fixture.txt",')},
+            {"index": 0, "function": {"arguments": '"limit":1}'}},
+        ]})], [chunk(finish="tool_calls")])
+        result = replay_tool_quality([request()], [receipt(1, body)], 1)
+        self.assertIsNone(result["first_arguments"])
+        self.assertEqual(result["observed_first_arguments"], {"checked": 0, "valid": 0})
 
     def test_partial_stream_cannot_authorize_first_argument_totals(self):
         delta = [chunk(delta={"tool_calls": [{"index": 0, **call("call_a")}]})]
@@ -136,6 +158,37 @@ class ToolQualityReplayTests(unittest.TestCase):
         }).encode()
         result = replay_tool_quality([{**request(), "stream": False}], [receipt(1, body, media="application/json")], 1)
         self.assertEqual(result["first_arguments"], {"checked": 1, "valid": 1})
+
+    def test_duplicate_choice_index_inside_nonstreaming_payload_is_ambiguous(self):
+        body = json.dumps({
+            "id": "response", "object": "chat.completion", "choices": [
+                {"index": 0, "message": {"tool_calls": [call("call_a", '{"path":"fixture.txt",')]},
+                 "finish_reason": None},
+                {"index": 0, "message": {"tool_calls": [{"function": {"arguments": '"limit":1}'}}]},
+                 "finish_reason": "tool_calls"},
+            ],
+        }).encode()
+        result = replay_tool_quality([{**request(), "stream": False}], [receipt(1, body, media="application/json")], 1)
+        self.assertIsNone(result["first_arguments"])
+        self.assertEqual(result["observed_first_arguments"], {"checked": 0, "valid": 0})
+
+    def test_raw_journals_preserve_decimal_schema_bounds_without_rounding(self):
+        raw = json.dumps(request(), separators=(",", ":")).encode()
+        raw = raw.replace(b'"type":"integer","minimum":1', b'"type":"number","minimum":0.100000000000000005')
+        self.assertIn(b'"minimum":0.100000000000000005', raw)
+        below_bound = stream_call("call_a", '{"path":"fixture.txt","limit":0.1}')
+        result = replay_raw([raw], [receipt(1, below_bound)])
+        self.assertEqual(result["first_arguments"], {"checked": 1, "valid": 0})
+
+    def test_equal_json_requests_with_different_wire_bytes_are_not_exact_retries(self):
+        first = json.dumps(request(), separators=(",", ":")).encode()
+        reformatted = json.dumps(request(), indent=2).encode()
+        self.assertEqual(json.loads(first), json.loads(reformatted))
+        self.assertNotEqual(first, reformatted)
+        failure = receipt(1, b'{"error":{"type":"rate_limit"}}', status=429, media="application/json")
+        success = receipt(2, stream_call("call_success"))
+        self.assertEqual(replay_raw([first, first], [failure, success])["observed_retries"], 1)
+        self.assertEqual(replay_raw([first, reformatted], [failure, success])["observed_retries"], 0)
 
     def test_historical_request_calls_are_not_new_provider_outputs(self):
         posted = request(messages=[

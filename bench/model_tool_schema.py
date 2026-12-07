@@ -1,8 +1,6 @@
 """Conservatively validate tool arguments against an advertised schema."""
 
 from decimal import Decimal, DecimalException
-import json
-import math
 import re
 
 from model_provider_usage import parse_json
@@ -21,24 +19,20 @@ LITERAL_PATTERN = re.compile(r"\^?[A-Za-z0-9_ -]*", re.ASCII)
 
 
 def number(value):
-    return type(value) is int or (type(value) is float and math.isfinite(value))
+    return type(value) is int or (type(value) is Decimal and value.is_finite())
+
+
+def integer(value):
+    return type(value) is int or (number(value) and value == value.to_integral_value())
 
 
 def representable(value):
-    if type(value) is float:
-        return math.isfinite(value)
     if isinstance(value, list):
         return all(representable(item) for item in value)
     if isinstance(value, dict):
-        return all(representable(item) for item in value.values())
-    return True
-
-
-def precise_float(text):
-    value = float(text)
-    if not math.isfinite(value) or Decimal(text) != Decimal(str(value)):
-        raise ValueError("JSON number cannot be compared without losing precision")
-    return value
+        return all(isinstance(key, str) and representable(item) for key, item in value.items())
+    # A plain float may already have lost precision in a caller's JSON parser.
+    return value is None or type(value) in (str, bool) or number(value)
 
 
 def string_array(value):
@@ -72,7 +66,7 @@ def schema_supported(schema):
     if "pattern" in schema and (not isinstance(schema["pattern"], str)
                                 or LITERAL_PATTERN.fullmatch(schema["pattern"]) is None):
         return False
-    if any(type(schema[key]) is not int or schema[key] < 0 for key in SIZES & schema.keys()):
+    if any(not integer(schema[key]) or schema[key] < 0 for key in SIZES & schema.keys()):
         return False
     return all(number(schema[key]) for key in BOUNDS & schema.keys())
 
@@ -97,7 +91,7 @@ def argument_valid(value, schema):
         "array": isinstance(value, list),
         "string": isinstance(value, str),
         "boolean": type(value) is bool,
-        "integer": type(value) is int or (type(value) is float and value.is_integer()),
+        "integer": integer(value),
         "number": number(value),
         "null": value is None,
     }
@@ -144,10 +138,10 @@ def check_arguments(name, raw_arguments, tools):
         return False
     try:
         encoded = raw_arguments if isinstance(raw_arguments, str) else raw_arguments.decode("utf-8")
-        arguments = parse_json(encoded)
+        arguments = parse_json(encoded, parse_float=Decimal)
     except (UnicodeError, ValueError):
         return False
-    except RecursionError:
+    except (DecimalException, RecursionError):
         return None
     if not isinstance(arguments, dict):
         return False
@@ -170,9 +164,6 @@ def check_arguments(name, raw_arguments, tools):
     try:
         if not isinstance(schema, dict) or not schema_supported(schema):
             return None
-        # Strict parsing above rejected duplicate keys and non-JSON literals.
-        # This pass detects decimal rounding before checking numeric bounds.
-        json.loads(encoded, parse_float=precise_float)
         return argument_valid(arguments, schema)
-    except (DecimalException, ValueError, RecursionError):
+    except (DecimalException, RecursionError):
         return None
