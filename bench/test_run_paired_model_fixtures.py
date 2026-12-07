@@ -123,6 +123,11 @@ class LoopbackEvidenceTests(unittest.TestCase):
             self.assertEqual(proof, {"expected_model": model_id, "matching_responses": 1})
             with self.assertRaisesRegex(RuntimeError, "different model"):
                 verify_loopback_responses(directory, 2, "different-fixture", True)
+            missing_model = b'{"object":"chat.completion","choices":[]}'
+            journal.write_text(json.dumps(response_record(1, 200, "application/json", missing_model, True)) + "\n",
+                               encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "omitted the admitted model"):
+                verify_loopback_responses(directory, 1, model_id, True)
 
 
 class FakeSessionAPI:

@@ -238,7 +238,8 @@ def verify_loopback_responses(directory, count, model_id, solved):
         except ValueError:
             # A later retry can complete the turn after an interrupted reply.
             continue
-        checked += identified
+        require(identified, "completed loopback response omitted the admitted model")
+        checked += 1
     save_json(directory / "provider-model.json", {"expected_model": model_id, "matching_responses": checked})
     require(not solved or checked > 0, "no completed loopback response identified the admitted model")
 

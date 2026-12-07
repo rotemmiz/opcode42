@@ -45,6 +45,7 @@ jobs:
           python3 -B -m unittest discover -s bench -p test_model_provider_usage.py
           python3 -B -m unittest discover -s bench -p test_model_pair_recorder.py
           python3 -B -m unittest discover -s bench -p 'test_model_pair_outcome.py'
+          python3 -B -m unittest discover -s bench -p 'test_model_pair_cases.py'
           python3 -B -m unittest discover -s bench -p 'test_model_pair_workspace.py'
           python3 -B -m unittest discover -s bench -p 'test_model_tool_*.py'
           python3 -B -m unittest discover -s bench -p 'test_model_rate_card.py'
