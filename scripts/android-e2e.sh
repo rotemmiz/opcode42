@@ -45,6 +45,14 @@ if [[ "$("${device[@]}" get-state)" != device ]]; then
     exit 1
 fi
 
+talkback_mode=
+if [[ "$test_class" == OpenCodeV2UsabilityTest && "${ANDROID_E2E_TALKBACK:-0}" == 1 ]]; then
+    talkback_mode=manual
+    if [[ "$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
+        talkback_mode=emulator
+    fi
+fi
+
 if [[ "$test_class" == OpenCodeV2ActiveFoldTest ]]; then
     # The console changes the emulator's hinge sensor. Start only on an open foldable.
     if [[ "$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" != 1 ]] ||
@@ -131,6 +139,9 @@ recording_path="/data/local/tmp/${results##*/}.mp4"
 recorder_pid=
 cleanup() {
     local status=$?
+    if [[ "$talkback_mode" == emulator && "$instrumentation_finished" != 1 && -f "$results/talkback-controller.log" ]]; then
+        talkback_touch 0 0 0 >> "$results/talkback-controller.log" 2>&1 || true
+    fi
     restore_usability_settings || status=1
     if ! restore_fold_posture; then
         echo "Unable to restore foldable geometry and posture. See $results/posture-controller.log." >&2
@@ -255,19 +266,69 @@ selector="$TEST_NAMESPACE.$test_class"
 if [[ -n "${2:-}" ]]; then selector="$selector#$2"; fi
 # adb passes a single command line to Android's shell. Quote each value for that shell.
 shell_arg() {
-    local escaped="${1//\'/\'\\\'\'}"
+    local escaped
+    escaped="$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
     printf "'%s'" "$escaped"
 }
 
+talkback_touch() {
+    # The console's mouse command produces touchscreen contacts on touch-enabled AVDs.
+    local reply
+    reply="$("${device[@]}" emu event mouse "$1" "$2" 0 "$3" | tr -d '\r')" || return 1
+    printf '%s\n' "$reply"
+    [[ "$reply" == OK ]]
+}
+
+relay_talkback_gesture() (
+    local gesture="$1" start_x="$2" end_x="$3" y="$4" step x
+    if [[ "$talkback_mode" == manual ]]; then
+        if [[ "$gesture" == double-tap ]]; then
+            printf 'Double tap once near the middle of the screen, away from Send.\n'
+        else
+            printf 'Swipe %s once with one finger on the device.\n' "$gesture"
+        fi
+        return
+    fi
+    printf '%s %s %s %s\n' "$gesture" "$start_x" "$end_x" "$y"
+    trap 'gesture_status=$?
+        if [[ "$gesture_status" != 0 ]]; then talkback_touch 0 0 0 || true; fi
+        exit "$gesture_status"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [[ "$gesture" == double-tap ]]; then
+        talkback_touch "$start_x" "$y" 1 && talkback_touch "$start_x" "$y" 0 || return 1
+        sleep 0.08
+        talkback_touch "$start_x" "$y" 1 && talkback_touch "$start_x" "$y" 0
+    else
+        for ((step = 0; step <= 6; step++)); do
+            x=$((start_x + (end_x - start_x) * step / 6))
+            talkback_touch "$x" "$y" 1 || return 1
+            sleep 0.015
+        done
+        talkback_touch "$end_x" "$y" 0
+    fi
+)
+
 relay_instrumentation() {
-    if [[ "$test_class" != OpenCodeV2ActiveFoldTest ]]; then
+    if [[ "$test_class" != OpenCodeV2ActiveFoldTest && -z "$talkback_mode" ]]; then
         cat
         return
     fi
-    local line command
+    local line command talkback_request='^E2E request TalkBack (left|right|double-tap) ([0-9]+) ([0-9]+) ([0-9]+)$'
     while IFS= read -r line; do
         printf '%s\n' "$line"
-        case "${line%$'\r'}" in
+        line="${line%$'\r'}"
+        if [[ -n "$talkback_mode" ]]; then
+            if [[ "$line" =~ $talkback_request ]]; then
+                if [[ "$talkback_mode" == emulator ]]; then
+                    relay_talkback_gesture "${BASH_REMATCH[@]:1}" >> "$results/talkback-controller.log" 2>&1 || return 1
+                else
+                    relay_talkback_gesture "${BASH_REMATCH[@]:1}"
+                fi
+            fi
+            continue
+        fi
+        case "$line" in
             'E2E request emulator fold') command=fold ;;
             'E2E request emulator unfold') command=unfold ;;
             *) continue ;;
@@ -316,7 +377,7 @@ if [[ "$test_class" == OpenCodeV2MediaTest && "${ANDROID_E2E_MULTIWINDOW:-0}" ==
 fi
 if [[ "$test_class" == OpenCodeV2UsabilityTest ]]; then
     usability_keys=("system font_scale" "secure show_ime_with_hard_keyboard")
-    if [[ "${ANDROID_E2E_TALKBACK:-0}" == 1 ]]; then
+    if [[ -n "$talkback_mode" ]]; then
         connection_args+=" -e talkback true"
         usability_keys+=("secure enabled_accessibility_services" "secure accessibility_enabled")
     fi
