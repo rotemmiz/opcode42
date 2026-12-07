@@ -10,7 +10,10 @@ function sha256(bytes) {
 }
 
 function shape(request) {
-  return new URL(request.url()).pathname.replace(/\/session\/ses_[^/]+/, "/session/:id");
+  return new URL(request.url()).pathname
+    .replace(/\/session\/ses_[^/]+/, "/session/:id")
+    .replace(/\/form\/frm_[^/]+/, "/form/:id")
+    .replace(/\/permission\/per_[^/]+/, "/permission/:id");
 }
 
 async function requireReleasedAsset(referenceOrigin, response, referencePath) {
@@ -28,48 +31,7 @@ async function requireReleasedAsset(referenceOrigin, response, referencePath) {
   return { path: url.pathname, content_type: contentType, sha256: digest };
 }
 
-async function exercise(page, context, settings) {
-  const traffic = [];
-  const assetResponses = [];
-  page.on("response", response => {
-    const request = response.request();
-    const url = new URL(request.url());
-    if (url.origin !== settings.origin) return;
-    if (url.pathname.startsWith("/api/")) {
-      traffic.push({ method: request.method(), path: shape(request), status: response.status() });
-    } else if (request.method() === "GET" && request.resourceType() !== "document") {
-      assetResponses.push(requireReleasedAsset(settings.referenceOrigin, response)
-        .then(asset => ({ asset }), error => ({ error })));
-    }
-  });
-
-  const anonymous = await context.request.get(settings.origin + "/api/info", { maxRedirects: 0 });
-  assert.equal(anonymous.status(), 401);
-  const pairPath = "/auth/connect/" + encodeURIComponent(settings.pairingCode);
-  const pairing = page.waitForResponse(response => new URL(response.url()).pathname === pairPath);
-  const initialInfo = page.waitForResponse(response => shape(response.request()) === "/api/info" && response.ok());
-  const homepage = await page.goto(settings.origin + pairPath);
-  assert.equal(new URL(page.url()).origin, settings.origin);
-  assert.equal(new URL(page.url()).pathname, "/");
-  const paired = await pairing;
-  assert.equal(paired.status(), 302);
-  const replay = await fetch(settings.origin + pairPath, {
-    headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(10000),
-  });
-  assert.equal(replay.status, 401);
-  await replay.body?.cancel();
-  const homeAsset = await requireReleasedAsset(settings.referenceOrigin, homepage);
-  assert.equal(homeAsset.content_type, "text/html");
-  const info = await (await initialInfo).json();
-  assert.equal(info.version, settings.version);
-  const cookies = await context.cookies(settings.origin);
-  assert(cookies.some(cookie => cookie.name.startsWith("opencode_session_") && cookie.httpOnly && cookie.sameSite === "Lax"));
-
-  await page.getByLabel("Add project", { exact: true }).click();
-  const picker = page.getByRole("dialog", { name: "Open project" });
-  await picker.getByRole("group", { name: "Recent" }).getByRole("button", { name: new RegExp(settings.project) }).click();
-  await picker.getByRole("button", { name: "Select folder", exact: true }).click();
-  await picker.waitFor({ state: "hidden" });
+async function exerciseTurn(page, settings) {
   await page.getByRole("banner").getByRole("button", { name: "New session", exact: true }).click();
 
   const composer = page.getByRole("textbox", { name: "Prompt", exact: true });
@@ -124,6 +86,105 @@ async function exercise(page, context, settings) {
 
   const deepAsset = await requireReleasedAsset(settings.referenceOrigin, reopen, "/");
   deepAsset.path = "/server/:origin/session/:id";
+  return {
+    session_id: session, admission_status: admission.status(), streamed_partial_and_complete: true,
+    reloaded_history: true, deep_route_asset: deepAsset,
+    ...(imageEvidence && { reloaded_image: imageEvidence }), screenshot: "transcript.png",
+  };
+}
+
+async function exerciseDecisions(page, settings) {
+  const { question, permission } = settings.decisions;
+  const server = Buffer.from(settings.origin).toString("base64url");
+  const openSession = async session => {
+    const document = await page.goto(`${settings.origin}/server/${server}/session/${session.session}`);
+    await page.getByRole("heading", { name: session.title, exact: true }).waitFor();
+    const asset = await requireReleasedAsset(settings.referenceOrigin, document, "/");
+    return { ...asset, path: "/server/:origin/session/:id" };
+  };
+  const mutation = requestPath => page.waitForResponse(response =>
+    new URL(response.url()).pathname === requestPath && response.request().method() === "POST"
+  );
+  const main = page.getByRole("main");
+
+  const questionAsset = await openSession(question);
+  await main.getByRole("option", { name: question.answer.q0, exact: true }).click();
+  await main.getByRole("button", { name: "Question 2", exact: true }).click();
+  for (const name of question.answer.q1) {
+    await main.getByRole("option", { name, exact: true }).click();
+  }
+  await page.screenshot({ path: path.join(settings.output, "question.png") });
+  const [form] = await Promise.all([
+    mutation(`/api/session/${question.session}/form/${question.id}/reply`),
+    main.getByRole("button", { name: "Send", exact: true }).click(),
+  ]);
+  assert.equal(form.status(), 204);
+  assert.deepEqual(form.request().postDataJSON(), { answer: question.answer });
+  await main.getByRole("button", { name: "Question 2", exact: true }).waitFor({ state: "hidden" });
+
+  const permissionAsset = await openSession(permission);
+  await main.getByText(permission.resource, { exact: true }).waitFor();
+  const allow = main.getByRole("button", { name: "Allow once", exact: true });
+  await allow.waitFor();
+  await page.screenshot({ path: path.join(settings.output, "permission.png") });
+  const [approval] = await Promise.all([
+    mutation(`/api/session/${permission.session}/permission/${permission.id}/reply`),
+    allow.click(),
+  ]);
+  assert.equal(approval.status(), 204);
+  assert.deepEqual(approval.request().postDataJSON(), { decision: "once" });
+  await allow.waitFor({ state: "hidden" });
+  return {
+    question: { reply_status: form.status(), answer: question.answer, deep_route_asset: questionAsset,
+      screenshot: "question.png" },
+    permission: { reply_status: approval.status(), decision: "once", deep_route_asset: permissionAsset,
+      screenshot: "permission.png" },
+  };
+}
+
+async function exercise(page, context, settings) {
+  const traffic = [];
+  const assetResponses = [];
+  page.on("response", response => {
+    const request = response.request();
+    const url = new URL(request.url());
+    if (url.origin !== settings.origin) return;
+    if (url.pathname.startsWith("/api/")) {
+      traffic.push({ method: request.method(), path: shape(request), status: response.status() });
+    } else if (request.method() === "GET" && request.resourceType() !== "document") {
+      assetResponses.push(requireReleasedAsset(settings.referenceOrigin, response)
+        .then(asset => ({ asset }), error => ({ error })));
+    }
+  });
+
+  const anonymous = await context.request.get(settings.origin + "/api/info", { maxRedirects: 0 });
+  assert.equal(anonymous.status(), 401);
+  const pairPath = "/auth/connect/" + encodeURIComponent(settings.pairingCode);
+  const pairing = page.waitForResponse(response => new URL(response.url()).pathname === pairPath);
+  const initialInfo = page.waitForResponse(response => shape(response.request()) === "/api/info" && response.ok());
+  const homepage = await page.goto(settings.origin + pairPath);
+  assert.equal(new URL(page.url()).origin, settings.origin);
+  assert.equal(new URL(page.url()).pathname, "/");
+  const paired = await pairing;
+  assert.equal(paired.status(), 302);
+  const replay = await fetch(settings.origin + pairPath, {
+    headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(replay.status, 401);
+  await replay.body?.cancel();
+  const homeAsset = await requireReleasedAsset(settings.referenceOrigin, homepage);
+  assert.equal(homeAsset.content_type, "text/html");
+  const info = await (await initialInfo).json();
+  assert.equal(info.version, settings.version);
+  const cookies = await context.cookies(settings.origin);
+  assert(cookies.some(cookie => cookie.name.startsWith("opencode_session_") && cookie.httpOnly && cookie.sameSite === "Lax"));
+
+  await page.getByLabel("Add project", { exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Open project" });
+  await picker.getByRole("group", { name: "Recent" }).getByRole("button", { name: new RegExp(settings.project) }).click();
+  await picker.getByRole("button", { name: "Select folder", exact: true }).click();
+  await picker.waitFor({ state: "hidden" });
+  const journey = settings.decisions ? await exerciseDecisions(page, settings) : await exerciseTurn(page, settings);
   const assets = new Map([[homeAsset.path, homeAsset]]);
   for (const pending of assetResponses) {
     const { asset, error } = await pending;
@@ -137,13 +198,11 @@ async function exercise(page, context, settings) {
   return {
     anonymous_status: anonymous.status(), pairing_status: paired.status(), replay_status: replay.status,
     paired_cookie_http_only: true,
-    same_origin_version: info.version, project: settings.project, session_id: session,
-    admission_status: admission.status(), streamed_partial_and_complete: true, reloaded_history: true,
-    deep_route_asset: deepAsset, verified_asset_responses: assetResponses.length,
+    same_origin_version: info.version, project: settings.project,
+    verified_asset_responses: assetResponses.length,
     assets: assetEvidence.sort((a, b) => a.path.localeCompare(b.path)),
     observed_statuses: [...new Set(traffic.map(row => `${row.method} ${row.path} ${row.status}`))].sort(),
-    ...(imageEvidence && { reloaded_image: imageEvidence }),
-    screenshot: "transcript.png",
+    ...journey,
   };
 }
 

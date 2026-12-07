@@ -131,5 +131,9 @@ screenshot. Pairing credentials, browser profiles, and daemon logs are
 disposable. Add `--journey image` to exercise the browser's file chooser
 with the same PNG as the Android test. The fixture verifies exact PNG bytes
 in the saved attachment, the restored browser image, and the scripted model
-request.
-Additional web and packaged desktop journeys have their own release gates.
+request. Use `--journey decisions` to answer a native two-part question and
+approve a separate, pending file-read permission with Allow once. The
+fixture checks both V2 reply requests, confirms the stored answer and
+cleared permission independently, and requires a fresh decision when
+the same file-read request repeats. Additional web and packaged desktop
+journeys have their own release gates.
