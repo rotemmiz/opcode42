@@ -37,7 +37,7 @@ jobs:
         run: go test -tags bench -run '^$' ./bench
 
       - name: Test offline model grading
-        run: python3 -B -m unittest discover -s bench -p test_grade_model_read.py
+        run: python3 -B -m unittest discover -s bench -p 'test_grade_model_*.py'
 
   codegen-fresh:
     # The generated API surface (internal/api/gen/opcode42.gen.go) is committed and

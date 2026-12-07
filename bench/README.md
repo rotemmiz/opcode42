@@ -468,3 +468,31 @@ separate evidence from the future paired runner.
 ```sh
 python3 -B -m unittest discover -s bench -p test_grade_model_read.py
 ```
+
+## Offline repository-change grader
+
+The [versioned Git fixture](workloads/model-find-change.v1.json) creates two
+commits in a fresh repository. Both variants include a target change and
+two changed decoys. The prompt asks for the target's repository-relative path
+and exact inclusive line range in the latest commit. Even a single-line
+answer uses the form path:start-end with the same line number twice.
+
+Use a fresh workspace per attempt and keep the answer file outside it.
+
+```sh
+attempt=$(mktemp -d)
+python3 -B bench/grade_model_change.py prepare --variant pilot "$attempt/workspace" > "$attempt/prompt.txt"
+python3 -B bench/grade_model_change.py grade --variant pilot "$attempt/workspace" --answer "$attempt/final.txt"
+```
+
+Choose the same variant for preparation and grading. Omit the answer argument
+for attempts with no final reply. Grade after the daemon and tools have stopped,
+on the same host with the same Git version. The grader reproduces the seed in
+an independent repository and compares the final workspace, Git metadata and
+staged entries. Git can refresh cached index timestamps during a read-only
+command. A refresh preserves the staged entries and the grade. Added files,
+workspace edits, changed history and staging changes fail the attempt.
+
+```sh
+python3 -B -m unittest discover -s bench -p 'test_grade_model_*.py'
+```

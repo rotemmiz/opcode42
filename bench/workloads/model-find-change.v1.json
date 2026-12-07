@@ -1,0 +1,49 @@
+{
+  "id": "model-find-change.v1",
+  "variants": {
+    "pilot": {
+      "prompt": "Inspect the most recent commit. Find the change that makes failed live dispatches wait longer before their next automatic retry. Report only the exact repository-relative path and the inclusive current line range in the form path:start-end. Do not edit any files.",
+      "files": {
+        "src/dispatch/live.toml": {
+          "base": "[dispatch]\nqueue = \"outbound\"\nmax_in_flight = 8\n\n[retry]\nenabled = true\ndelay_seconds = 10\nmax_attempts = 4\n",
+          "head": "[dispatch]\nqueue = \"outbound\"\nmax_in_flight = 8\n\n[retry]\nenabled = true\ndelay_seconds = 30\nmax_attempts = 4\n"
+        },
+        "src/dispatch/staging.toml": {
+          "base": "[dispatch]\nqueue = \"test-outbound\"\n\n[retry]\nenabled = true\ndelay_seconds = 2\nmax_attempts = 4\n",
+          "head": "[dispatch]\nqueue = \"test-outbound\"\n\n[retry]\nenabled = true\ndelay_seconds = 2\nmax_attempts = 5\n"
+        },
+        "docs/dispatch-operator.md": {
+          "base": "# Dispatch operator notes\n\nThe retry delay is measured in seconds.\nCheck the queue summary after incidents.\n",
+          "head": "# Dispatch operator notes\n\nThe retry delay is measured in seconds.\nCheck the retry summary before archiving an incident.\n"
+        }
+      },
+      "expected": {
+        "path": "src/dispatch/live.toml",
+        "start_line": 7,
+        "end_line": 7
+      }
+    },
+    "held-out": {
+      "prompt": "Inspect the most recent commit. Find the eligibility change that lets the published bird survey tally include records reviewed remotely. Report only the exact repository-relative path and the inclusive current line range in the form path:start-end. Do not edit any files.",
+      "files": {
+        "survey/publication/eligibility.toml": {
+          "base": "[tally]\nname = \"Seasonal bird survey\"\ninclude_drafts = false\n\n[tally.eligibility]\nreview_states = [\n  \"field_verified\",\n]\nrequire_observation_date = true\n",
+          "head": "[tally]\nname = \"Seasonal bird survey\"\ninclude_drafts = false\n\n[tally.eligibility]\nreview_states = [\n  \"field_verified\",\n  \"desk_reviewed\",\n  \"photo_reviewed\",\n]\nrequire_observation_date = true\n"
+        },
+        "survey/intake/review-form.toml": {
+          "base": "[intake]\nfields = [\"species\", \"observation_date\", \"site\"]\n\n[review]\nremote_review_label = \"Desk review\"\n",
+          "head": "[intake]\nfields = [\"species\", \"observation_date\", \"site\"]\n\n[review]\nremote_review_label = \"Remote review\"\n"
+        },
+        "reference/survey-terms.md": {
+          "base": "# Survey terms\n\nField verification takes place at the observation site.\nRemote review uses notes supplied by observers.\n",
+          "head": "# Survey terms\n\nField verification takes place at the observation site.\nRemote review uses notes or photographs supplied by observers.\n"
+        }
+      },
+      "expected": {
+        "path": "survey/publication/eligibility.toml",
+        "start_line": 8,
+        "end_line": 9
+      }
+    }
+  }
+}
