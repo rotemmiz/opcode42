@@ -76,3 +76,28 @@ selects the server for the candidate lane. Both lanes keep the released client
 fixed. Go builds the local scripted provider. The Mini journey uses Python
 Pexpect and records the original terminal output. Select `--journey run` to
 run the noninteractive CLI checks separately.
+
+## Released service, stdio, and ACP
+
+The transport fixture exercises the server's `serve --stdio` and
+`serve --service` modes with disposable local state. It verifies the stdio
+ready record and stdin lease, the managed service registration and read-only
+discovery with the released CLI, Basic authentication, and listener cleanup.
+
+```sh
+python3 conformance/rewrite/capture_released_transports.py /path/to/archive /path/to/stock-evidence
+python3 conformance/rewrite/capture_released_transports.py /path/to/archive /path/to/candidate-evidence \
+  --candidate /path/to/daemon --candidate-config /path/to/daemon.json
+```
+
+The [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
+provides the base server arguments, with `--port <port>` and an optional
+loopback IP for `--hostname`. The fixture supplies the mode flag, requests
+an ephemeral port, and defaults the hostname to `127.0.0.1`. The client
+archive stays pinned for discovery in both lanes. Server and client stderr
+and the service registration stay in disposable state.
+
+The released `opencode acp` command launches its own private server. Its
+reference lane checks JSON-RPC initialization, session creation, a scripted
+prompt, reply chunks, usage and EOF shutdown on that released backend. Use
+`--journey acp` to run this reference separately.
