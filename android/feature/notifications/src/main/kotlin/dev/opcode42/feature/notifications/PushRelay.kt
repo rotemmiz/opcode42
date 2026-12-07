@@ -30,7 +30,7 @@ interface PushCallbackProvisioner {
 @Singleton
 class PushRelay @Inject constructor(@ApplicationContext private val context: Context) : PushCallbackProvisioner {
     private val provisioningUrl: URI?
-        get() = PushConfig.resource(context, "opcode42_push_relay_provision_url")?.let(::httpsUri)
+        get() = PushConfig.resource(context, R.string.opcode42_push_relay_provision_url)?.let(::httpsUri)
 
     override val configured: Boolean get() = provisioningUrl != null
 
