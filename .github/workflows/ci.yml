@@ -46,6 +46,7 @@ jobs:
           python3 -B -m unittest discover -s bench -p test_model_pair_recorder.py
           python3 -B -m unittest discover -s bench -p 'test_model_pair_outcome.py'
           python3 -B -m unittest discover -s bench -p 'test_model_pair_workspace.py'
+          python3 -B -m unittest discover -s bench -p 'test_model_tool_*.py'
           python3 -B -m unittest discover -s bench -p test_run_paired_model_fixtures.py
 
       - name: Cache the pinned Python repair image

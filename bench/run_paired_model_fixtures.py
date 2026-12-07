@@ -22,12 +22,15 @@ for module_path in ("conformance/rewrite", "android/e2e"):
 
 from capture import sha256
 from model_pair_cases import CASE_NAMES, build_case
-from model_pair_outcome import digest_settings, grade_outcome, grade_workspace, read_jsonl, read_optional_json
+from model_pair_outcome import (
+    digest_settings, grade_outcome, grade_workspace, read_jsonl, read_optional_json, read_provider_requests,
+)
 from model_pair_provider import FIXTURE_USAGE, MAX_BODY_BYTES, MAX_REQUESTS, MODEL_ID, scripted_provider
 from model_pair_recorder import RECORDER_TIMEOUT, recording_provider
 from model_pair_session import MODEL, SessionAPI, TurnTimeout, admit_turn, collect_history, open_session, require, wait_for_turn
 from model_provider_usage import read_usage_journal, summarize_usage
 from model_repair_runtime import IMAGE as REPAIR_IMAGE, runtime_platform
+from model_tool_quality import replay_tool_quality
 from report_v2_model_evaluation import generate_report
 from restart_process_fixture import available_port, isolated_environment, restart_server
 from v2_daemon import ORACLE, select_daemon
@@ -143,7 +146,6 @@ def grade_attempt(case, variant, history, session, admission, trace, directory):
         "success" if solved else "failure",
         workspace["status"],
         len(evidence) - len(set(evidence)),
-        {"checked": len(emitted), "valid": len(emitted)} if trace.completed else None,
     )
 
 
@@ -205,7 +207,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
     trace = None
     recorder = None
     case = None
-    status, effects, redundant, arguments = "infrastructure", "unknown", None, None
+    status, effects, redundant = "infrastructure", "unknown", None
     started = time.monotonic()
     try:
         case = build_case(plan["task_id"], variant, workspace, directory)
@@ -225,7 +227,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
             require(digest_settings(settings) == plan["settings_sha256"], "effective settings differ from the frozen pair")
             save_json(directory / "settings.json", settings)
             save_json(directory / "launch.json", {**launch, "target": target})
-            status, effects, redundant, arguments = execute_attempt(
+            status, effects, redundant = execute_attempt(
                 case, variant, daemon, directory, trace, daemon_config(case, provider_url, provider_key),
             )
     except TurnTimeout as error:
@@ -233,7 +235,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
         save_json(directory / "error.json", {"type": type(error).__name__, "message": str(error)})
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, IndexError,
             http.client.HTTPException, subprocess.SubprocessError) as error:
-        status, effects, redundant, arguments = "infrastructure", "unknown", None, None
+        status, effects, redundant = "infrastructure", "unknown", None
         save_json(directory / "error.json", {"type": type(error).__name__, "message": str(error)})
     outcome_path = directory / "task-outcome.json"
     if case is not None and not outcome_path.exists():
@@ -245,6 +247,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
         save_json(outcome_path, outcome)
     accounting = {**summarize_usage([]), "receipts": []}
     provider_round_trips = None
+    arguments = retries = None
     if trace is not None:
         provider_round_trips = recorder.round_trips if recorder is not None else trace.round_trips
         try:
@@ -259,7 +262,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
                             "the provider recorder observed a transport failure or rejected request")
         except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
             if status != "timeout":
-                status, redundant, arguments = "infrastructure", None, None
+                status, redundant = "infrastructure", None
             save_json(directory / "provider-replay-error.json", {"type": type(error).__name__, "message": str(error)})
         save_json(directory / "provider-summary.json", {
             **accounting, "completed": trace.completed, "round_trips": provider_round_trips,
@@ -267,6 +270,19 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
             **({"recorder_errors": recorder.errors, "local_rejections": recorder.local_rejections}
                if recorder is not None else {}),
         })
+        try:
+            requests = read_provider_requests(directory / "provider-requests.jsonl")
+            with (directory / "provider-responses.jsonl").open(encoding="utf-8") as journal:
+                quality = replay_tool_quality(requests, journal, provider_round_trips)
+            arguments, retries = quality["first_arguments"], quality["provider_retries"]
+            save_json(directory / "tool-quality.json", quality)
+            if status == "success":
+                require(arguments == {"checked": len(case.steps), "valid": len(case.steps)},
+                        "raw tool argument proof differs from the completed scripted tool plan")
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
+            if status == "success":
+                status = "infrastructure"
+            save_json(directory / "tool-quality-error.json", {"type": type(error).__name__, "message": str(error)})
     record = {
         "attempt_id": attempt_id, "pair_id": plan["pair_id"], "sequence_in_pair": position, "target": target,
         "task_id": plan["task_id"], "variant": variant, "fixture_sha256": plan["fixture_sha256"],
@@ -274,7 +290,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
         "status": status, "solved": status == "success", "side_effects": effects,
         "usage": accounting["usage"],
         "cost_usd": "0", "cost_source": "local-scripted-provider",
-        "retries": trace.retries if trace is not None else None,
+        "retries": retries,
         "provider_round_trips": provider_round_trips,
         "redundant_calls": redundant, "first_arguments": arguments,
         "elapsed_seconds": time.monotonic() - started,

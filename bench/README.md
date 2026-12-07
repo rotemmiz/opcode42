@@ -720,11 +720,21 @@ applies the task's grader, and inspects workspace effects independently of
 whether the task succeeded. A timeout can still have a verified clean workspace
 after daemon shutdown. An unverified shutdown leaves workspace effects unknown.
 
+The paired ledger also measures tool argument validity from the recorded
+provider replies. Each call is checked against the tool schema advertised in
+its own request. Incomplete replies, ambiguous calls, and unsupported schema
+constraints leave the attempt-wide metric unknown. The per-attempt report
+keeps the checked subtotals and counts repeat requests as retries when the
+preceding delivery failed. Replaying an earlier call in request history adds
+no new sample.
+
 ```sh
 python3 -B bench/model_pair_outcome.py /path/to/attempt
+python3 -B bench/model_tool_quality.py /path/to/attempt
 python3 -B -m unittest discover -s bench -p test_run_paired_model_fixtures.py
 python3 -B -m unittest discover -s bench -p test_model_provider_usage.py
 python3 -B -m unittest discover -s bench -p test_model_pair_recorder.py
 python3 -B -m unittest discover -s bench -p 'test_model_pair_outcome.py'
 python3 -B -m unittest discover -s bench -p 'test_model_pair_workspace.py'
+python3 -B -m unittest discover -s bench -p 'test_model_tool_*.py'
 ```

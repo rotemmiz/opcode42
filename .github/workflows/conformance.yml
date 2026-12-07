@@ -94,6 +94,8 @@ jobs:
           for attempt in "$RUNNER_TEMP"/v2-model-pairs/*/attempts/*; do
             python3 -B bench/model_pair_outcome.py "$attempt" > "$attempt/replayed-task-outcome.json"
             cmp "$attempt/task-outcome.json" "$attempt/replayed-task-outcome.json"
+            python3 -B bench/model_tool_quality.py "$attempt" > "$attempt/replayed-tool-quality.json"
+            cmp "$attempt/tool-quality.json" "$attempt/replayed-tool-quality.json"
           done
       - name: Upload paired model fixture results
         if: always()
@@ -109,6 +111,9 @@ jobs:
             ${{ runner.temp }}/v2-model-pairs/**/grade.json
             ${{ runner.temp }}/v2-model-pairs/**/task-outcome.json
             ${{ runner.temp }}/v2-model-pairs/**/replayed-task-outcome.json
+            ${{ runner.temp }}/v2-model-pairs/**/tool-quality.json
+            ${{ runner.temp }}/v2-model-pairs/**/replayed-tool-quality.json
+            ${{ runner.temp }}/v2-model-pairs/**/tool-quality-error.json
             ${{ runner.temp }}/v2-model-pairs/**/shutdown.json
             ${{ runner.temp }}/v2-model-pairs/**/settings.json
             ${{ runner.temp }}/v2-model-pairs/**/provider-requests.jsonl
