@@ -129,6 +129,25 @@ class LoopbackEvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "omitted the admitted model"):
                 verify_loopback_responses(directory, 1, model_id, True)
 
+    def test_interrupted_reply_cannot_hide_a_conflicting_model(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            journal = directory / "provider-responses.jsonl"
+            accepted_body = b'{"object":"chat.completion","choices":[],"model":"neutral-fixture"}'
+            accepted = response_record(1, 200, "application/json", accepted_body, True)
+            for reported_model in ("neutral-fixture", "different-fixture"):
+                with self.subTest(model=reported_model):
+                    chunk = {"object": "chat.completion.chunk", "choices": [], "model": reported_model}
+                    partial = response_record(2, 200, "text/event-stream", f"data: {json.dumps(chunk)}\n\n".encode(), False)
+                    journal.write_text("\n".join(map(json.dumps, (accepted, partial))) + "\n", encoding="utf-8")
+                    if reported_model == "neutral-fixture":
+                        verify_loopback_responses(directory, 2, "neutral-fixture", True)
+                        proof = json.loads((directory / "provider-model.json").read_bytes())
+                        self.assertEqual(proof["matching_responses"], 1)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "different model"):
+                            verify_loopback_responses(directory, 2, "neutral-fixture", True)
+
 
 class FakeSessionAPI:
     def __init__(self, *pages):

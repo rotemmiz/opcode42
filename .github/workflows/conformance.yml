@@ -133,8 +133,14 @@ jobs:
           name: v2-neutral-model-pairs
           path: |
             ${{ runner.temp }}/v2-neutral-model-pairs/**/plan.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/runner.log
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/source-requests.jsonl
             ${{ runner.temp }}/v2-neutral-model-pairs/**/evaluation.json
             ${{ runner.temp }}/v2-neutral-model-pairs/**/report.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/attempt.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/admission.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/session.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/history.json
             ${{ runner.temp }}/v2-neutral-model-pairs/**/task-outcome.json
             ${{ runner.temp }}/v2-neutral-model-pairs/**/replayed-task-outcome.json
             ${{ runner.temp }}/v2-neutral-model-pairs/**/tool-quality.json

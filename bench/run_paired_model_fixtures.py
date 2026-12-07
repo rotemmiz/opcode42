@@ -227,7 +227,7 @@ def verify_loopback_responses(directory, count, model_id, solved):
         responses = read_response_journal(journal, count)
     checked = 0
     for response in responses:
-        if not response.body_complete or response.status is None or not 200 <= response.status < 300:
+        if response.status is None or not 200 <= response.status < 300:
             continue
         identified = False
         try:
@@ -235,11 +235,12 @@ def verify_loopback_responses(directory, count, model_id, solved):
                 if "model" in payload:
                     require(payload["model"] == model_id, "loopback provider responded with a different model")
                     identified = True
-        except ValueError:
+        except (ValueError, RecursionError):
             # A later retry can complete the turn after an interrupted reply.
             continue
-        require(identified, "completed loopback response omitted the admitted model")
-        checked += 1
+        if response.body_complete:
+            require(identified, "completed loopback response omitted the admitted model")
+            checked += 1
     save_json(directory / "provider-model.json", {"expected_model": model_id, "matching_responses": checked})
     require(not solved or checked > 0, "no completed loopback response identified the admitted model")
 
@@ -289,7 +290,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
     except TurnTimeout as error:
         status = "timeout"
         save_json(directory / "error.json", {"type": type(error).__name__, "message": str(error)})
-    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, IndexError,
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError,
             http.client.HTTPException, subprocess.SubprocessError) as error:
         status, redundant = "infrastructure", None
         save_json(directory / "error.json", {"type": type(error).__name__, "message": str(error)})
@@ -316,7 +317,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
                 if recorder is not None:
                     require(not recorder.errors and not recorder.local_rejections,
                             "the provider recorder observed a transport failure or rejected request")
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, RecursionError) as error:
             if status != "timeout":
                 status, redundant = "infrastructure", None
             save_json(directory / "provider-replay-error.json", {"type": type(error).__name__, "message": str(error)})
