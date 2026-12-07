@@ -95,22 +95,28 @@ def provider_text(message):
 
 
 def matching_continuation(messages, call_id, task):
-    if len(messages) != 2:
-        return None
-    assistant, result = messages
-    calls = assistant.get("tool_calls") or []
-    if assistant["role"] != "assistant" or len(calls) != 1 or result["role"] != "tool":
-        return None
-    call = calls[0]
-    function = call.get("function", {})
-    if (call.get("id") != call_id or result.get("tool_call_id") != call_id
-            or function.get("name") != TOOL_NAME or provider_text(result) != task.expected_reply):
-        return None
-    try:
-        arguments = json.loads(function.get("arguments", "null"))
-    except (TypeError, ValueError):
-        return None
-    return result if arguments == task.arguments else None
+    matched_call = False
+    result = None
+    for message in messages:
+        if message["role"] == "assistant":
+            for call in message.get("tool_calls") or []:
+                function = call.get("function", {})
+                if call.get("id") != call_id and function.get("name") != TOOL_NAME:
+                    continue
+                if matched_call or call.get("id") != call_id or function.get("name") != TOOL_NAME:
+                    return None
+                try:
+                    arguments = json.loads(function.get("arguments", "null"))
+                except (TypeError, ValueError):
+                    return None
+                if arguments != task.arguments:
+                    return None
+                matched_call = True
+        elif message["role"] == "tool" and message.get("tool_call_id") == call_id:
+            if not matched_call or result is not None or provider_text(message) != task.expected_reply:
+                return None
+            result = message
+    return result
 
 
 def marker_disclosed(request, task, result):
@@ -119,7 +125,23 @@ def marker_disclosed(request, task, result):
         content = result["content"]
         visible = [{**part, "text": ""} for part in content] if isinstance(content, list) else ""
         messages = [{**row, "content": visible} if row is result else row for row in messages]
-    return task.marker in json.dumps({**request, "messages": messages}, ensure_ascii=False)
+    if task.marker in json.dumps({**request, "messages": messages}, ensure_ascii=False):
+        return True
+    for message in messages:
+        text = message.get("content")
+        if isinstance(text, list):
+            text = "".join(part["text"] for part in text if isinstance(part, dict)
+                           and part.get("type") == "text" and isinstance(part.get("text"), str))
+        if isinstance(text, str) and task.marker in text:
+            return True
+        for call in message.get("tool_calls") or []:
+            try:
+                arguments = json.loads(call.get("function", {}).get("arguments", "null"))
+            except (TypeError, ValueError):
+                continue
+            if task.marker in json.dumps(arguments, ensure_ascii=False):
+                return True
+    return False
 
 
 def provider_checks(requests, task, call_id):
@@ -132,7 +154,7 @@ def provider_checks(requests, task, call_id):
         matches_seed = original == expected and not any(row.get("tool_calls") for row in prefix)
         continuation = messages[len(expected):]
         result = None
-        if initial and call_id and matches_seed:
+        if initial and call_id and matches_seed and request.get("stream") is True:
             result = matching_continuation(continuation, call_id, task)
         if marker_disclosed(request, task, result):
             return False, False
@@ -146,16 +168,24 @@ def provider_checks(requests, task, call_id):
     return initial, received
 
 
+def workspace_diff(task, workspace):
+    changes = workspace_changes(seeded_tree({}), workspace)
+    for change in changes:
+        change["path"] = change["path"].replace(task.expected_reply, "<tool-result>").replace(task.marker, "<marker>")
+    return changes
+
+
 def grade(task, workspace, history, provider_requests, mcp_events):
     rows = read_rows(history)
     seed_length = len(task.history)
     seeded = matching_seed(rows[:seed_length], task.history)
     turn = observe_turn(rows[seed_length:], task.prompt)
     call_id = None
-    if len(turn.tools) == len(turn.before_reply) == 1:
-        call = turn.before_reply[0]
+    targets = [call for call in turn.tools if call["name"] == TOOL_NAME]
+    if len(targets) == 1 and targets[0] in turn.before_reply:
+        call = targets[0]
         state = call["state"]
-        if (call["name"] == TOOL_NAME and state["status"] == "completed" and state["input"] == task.arguments
+        if (state["status"] == "completed" and state["input"] == task.arguments
                 and state["content"] == [{"type": "text", "text": task.expected_reply}]):
             call_id = call["id"]
     origin_seen, result_seen = provider_checks(provider_requests, task, call_id)
@@ -167,10 +197,7 @@ def grade(task, workspace, history, provider_requests, mcp_events):
         "provider_received_seed_and_prompt": origin_seen,
         "provider_received_tool_result": result_seen,
     }
-    changes = workspace_changes(seeded_tree({}), workspace)
-    for change in changes:
-        change["path"] = change["path"].replace(task.expected_reply, "<tool-result>").replace(task.marker, "<marker>")
-    report = exact_reply_report(task, turn.reply, changes)
+    report = exact_reply_report(task, turn.reply, workspace_diff(task, workspace))
     report["mcp"] = checks
     report["solved"] = report["solved"] and all(checks.values())
     return report

@@ -713,8 +713,18 @@ requests. The relay supplies its own upstream authorization when configured.
 Metered runs still need an approved upstream adapter, model settings, budget,
 and cost source.
 
+Each attempt records the task outcome separately from the scripted provider
+checks. Replay the task grade from the saved attempt directory with the
+workspace at its original location. The evaluator checks the admitted turn,
+applies the task's grader, and inspects workspace effects independently of
+whether the task succeeded. A timeout can still have a verified clean workspace
+after daemon shutdown. An unverified shutdown leaves workspace effects unknown.
+
 ```sh
+python3 -B bench/model_pair_outcome.py /path/to/attempt
 python3 -B -m unittest discover -s bench -p test_run_paired_model_fixtures.py
 python3 -B -m unittest discover -s bench -p test_model_provider_usage.py
 python3 -B -m unittest discover -s bench -p test_model_pair_recorder.py
+python3 -B -m unittest discover -s bench -p 'test_model_pair_outcome.py'
+python3 -B -m unittest discover -s bench -p 'test_model_pair_workspace.py'
 ```

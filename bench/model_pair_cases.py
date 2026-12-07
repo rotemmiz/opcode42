@@ -36,6 +36,7 @@ class ModelCase:
     name: str
     fixture_id: str
     fixture_sha256: str
+    workspace: Path
     prompt: str
     permissions: list[dict]
     steps: list[ModelStep]
@@ -108,7 +109,7 @@ def verify_change_receipt(task, result):
 def build_case(name, variant, workspace, evidence_dir):
     grader = GRADERS[name]
     task = grader.load_task(variant)
-    workspace, evidence_dir = Path(workspace).resolve(), Path(evidence_dir).resolve()
+    workspace, evidence_dir = Path(workspace).absolute(), Path(evidence_dir).resolve()
 
     def grade(history, session, provider_requests, mcp_events):
         if name in ("read", "change"):
@@ -169,5 +170,5 @@ def build_case(name, variant, workspace, evidence_dir):
         }}}
         steps = [ModelStep(tool_name, task.arguments, exact_receipt(reply))]
 
-    return ModelCase(name, task.fixture_id, task.fixture_sha256, task.prompt, permissions, steps, reply,
+    return ModelCase(name, task.fixture_id, task.fixture_sha256, workspace, task.prompt, permissions, steps, reply,
                      partial(grader.prepare, task, workspace), grade, history, mcp_config)

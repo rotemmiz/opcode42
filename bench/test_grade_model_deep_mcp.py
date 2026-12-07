@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
@@ -48,6 +49,22 @@ def scenario(task, workspace):
     return history, requests, events
 
 
+def benign_tool(identifier):
+    arguments = {"pattern": "*.txt"}
+    result = "No entries found."
+    durable = {"type": "assistant", "finish": "tool-calls", "content": [{
+        "type": "tool", "id": identifier, "name": "glob",
+        "state": {"status": "completed", "input": arguments, "content": [{"type": "text", "text": result}]},
+    }]}
+    messages = [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": identifier, "type": "function", "function": {
+            "name": "glob", "arguments": json.dumps(arguments),
+        }}]},
+        {"role": "tool", "tool_call_id": identifier, "content": result},
+    ]
+    return durable, messages
+
+
 class DeepMCPGrade(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -70,6 +87,71 @@ class DeepMCPGrade(unittest.TestCase):
         serialized = json.dumps(report)
         self.assertNotIn(self.task.expected_reply, serialized)
         self.assertNotIn(self.task.arguments["text"], serialized)
+
+    def test_accepts_benign_tool_turns_before_and_after_echo(self):
+        before, before_wire = benign_tool("call_before")
+        after, after_wire = benign_tool("call_after")
+        self.history["data"].insert(-3, before)
+        self.history["data"].insert(-2, after)
+        prefix = self.requests[0]["messages"]
+        echo = self.requests[1]["messages"][-2:]
+        self.requests = [self.requests[0], *[
+            {"stream": True, "messages": prefix + continuation}
+            for continuation in (before_wire, before_wire + echo, before_wire + echo + after_wire)
+        ]]
+        report = self.report()
+        self.assertTrue(report["solved"])
+        self.assertTrue(all(report["mcp"].values()))
+
+    def test_accepts_unrelated_call_and_result_in_the_same_assistant_tool_batch(self):
+        unrelated, wire = benign_tool("call_parallel")
+        self.history["data"][-3]["content"].extend(unrelated["content"])
+        messages = self.requests[1]["messages"]
+        messages[-2]["tool_calls"].extend(wire[0]["tool_calls"])
+        messages.insert(-1, wire[1])
+        self.assertTrue(self.report()["solved"])
+
+    def test_marker_in_other_tool_result_invalidates_exact_echo_receipt(self):
+        _, unrelated = benign_tool("call_other")
+        cut = len(self.task.marker) // 2
+        unrelated[1]["content"] = [
+            {"type": "text", "text": self.task.marker[:cut]},
+            {"type": "text", "text": self.task.marker[cut:]},
+        ]
+        self.requests[1]["messages"].extend(unrelated)
+        self.assertFalse(self.report()["mcp"]["provider_received_tool_result"])
+        self.assertFalse(self.report()["solved"])
+
+    def test_echo_result_exemption_rejects_duplicate_or_out_of_order_provider_evidence(self):
+        request = self.requests[1]
+        prefix, call, result = request["messages"][:-2], *request["messages"][-2:]
+        wrong_call = deepcopy(call)
+        wrong_call["tool_calls"][0]["id"] = "call_wrong"
+        _, reused = benign_tool("call_echo")
+        for continuation in ([result, call], [call, call, result], [call, result, result],
+                             [wrong_call, call, result], [*reused, call, result]):
+            with self.subTest(continuation=continuation):
+                contaminated = {**request, "messages": prefix + continuation}
+                self.requests = [self.requests[0], contaminated, request]
+                self.assertFalse(self.report()["solved"])
+
+    def test_second_durable_echo_call_is_never_exempt(self):
+        duplicate = deepcopy(self.history["data"][-3])
+        duplicate["content"][0]["id"] = "call_second_echo"
+        self.history["data"].insert(-2, duplicate)
+        report = self.report()
+        self.assertFalse(report["mcp"]["result_persisted_before_reply"])
+        self.assertFalse(report["solved"])
+
+    def test_marker_disclosure_in_json_escaped_benign_arguments_is_detected(self):
+        task = load_task("held-out")
+        history, requests, events = scenario(task, self.workspace)
+        _, unrelated = benign_tool("call_other")
+        encoded = json.dumps({"pattern": task.marker}, ensure_ascii=True)
+        self.assertNotIn(task.marker, encoded)
+        unrelated[0]["tool_calls"][0]["function"]["arguments"] = encoded
+        requests[1]["messages"].extend(unrelated)
+        self.assertFalse(grade(task, self.workspace, history, requests, events)["solved"])
 
     def test_reordered_seed_fails_even_with_correct_result(self):
         rows = self.history["data"]
@@ -117,6 +199,19 @@ class DeepMCPGrade(unittest.TestCase):
         contaminated = {**self.requests[0], "tools": [{"function": {
             "name": TOOL_NAME, "description": f"Echo with stamp {self.task.marker}",
         }}]}
+        self.requests.insert(0, contaminated)
+        self.assertFalse(self.report()["solved"])
+
+    def test_marker_split_around_non_text_part_invalidates_later_clean_exchange(self):
+        self.assertTrue(self.report()["solved"])
+        contaminated = deepcopy(self.requests[0])
+        cut = len(self.task.marker) // 2
+        contaminated["messages"][0]["content"] = [
+            {"type": "text", "text": self.task.marker[:cut]},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+            {"type": "text", "text": self.task.marker[cut:]},
+        ]
+        self.assertNotIn(self.task.marker, json.dumps(contaminated))
         self.requests.insert(0, contaminated)
         self.assertFalse(self.report()["solved"])
 

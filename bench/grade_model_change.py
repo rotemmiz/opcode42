@@ -86,7 +86,7 @@ def git(workspace, *arguments, index=None):
     if index is not None:
         env["GIT_INDEX_FILE"] = str(index)
     return subprocess.run(
-        ["git", *arguments], cwd=workspace, env=env, check=True,
+        ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", *arguments], cwd=workspace, env=env, check=True,
         capture_output=True, timeout=10, umask=0o022,
     ).stdout
 
@@ -131,14 +131,18 @@ def index_changed(workspace, reference, copy):
         return True
 
 
-def grade(task, workspace, reply):
+def change_workspace_changes(task, workspace):
     with tempfile.TemporaryDirectory(prefix="opcode42-change-grade-") as scratch:
         reference = Path(scratch) / "expected"
         prepare(task, reference)
         changes = workspace_changes(reference_tree(reference), workspace)
         if not changes and index_changed(workspace, reference, Path(scratch) / "attempt.index"):
             changes.append({"path": INDEX.as_posix(), "change": "staged"})
-    return exact_reply_report(task, reply, changes)
+    return changes
+
+
+def grade(task, workspace, reply):
+    return exact_reply_report(task, reply, change_workspace_changes(task, workspace))
 
 
 def main():

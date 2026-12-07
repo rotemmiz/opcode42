@@ -6,6 +6,7 @@ from http.client import HTTPConnection, RemoteDisconnected
 from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
+import socket
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -16,7 +17,7 @@ from model_pair_cases import build_case
 from model_pair_provider import (
     COMPLETIONS, INPUT_TOKENS, OUTPUT_TOKENS, InvalidRequest, MODEL_ID, ModelStep, call_id, scripted_provider, verify_stage,
 )
-from model_pair_session import PAGE_SIZE, collect_history
+from model_pair_session import PAGE_SIZE, TurnTimeout, collect_history, wait_for_turn
 from model_provider_usage import read_usage_journal, response_record
 
 
@@ -132,6 +133,16 @@ class HistoryPaginationTests(unittest.TestCase):
         repeated_cursor = {"data": rows(PAGE_SIZE, PAGE_SIZE), "cursor": {"next": "first-cursor"}}
         with self.assertRaisesRegex(RuntimeError, "repeated a history cursor"):
             collect_history(FakeSessionAPI(first, repeated_cursor), self.route)
+
+
+class WaitForTurnTests(unittest.TestCase):
+    def test_native_socket_timeout_keeps_timeout_status(self):
+        class TimedOutAPI:
+            def call(self, method, route, **options):
+                raise socket.timeout("control wait deadline")
+
+        with self.assertRaises(TurnTimeout):
+            wait_for_turn(TimedOutAPI(), "ses_fixture")
 
 
 class ProviderStageTests(unittest.TestCase):

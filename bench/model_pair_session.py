@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import secrets
+import socket
 from urllib.parse import quote, urlencode
 
 from capture import probe
@@ -48,7 +49,7 @@ class SessionAPI:
         return {"anonymous_status": anonymous, "authenticated_status": status, "info": info}
 
 
-def seed_payload(case, session_id, project_id, workspace):
+def seed_payload(case, session_id, project_id, workspace, model=MODEL):
     tokens = {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}
     messages = []
     for index, entry in enumerate(case.history, 1):
@@ -58,31 +59,31 @@ def seed_payload(case, session_id, project_id, workspace):
             row["text"] = entry["text"]
         else:
             row["time"]["completed"] = timestamp
-            row.update(agent="build", model=MODEL, cost=0, tokens=tokens, finish="stop",
+            row.update(agent="build", model=model, cost=0, tokens=tokens, finish="stop",
                        content=[{"type": "text", "text": entry["text"]}])
         messages.append(row)
     return {
         "info": {"id": session_id, "projectID": project_id, "title": "Paired model fixture",
                  "location": {"directory": str(workspace)}, "cost": 0, "tokens": tokens,
                  "time": {"created": BASE_TIME, "updated": BASE_TIME + len(messages)},
-                 "agent": "build", "model": MODEL, "permissions": case.permissions},
+                 "agent": "build", "model": model, "permissions": case.permissions},
         "messages": messages,
     }
 
 
-def open_session(api, case, workspace):
+def open_session(api, case, workspace, model=MODEL):
     scope = urlencode({"location[directory]": str(workspace)})
     location = api.call("GET", "/api/location?" + scope)
     require(same_path(location["directory"], Path("."), workspace), "V2 resolved a different benchmark location")
     session_id = "ses_" + secrets.token_hex(12)
     seed = None
     if case.history:
-        seed = seed_payload(case, session_id, location["project"]["id"], workspace)
+        seed = seed_payload(case, session_id, location["project"]["id"], workspace, model)
         created = api.call("POST", "/api/experimental/session/import", seed)["data"]
     else:
         created = api.call("POST", "/api/session", {
             "id": session_id, "title": "Paired model fixture",
-            "location": {"directory": str(workspace)}, "model": MODEL, "permissions": case.permissions,
+            "location": {"directory": str(workspace)}, "model": model, "permissions": case.permissions,
         })["data"]
     require(created["id"] == session_id, "session admission changed the fixture ID")
     route = "/api/session/" + quote(session_id, safe="")
@@ -90,7 +91,7 @@ def open_session(api, case, workspace):
     require(session["id"] == session_id and session["projectID"] == location["project"]["id"]
             and same_path(session["location"]["directory"], Path("."), workspace),
             "daemon returned a different session or workspace")
-    require(session.get("permissions") == case.permissions and session.get("model") == MODEL,
+    require(session.get("permissions") == case.permissions and session.get("model") == model,
             "daemon returned different session rules or model selection")
     return route, session, seed
 
@@ -106,7 +107,7 @@ def admit_turn(api, route, session_id, prompt):
 def wait_for_turn(api, session_id):
     try:
         api.call("POST", "/api/experimental/session/" + quote(session_id, safe="") + "/wait", status=204)
-    except TimeoutError as error:
+    except (TimeoutError, socket.timeout) as error:
         raise TurnTimeout("the admitted turn did not settle before the fixture timeout") from error
 
 
