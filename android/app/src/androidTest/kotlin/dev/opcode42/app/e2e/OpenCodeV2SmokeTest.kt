@@ -8,6 +8,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OpenCodeV2SmokeTest : AndroidJourney() {
+    private val serverBadge =
+        "V2 · " + (InstrumentationRegistry.getArguments().getString("serverVersion") ?: "2.4.5")
+
     @Test
     fun opensPagedHistoryAndSwitchesBetweenSavedV2Servers() {
         val secondUrl = checkNotNull(InstrumentationRegistry.getArguments().getString("secondUrl")) {
@@ -48,7 +51,7 @@ class OpenCodeV2SmokeTest : AndroidJourney() {
         scrollTo(By.text("Primary transcript line 01"), history, Direction.UP)
 
         serverSettings()
-        see("V2 · 2.4.5")
+        see(serverBadge)
         click("Add Server")
         field("server-url").text = secondUrl
         field("server-password").text = password
@@ -68,7 +71,7 @@ class OpenCodeV2SmokeTest : AndroidJourney() {
         ))
 
         serverSettings()
-        see("V2 · 2.4.5")
+        see(serverBadge)
         activateServer(url)
         openRail()
         selectProject("primary-project")

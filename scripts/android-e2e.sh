@@ -35,7 +35,17 @@ case "${1:-}" in
             v2-persistent-pty) test_class=OpenCodeV2PersistentTerminalTest ;;
             v2-push) test_class=OpenCodeV2PushTest; fixture_profile=push ;;
         esac
-        : "${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
+        v2_candidate_config="${ANDROID_E2E_V2_CANDIDATE_CONFIG:-}"
+        if [[ -n "${ANDROID_E2E_V2_CANDIDATE:-}" || -n "$v2_candidate_config" ]]; then
+            if [[ -n "${ANDROID_E2E_V2_ORACLE:-}" ]]; then
+                echo "Set either ANDROID_E2E_V2_ORACLE or the candidate settings." >&2
+                exit 2
+            fi
+            v2_daemon="${ANDROID_E2E_V2_CANDIDATE:?Set ANDROID_E2E_V2_CANDIDATE to a local V2 executable}"
+            : "${v2_candidate_config:?Set ANDROID_E2E_V2_CANDIDATE_CONFIG to the V2 candidate launch JSON}"
+        else
+            v2_daemon="${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
+        fi
         ;;
     *) echo "Usage: $0 {v2|v2-write|v2-stream|v2-events|v2-events-tool|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-usability|v2-media-active-fold|mock|live} [test_method]" >&2; exit 2 ;;
 esac
@@ -202,7 +212,9 @@ if [[ "$mode" == mock ]]; then
     username=
     password=fixture
 elif [[ "$mode" == v2 ]]; then
-    python3 "$ROOT/android/e2e/v2_fixture.py" "$ANDROID_E2E_V2_ORACLE" "$results" --profile "$fixture_profile" >"$results/backend.log" 2>&1 &
+    fixture_command=(python3 "$ROOT/android/e2e/v2_fixture.py" "$v2_daemon" "$results" --profile "$fixture_profile")
+    if [[ -n "$v2_candidate_config" ]]; then fixture_command+=(--candidate-config "$v2_candidate_config"); fi
+    "${fixture_command[@]}" >"$results/backend.log" 2>&1 &
     fixture_pid=$!
     wait_for_fixture "$results/connections" 300
     {
@@ -210,6 +222,14 @@ elif [[ "$mode" == v2 ]]; then
         read -r second_host_port
         read -r password
     } < "$results/connections"
+    server_version="$(python3 - "$results/v2-fixture.json" <<'PYDATA'
+import json
+import sys
+from pathlib import Path
+
+print(json.loads(Path(sys.argv[1]).read_bytes())["daemon"]["version"])
+PYDATA
+)"
     username=
 else
     host_port="$ANDROID_E2E_PORT"
@@ -355,6 +375,7 @@ run_instrumentation() {
 }
 
 connection_args="-e username $(shell_arg "$username") -e password $(shell_arg "$password")"
+if [[ "$mode" == v2 ]]; then connection_args+=" -e serverVersion $(shell_arg "$server_version")"; fi
 if [[ -n "$second_url" ]]; then connection_args+=" -e secondUrl $(shell_arg "$second_url")"; fi
 if [[ "$test_class" == OpenCodeV2PushTest ]]; then
     push_fixture="$(python3 - "$ROOT/conformance/rewrite/fixtures/android-push-v2.4.5.json" <<'PYDATA'

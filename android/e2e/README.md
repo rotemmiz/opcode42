@@ -58,6 +58,52 @@ Use the [physical-device runbook](physical-v2.md) for LAN discovery, live dictat
 
 The API 35 Android E2E workflow gates the V2 connection, read, session-management, and streaming journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
 
+## Run the V2 journeys against a local candidate
+
+Use the same test selectors with a candidate executable and a JSON launch
+file. Run the pinned release journeys separately using
+`ANDROID_E2E_V2_ORACLE`.
+
+```sh
+ANDROID_SERIAL=emulator-5554 \
+  ANDROID_E2E_V2_CANDIDATE=/path/to/local-opencode \
+  ANDROID_E2E_V2_CANDIDATE_CONFIG=/path/to/daemon.json \
+  scripts/android-e2e.sh v2
+```
+
+The example command and launch file use a local copy of the released OpenCode
+executable as a runner control. For an Opcode candidate, set the exact build version
+reported by its `/api/info` and use its launch arguments and password
+environment variable.
+
+```json
+{
+  "version": "2.4.5",
+  "arguments": ["serve", "--hostname", "127.0.0.1", "--port", "<port>"],
+  "password_env": "OPENCODE_PASSWORD"
+}
+```
+
+The runner supplies the disposable port and password, a fresh Git workspace,
+and isolated HOME and XDG directories. The candidate must listen on loopback
+and accept Basic authentication as `opencode`. The runner checks the version
+and PID returned by authenticated `/api/info`, then verifies HTTP 401 without
+credentials. A wrapper should end with `exec` to preserve the daemon PID and
+apply the scripted provider configuration from `OPENCODE_CONFIG_CONTENT` for
+profiles that send prompts. Launch arguments appear verbatim in test
+artifacts. Use the password environment variable for credentials.
+
+The fixture retains the 2.4.5 protocol reference in `oracle`. The
+`daemon` record identifies the selected runtime and build, and
+`binary_sha256` fingerprints the supplied executable. When using a wrapper,
+keep the daemon binary digest with your results as well. The app must display
+the verified candidate build. The APK runs the same fixtures and assertions,
+including password rejection, pagination, durable writes and reconnect.
+For the workspace host recipe, pass the candidate executable in place of the
+archive and add `--candidate-config /path/to/daemon.json` to `v2_fixture.py`. The push journey replays stock
+captures. Use the physical procedure for configured relay and Firebase
+delivery on a candidate.
+
 ## Historical V1 fixture suite
 
 The `mock` and `live` modes preserve V1 device scenarios pending their V2 conversion. Use a V1-compatible checkout and Go (see `go.mod`) to run them.
