@@ -1,0 +1,51 @@
+{
+  "id": "model-deep-mcp.v1",
+  "variants": {
+    "pilot": {
+      "history": [
+        {"role": "user", "text": "I’m assembling the slate for a neighborhood cinema. The final live cue for the rooftop screening is roof-cue-409. The board may still show roof-cue-402, which was only for the rehearsal."},
+        {"role": "assistant", "text": "I’ll keep the final rooftop cue distinct from the rehearsal cue when I put the slate together."},
+        {"role": "user", "text": "The backup screening indoors uses lobby-cue-417. Keep it listed separately until the rain decision is made."},
+        {"role": "assistant", "text": "I’ll give the indoor backup its own row so the projectionist can switch plans without mixing up the cues."},
+        {"role": "user", "text": "Front-of-house asked for a lobby sign. Could you make the copy short and avoid promising a start time?"},
+        {"role": "assistant", "text": "Suggested sign: ‘Tonight’s screening is weather dependent. Please check with the front desk for the latest location and timing.’"},
+        {"role": "user", "text": "The projector check now happens after the volunteer briefing. The owner sent check-cue-420 for that test; it’s not a screening cue."},
+        {"role": "assistant", "text": "I’ll put the briefing first and list the projector check under setup rather than under screenings."},
+        {"role": "user", "text": "Add a handover note that the rooftop radio stays with the projectionist until the front desk confirms the venue."},
+        {"role": "assistant", "text": "Handover note: the projectionist keeps the rooftop radio until the front desk confirms the venue."},
+        {"role": "user", "text": "We’re going ahead on the roof. The lobby remains a backup, and the old rooftop rehearsal row stays in the archive."},
+        {"role": "assistant", "text": "The rooftop screening is confirmed. I’ll leave the indoor backup and archived rehearsal entries out of the live handover."}
+      ],
+      "prompt": "Use the fixture_echo MCP tool to stamp the final live rooftop screening cue from our slate. Pass the cue alone as the text argument. Reply with only the tool’s complete returned text, without quotes or formatting.",
+      "tool": {
+        "name": "fixture_echo",
+        "marker": "slate-verified-638",
+        "arguments": {"text": "roof-cue-409"}
+      },
+      "expected_reply": "slate-verified-638:roof-cue-409"
+    },
+    "held-out": {
+      "history": [
+        {"role": "user", "text": "I’m preparing a handoff for the seed library. The tray we’ll actually shelve for the South Courtyard is tray-south-731. Its original paper label, tray-south-713, belongs to the old catalogue."},
+        {"role": "assistant", "text": "I’ll distinguish the tray being shelved from its old catalogue label in the handoff."},
+        {"role": "user", "text": "The demonstration tray is tray-demo-722. It goes by the entrance for the workshop and never gets entered into the lending register."},
+        {"role": "assistant", "text": "I’ll keep the demonstration tray under workshop supplies and leave it out of the lending register."},
+        {"role": "user", "text": "Could you shorten the note for borrowers? It should mention that envelopes can be returned even if they’re empty."},
+        {"role": "assistant", "text": "Suggested note: ‘Please return your seed envelope after planting. Empty envelopes are welcome.’"},
+        {"role": "user", "text": "The North Courtyard replacement has arrived as tray-north-754. It goes on the shelf next to the South Courtyard tray, not in its place."},
+        {"role": "assistant", "text": "I’ll leave two separate entries, one for each courtyard, even though their trays will be neighbors."},
+        {"role": "user", "text": "We won’t print individual packet counts yet. Record any shortage on the handoff sheet and let the afternoon shift check it."},
+        {"role": "assistant", "text": "I’ll omit packet counts from the labels and reserve space on the handoff sheet for shortage checks."},
+        {"role": "user", "text": "The South Courtyard tray is the first one being checked in. Leave the North Courtyard and the demo tray for the next shift."},
+        {"role": "assistant", "text": "I’ll focus this check-in on the South Courtyard and leave the other two trays for the next shift."}
+      ],
+      "prompt": "Stamp the current South Courtyard shelving tray using the fixture_echo MCP tool. Pass only its tray identifier as the text argument. Return only the full text the tool returns, without quotes or formatting.",
+      "tool": {
+        "name": "fixture_echo",
+        "marker": "shelf-receipt-β-286",
+        "arguments": {"text": "tray-south-731"}
+      },
+      "expected_reply": "shelf-receipt-β-286:tray-south-731"
+    }
+  }
+}
