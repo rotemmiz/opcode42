@@ -68,6 +68,7 @@ def _wait_ready(process, address, password, version):
 class _RestartProcess(subprocess.Popen):
     def __init__(self, binary, arguments, workspace, env, output, address):
         self.address = address
+        self.term_sent = False
         super().__init__(
             [binary, *arguments], cwd=workspace, env=env, stdin=subprocess.DEVNULL,
             stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
@@ -118,7 +119,8 @@ def restart_server(binary, settings, port, workspace, env, password, log):
             _wait_ready(process, address, password, settings["version"])
             yield process
         finally:
-            if process.signal_group(signal.SIGTERM):
+            process.term_sent = process.signal_group(signal.SIGTERM)
+            if process.term_sent:
                 try:
                     process.wait(timeout=EXIT_TIMEOUT)
                 except subprocess.TimeoutExpired:

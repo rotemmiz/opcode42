@@ -93,6 +93,35 @@ exactly one provider request for each of the three prompts.
 The runner keeps wire events, histories and provider-call markers in
 `evidence.json`. It uses temporary daemon data and a private test repository.
 
+## Persistent terminal handoff across restart
+
+Use Node.js 22 or newer and a checksum-pinned release archive or a V2
+candidate. The [pinned handoff contract](fixtures/v2-persistent-restart-v2.4.5.json)
+covers the native process helper and session-owned terminal.
+
+```sh
+python3 conformance/rewrite/capture_v2_persistent_restart.py /path/to/opencode-2.4.5-archive /path/to/stock-evidence
+python3 conformance/rewrite/capture_v2_persistent_restart.py /path/to/daemon /path/to/candidate-evidence \
+  --candidate-config /path/to/daemon.json
+```
+
+The fixture prepares the live handoff, checks that retrying preparation keeps
+the same ticket, and detaches the first WebSocket before sending SIGTERM. With
+the HTTP listener stopped, a file barrier releases fresh output from the live
+shell. The replacement receives the handoff through `OPENCODE_PTY_HANDOFF`
+and opens a ticketed socket at the original byte cursor. It replays the
+detached output once, keeps the original shell and helper process identities,
+and continues the shell counter at the previously resized grid. Terminal
+deletion and a separate shutdown of a live shell exercise cleanup. An
+ownerless handoff is checked on a separate listener because OpenCode caches
+that response.
+
+The report keeps process identities, WebSocket checkpoints and byte offsets.
+Handoff and WebSocket tickets stay out of it. Use the same
+[candidate launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
+as the other live fixtures. Use `--record` with the pinned release to save a
+fresh normalized contract for review.
+
 ## Released CLI journeys
 
 Use the pinned OpenCode 2.4.5 archive for the client. The runner starts an

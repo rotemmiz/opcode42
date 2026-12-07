@@ -1,0 +1,182 @@
+{
+  "oracle": "v2.4.5",
+  "http": [
+    {
+      "phase": "empty",
+      "operation_id": "experimental.persistentPty.handoff",
+      "method": "POST",
+      "path": "/api/experimental/persistent-pty/handoff",
+      "status": 200
+    },
+    {
+      "phase": "before",
+      "operation_id": "server.info",
+      "method": "GET",
+      "path": "/api/info",
+      "status": 200
+    },
+    {
+      "phase": "before",
+      "operation_id": "server.info",
+      "method": "GET",
+      "path": "/api/info",
+      "status": 401
+    },
+    {
+      "phase": "before",
+      "operation_id": "experimental.persistentPty.handoff",
+      "method": "POST",
+      "path": "/api/experimental/persistent-pty/handoff",
+      "status": 401
+    },
+    {
+      "phase": "before",
+      "operation_id": "session.create",
+      "method": "POST",
+      "path": "/api/session",
+      "status": 200
+    },
+    {
+      "phase": "before",
+      "operation_id": "experimental.persistentPty.create",
+      "method": "POST",
+      "path": "/api/experimental/session/ses_persistent_restart_fixture/terminal",
+      "status": 200
+    },
+    {
+      "phase": "before",
+      "operation_id": "experimental.persistentPty.connectToken",
+      "method": "POST",
+      "path": "/api/experimental/persistent-pty/<pty>/connect-token",
+      "status": 200
+    },
+    {
+      "phase": "before",
+      "operation_id": "experimental.persistentPty.connect",
+      "method": "GET",
+      "path": "/api/experimental/persistent-pty/<pty>/connect",
+      "status": 101
+    },
+    {
+      "phase": "before",
+      "operation_id": "experimental.persistentPty.snapshot",
+      "method": "GET",
+      "path": "/api/experimental/persistent-pty/<pty>/snapshot",
+      "status": 200
+    },
+    {
+      "phase": "before",
+      "operation_id": "experimental.persistentPty.handoff",
+      "method": "POST",
+      "path": "/api/experimental/persistent-pty/handoff",
+      "status": 200
+    },
+    {
+      "phase": "before",
+      "operation_id": "experimental.persistentPty.handoff",
+      "method": "POST",
+      "path": "/api/experimental/persistent-pty/handoff",
+      "status": 200
+    },
+    {
+      "phase": "after",
+      "operation_id": "server.info",
+      "method": "GET",
+      "path": "/api/info",
+      "status": 200
+    },
+    {
+      "phase": "after",
+      "operation_id": "server.info",
+      "method": "GET",
+      "path": "/api/info",
+      "status": 401
+    },
+    {
+      "phase": "after",
+      "operation_id": "experimental.persistentPty.list",
+      "method": "GET",
+      "path": "/api/experimental/session/ses_persistent_restart_fixture/terminal",
+      "status": 200
+    },
+    {
+      "phase": "after",
+      "operation_id": "experimental.persistentPty.get",
+      "method": "GET",
+      "path": "/api/experimental/persistent-pty/<pty>",
+      "status": 200
+    },
+    {
+      "phase": "after",
+      "operation_id": "experimental.persistentPty.connectToken",
+      "method": "POST",
+      "path": "/api/experimental/persistent-pty/<pty>/connect-token",
+      "status": 200
+    },
+    {
+      "phase": "after",
+      "operation_id": "experimental.persistentPty.connect",
+      "method": "GET",
+      "path": "/api/experimental/persistent-pty/<pty>/connect",
+      "status": 101
+    },
+    {
+      "phase": "after",
+      "operation_id": "experimental.persistentPty.snapshot",
+      "method": "GET",
+      "path": "/api/experimental/persistent-pty/<pty>/snapshot",
+      "status": 200
+    },
+    {
+      "phase": "after",
+      "operation_id": "experimental.persistentPty.remove",
+      "method": "DELETE",
+      "path": "/api/experimental/persistent-pty/<pty>",
+      "status": 204
+    },
+    {
+      "phase": "after",
+      "operation_id": "experimental.persistentPty.get",
+      "method": "GET",
+      "path": "/api/experimental/persistent-pty/<pty>",
+      "status": 404
+    },
+    {
+      "phase": "after",
+      "operation_id": "experimental.persistentPty.create",
+      "method": "POST",
+      "path": "/api/experimental/session/ses_persistent_restart_fixture/terminal",
+      "status": 200
+    },
+    {
+      "phase": "after",
+      "operation_id": "experimental.persistentPty.shutdown",
+      "method": "POST",
+      "path": "/api/experimental/persistent-pty/shutdown",
+      "status": 204
+    },
+    {
+      "phase": "after",
+      "operation_id": "experimental.persistentPty.list",
+      "method": "GET",
+      "path": "/api/experimental/session/ses_persistent_restart_fixture/terminal",
+      "status": 200
+    }
+  ],
+  "contract": {
+    "handoff_fields": [
+      "directory",
+      "expiresAt",
+      "instanceID",
+      "ticket"
+    ],
+    "repeated_prepare_reused_ticket": true,
+    "http_listener_replaced": true,
+    "original_controller_detached_before_restart": true,
+    "same_helper_and_shell_after_restart": true,
+    "output_written_without_listener_replayed_once": true,
+    "live_shell_counter_continued_at_resized_grid": true,
+    "delete_removed_original_terminal": true,
+    "shutdown_stopped_live_terminal_and_helper": true
+  }
+}
