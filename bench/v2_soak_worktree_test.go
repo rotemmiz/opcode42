@@ -32,6 +32,22 @@ func prepareSoakWorkspace(dir, plugin string) ([]byte, error) {
 	if !filepath.IsAbs(plugin) {
 		return nil, fmt.Errorf("worktree plugin path must be absolute: %q", plugin)
 	}
+	if err := initBenchmarkProject(dir, "fixture"); err != nil {
+		return nil, err
+	}
+	local, err := json.Marshal(map[string]any{
+		"plugins": []map[string]any{{"package": plugin, "options": map[string]string{"strategy": soakWorktreeStrategy}}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "opencode.json"), local, 0o600); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"worktree": map[string]string{"directory": soakWorktreeRoot(dir)}})
+}
+
+func initBenchmarkProject(dir, initialCommit string) error {
 	state := filepath.Dir(dir)
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -46,7 +62,7 @@ func prepareSoakWorkspace(dir, plugin string) ([]byte, error) {
 	}
 	commands := [][]string{
 		{"init", "-q", "--template="},
-		{"commit", "-q", "--allow-empty", "-m", "fixture"},
+		{"commit", "-q", "--allow-empty", "-m", initialCommit},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -55,19 +71,10 @@ func prepareSoakWorkspace(dir, plugin string) ([]byte, error) {
 		cmd.Dir = dir
 		cmd.Env = env
 		if output, err := cmd.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("initialize soak workspace with git %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
+			return fmt.Errorf("initialize benchmark project with git %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
 		}
 	}
-	local, err := json.Marshal(map[string]any{
-		"plugins": []map[string]any{{"package": plugin, "options": map[string]string{"strategy": soakWorktreeStrategy}}},
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(dir, "opencode.json"), local, 0o600); err != nil {
-		return nil, err
-	}
-	return json.Marshal(map[string]any{"worktree": map[string]string{"directory": soakWorktreeRoot(dir)}})
+	return nil
 }
 
 type soakWorktreeRow map[string]string

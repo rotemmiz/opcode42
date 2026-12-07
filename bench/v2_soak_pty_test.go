@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rotemmiz/opcode42/sdk/go/v2"
+	v2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 const (

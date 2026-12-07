@@ -42,8 +42,8 @@ def stage_soak_plugin(directory):
                     "lock_sha256": sha256(stage / "bun.lock"), "bun": "1.4.4"}
 
 
-def run_soak(directory, env):
-    suite = directory / "v2-soak.test"
+def run_long_workload(directory, env, test):
+    suite = directory / "v2-benchmark.test"
     subprocess.run(["go", "test", "-tags", "bench", "-c", "-o", suite, "./bench"], cwd=ROOT, check=True)
 
     def stop(signum, _frame):
@@ -52,7 +52,7 @@ def run_soak(directory, env):
     previous = signal.signal(signal.SIGTERM, stop)
     try:
         with subprocess.Popen(
-            [suite, "-test.run", "^TestV2LifecycleSoak$", "-test.v", "-test.timeout", "4h"],
+            [suite, "-test.run", test, "-test.v", "-test.timeout", "4h"],
             env=env, cwd=ROOT / "bench", start_new_session=True,
         ) as process:
             try:
@@ -74,10 +74,15 @@ def main():
     parser.add_argument("daemon_file", type=Path, help="local pinned release archive or explicit candidate executable")
     parser.add_argument("--candidate-config", type=Path, help="launch a local candidate using this V2 launch JSON")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--soak", action="store_true", help="run the daemon lifecycle soak instead of the short pilot")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--soak", action="store_true", help="run the daemon lifecycle soak instead of the short pilot")
+    modes.add_argument("--full-install-components", action="store_true",
+                       help="measure unchanged plugins, local MCP, and both PTY modes at 1, 5, and 20 locations")
     parser.add_argument("--workload", type=Path, help="override the workload manifest")
     parser.add_argument("--cgroup-parent", type=Path, help="optional writable delegated Linux cgroup v2 parent")
     args = parser.parse_args()
+    if args.full_install_components and args.workload:
+        parser.error("--workload applies to the session/event pilot or soak")
     default = "session-events-soak.v1.json" if args.soak else "session-events-pilot.v1.json"
     workload = (args.workload or ROOT / "bench/workloads" / default).resolve(strict=True)
 
@@ -96,7 +101,7 @@ def main():
                 daemon = Daemon(binary, {**oracle["capture"], "version": ORACLE.removeprefix("v")}, "pinned-release")
             else:
                 daemon = select_daemon(args.daemon_file, args.candidate_config, directory)
-            plugin, plugin_provenance = stage_soak_plugin(directory) if args.soak else (None, None)
+            plugin, plugin_provenance = stage_soak_plugin(directory) if args.soak or args.full_install_components else (None, None)
         except (OSError, ValueError) as error:
             parser.error(str(error))
 
@@ -122,7 +127,14 @@ def main():
             OPCODE42_PILOT_CGROUP_PARENT=str(args.cgroup_parent.absolute()) if args.cgroup_parent else "",
         )
         if args.soak:
-            status = run_soak(directory, env)
+            status = run_long_workload(directory, env, "^TestV2LifecycleSoak$")
+        elif args.full_install_components:
+            env.update(
+                OPCODE42_PILOT_FULL_INSTALL="1", OPCODE42_PILOT_FIXTURE_PYTHON=str(Path(sys.executable).resolve()),
+                OPCODE42_PILOT_MCP_FIXTURE=str(ROOT / "bench/fixtures/full-install/mcp_echo.py"),
+                OPCODE42_PILOT_FIXTURE_EXTENSION=str(ROOT / "tools/tui-shots/fixture-v2-extension"),
+            )
+            status = run_long_workload(directory, env, "^TestV2FullInstallComponents$")
         else:
             status = subprocess.run(
                 ["go", "test", "-tags", "bench", "-run", "^TestV2SessionEventsPilot$", "-count=1", "-v", "./bench"],

@@ -365,13 +365,47 @@ daemon exit status, listener closure and whether observed processes exited.
 On Linux use a delegated `--cgroup-parent` for full CPU attribution. Keep the
 host, runtime setup and workload fixed when comparing recovery or memory
 drift. The worktree check covers checkout and inventory removal. Location
-eviction, daemon goroutines and the persistent-terminal full-install workload
-require their own evidence.
+eviction and daemon goroutines require their own evidence.
 
 Use a shorter copy of the manifest through `--workload` to test the harness.
 Only an uninterrupted successful run with at least 60 scheduled and observed
 active minutes reports `verified_hour`. SIGINT or SIGTERM stops the fixture
 and leaves the completed epoch trace and a failure report.
+
+## V2 full-install component workload
+
+Put Bun 1.4.4 on `PATH` to install the unchanged worktree plugin from its
+frozen lockfile. Run the same harness with the pinned release archive and an
+explicit V2 candidate.
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/stock --full-install-components
+python3 bench/run_session_events_pilot.py /path/to/opcoded /path/to/go --full-install-components \
+  --candidate-config /path/to/daemon.json
+```
+
+Each of 1, 5, and 20 Git locations gets its own local MCP connection, a
+ticketed standard shell, and a session-owned persistent shell. Each location
+creates and removes a real checkout with the unchanged worktree plugin and
+calls the unchanged extension's `status` RPC. Once all locations are warm,
+one scripted turn per location verifies the advertised MCP tool, its stdio
+call, the provider continuation, and the persisted successful result. Each
+job also sends and verifies fresh input in both shells. At most five jobs run
+concurrently. Per-job service time starts after acquiring a worker slot.
+Phase wall time covers all waves. The sample set verifies that every MCP
+process, both shells, and the persistent shell parents were accounted for
+throughout warm and active measurement. Teardown checks the listener and
+every observed process identity.
+
+Each count launches a fresh daemon and writes `report.json`, daemon logs,
+original MCP events, and provider and history traces. Reported phases cover
+integration activation, three seconds of warm idle, and the verified jobs.
+On Linux use a delegated `--cgroup-parent` to count short-lived helpers when
+collecting acceptance measurements. Hosted CI provides a functional control.
+Performance acceptance requires dedicated paired runs and verified native
+Go plugin-worker attribution. The LSP requirement is open. OpenCode 2.4.5
+preserves LSP configuration but does not start a native language server.
+[OpenCode V2 migration guide](https://opencode.ai/docs/migrate-v1/#supported-fields-without-direct-native-equivalents)
 
 ## V2 scripted turn pilot
 
