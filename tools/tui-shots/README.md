@@ -53,12 +53,30 @@ Each side produces first-message and tail PNGs, a GIF, ASCII frames, the VHS inp
 
 ## Run the terminal gate against a local daemon
 
-The core and load runners default to the digest-pinned OpenCode 2.4.5 archive. To select a local executable, pass it in the same position and supply `--candidate-config`.
+The terminal journeys default to the digest-pinned OpenCode 2.4.5 archive.
+Select a local daemon by passing its executable in the same position and
+supplying `--candidate-config`.
+
+| Runner | Terminal evidence |
+| --- | --- |
+| `capture-native-v2.py` | Attach, workspace switching, prompts and inbox, decisions, diffs and revert |
+| `capture-native-v2-load.py` | Stream pacing, interruption, reconnect, resize and standard PTY |
+| `capture-native-v2-connect.py` | URL validation, masked Basic auth retry and saved reconnect |
+| `capture-native-v2-editor-mouse.py` | External editor, mouse scrolling and copy, Screen selection and SSH |
+| `capture-native-v2-attachments.py` | Unicode file mentions and a clipboard PNG |
+| `capture-native-v2-tools.py` | Tool lifecycle on screen, event ordering and durable tool result |
+| `capture-native-v2-extension.py` | Portable extension discovery, invocation, and RPC |
+| `persistent-pty-v2-live.py` | Detach, replay, resize, observer takeover, and shell cleanup |
 
 ```bash
 python3 tools/tui-shots/capture-native-v2.py /path/to/daemon /path/to/core-output --candidate-config /path/to/daemon.json
 python3 tools/tui-shots/capture-native-v2-load.py /path/to/daemon /path/to/load-output --candidate-config /path/to/daemon.json
+python3 tools/tui-shots/persistent-pty-v2-live.py /path/to/daemon /path/to/opcode-tui /path/to/pty-output --candidate-config /path/to/daemon.json
 ```
+
+The connection runner keeps its `serve --mdns` CLI observation specific to
+released OpenCode. The same picker and authentication assertions run in both
+modes. LAN discovery has its own acceptance check.
 
 This example launches the stock executable as a candidate. Set `version` to the exact version that the selected daemon returns.
 
@@ -72,7 +90,7 @@ This example launches the stock executable as a candidate. Set `version` to the 
 
 Use a literal `<port>` argument so the harness can supply a disposable port. Configure the launcher to bind only to loopback and to honor the disposable Basic-auth password supplied through `password_env`. If the executable is a wrapper, have it `exec` the daemon in the same process. The harness uses isolated HOME and XDG directories and verifies the authenticated JSON version and process ID at `/api/info`.
 
-Scripted-provider lanes pass their loopback provider configuration in `OPENCODE_CONFIG_CONTENT`. A candidate launcher can translate that configuration into its daemon's settings. Both runners keep the same V2 requests and workloads and record the daemon selection, version, and daemon and TUI executable hashes in `evidence.json`.
+Scripted-provider lanes pass their loopback provider configuration in `OPENCODE_CONFIG_CONTENT`. A candidate launcher can translate that configuration into its daemon's settings. The runners keep the same V2 requests and workloads and record the selected daemon, expected version, and executable hashes alongside their traces.
 
 Run the load capture with `--journey scroll` to check reading position across a
 long streaming reply. A real wheel gesture moves to earlier messages, the
@@ -83,7 +101,10 @@ making the terminal taller while reading the first loaded rows.
 ## Composer and terminal timing
 
 Use the pinned archive, a locally built `opcode-tui`, and fresh output
-directories. These pairs share the released daemon and paced model workload.
+directories. These client pairs share one daemon and one paced model workload.
+To run them against a local daemon, add `--candidate /path/to/daemon
+--candidate-config /path/to/daemon.json`. The archive still supplies the pinned
+OpenCode TUI. The report records both client hashes and the selected daemon hash.
 The captures sample idle, streaming, and streaming with a terminal resize.
 
 ```sh
@@ -109,7 +130,8 @@ python3 tools/tui-shots/capture-native-v2-widget.py /path/to/opencode-darwin-arm
 ```
 
 The runner verifies the archive digest and starts a local daemon with an
-empty plugin catalog. It registers the widget in the stock client's
+empty plugin catalog. To keep the pinned client and use a local daemon, add
+`--candidate /path/to/daemon --candidate-config /path/to/daemon.json`. It registers the widget in the stock client's
 disposable `$XDG_CONFIG_HOME/opencode/cli.json` and launches
 `opencode --server "$URL" "$WORKSPACE"`.
 [Oracle manifest](../../conformance/rewrite/oracles.json) · [Widget fixture](fixture-v2-widget/)

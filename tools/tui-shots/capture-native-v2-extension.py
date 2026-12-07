@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Verify a portable command plugin through the native TUI on released OpenCode."""
+"""Verify a portable TUI command plugin against a pinned release or local V2 candidate."""
 
 import argparse
 import json
 from pathlib import Path
-import platform
 import runpy
 import subprocess
 import sys
@@ -16,8 +15,9 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO / "conformance" / "rewrite"))
-from capture import install_binary, probe, sha256
-from capture_tui_bootstrap import ORACLE, ROOT, normalize, server, scripted_model
+from capture import probe, sha256
+from capture_tui_bootstrap import normalize, server, scripted_model, terminal_badge, terminal_evidence
+from v2_daemon import select_daemon
 
 PLUGIN = "opcode42-tui-extension-fixture"
 COMMAND = "fixture-extension"
@@ -34,7 +34,7 @@ def request(port, path, method="GET", body=None):
     return result["body"]
 
 
-def verify(port, directory, output, client_state, executable):
+def verify(port, directory, output, client_state, executable, badge):
     location = urlencode({"location[directory]": str(directory)})
     commands_path = "/api/command?" + location
     # The server may discover plugin contributions asynchronously on first use.
@@ -76,6 +76,7 @@ Enter
 Sleep 4s
 Screenshot extension-complete.png''')
     expected = f"Portable extension transformed: {ARGUMENT}"
+    harness["assert_rendered"](output / "native-extension.ascii", badge)
     harness["assert_rendered"](output / "native-extension.ascii", DESCRIPTION, expected, REPLY, ordered=True)
 
     after = request(port, rpc_path, "POST", {"input": {}})
@@ -96,31 +97,30 @@ Screenshot extension-complete.png''')
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="checksum-pinned released OpenCode 2.4.5 archive")
+    parser.add_argument("archive", type=Path, help="pinned OpenCode archive or candidate executable")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--candidate-config", type=Path, help="launch settings for a local daemon executable")
     parser.add_argument("--executable", type=Path, help="prebuilt Opcode TUI to capture; defaults to building this checkout")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
-    architecture = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
-    host = f"{platform.system().lower()}-{architecture}"
-    if host not in oracle["archives"]:
-        parser.error(f"no OpenCode archive pinned for {host}")
     plugin = HERE / "fixture-v2-extension"
 
     with tempfile.TemporaryDirectory(prefix="opcode42-tui-v2-extension-") as tmp:
         state = Path(tmp).resolve()
-        binary = install_binary(args.archive, oracle["archives"][host], state)
+        try:
+            daemon = select_daemon(args.archive, args.candidate_config, state)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
         executable = args.executable.resolve(strict=True) if args.executable else state / "opcode-tui"
         if args.executable is None:
             subprocess.run(["go", "build", "-o", executable, "./cmd/opcode-tui"], cwd=REPO, check=True)
         with scripted_model(state / "provider", output / "provider.log", chunk_delays_ms=[150, 600, 600]) as model:
             config = {**model, "plugins": [{"package": str(plugin)}]}
-            with server(binary, oracle["capture"], state / "daemon", output / "opencode.log",
+            with server(daemon.binary, daemon.settings, state / "daemon", output / "opencode.log",
                         "TUI extension fixture", model_config=config) as (port, directory, _):
-                evidence = verify(port, directory, output, state / "client", executable)
-                report = {"oracle": ORACLE, "binary_sha256": sha256(binary), "executable_sha256": sha256(executable),
+                evidence = verify(port, directory, output, state / "client", executable, terminal_badge(daemon.settings))
+                report = {**terminal_evidence(daemon, executable),
                           "plugin_sha256": {name: sha256(plugin / name) for name in ("package.json", "server.js")},
                           **evidence}
                 redactions = {str(directory): "/fixture/TUI extension", str(plugin): "/fixture/portable-extension"}

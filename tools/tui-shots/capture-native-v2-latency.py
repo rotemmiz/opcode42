@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure host-observed TUI paint latency on the pinned local V2 fixture."""
+"""Measure host-observed TUI paint latency against the same verified local V2 daemon."""
 
 import argparse
 from contextlib import contextmanager
@@ -292,7 +292,11 @@ def main():
                         help="measure Opcode standard PTY or compare persistent PTY in both clients")
     parser.add_argument("--order", choices=("opcode-first", "released-first"), default="opcode-first",
                         help="client order for matched conditions")
+    parser.add_argument("--candidate", type=Path, help="local daemon executable for both clients to attach to")
+    parser.add_argument("--candidate-config", type=Path, help="launch settings for --candidate")
     args = parser.parse_args()
+    if (args.candidate is None) != (args.candidate_config is None):
+        parser.error("--candidate and --candidate-config must be provided together")
     if not 1 <= args.samples <= 10:
         parser.error("sample count must be between 1 and 10")
     output = args.output.resolve()
@@ -303,6 +307,9 @@ def main():
     metadata = oracle["archives"].get(host)
     if metadata is None:
         parser.error(f"no release archive pinned for {host}")
+    archive_digest = load.sha256(args.archive)
+    if archive_digest != metadata["sha256"]:
+        parser.error("upstream client requires the checksum-pinned release archive")
     opcode = args.opcode_tui.resolve(strict=True)
     samples = []
     report = {
@@ -310,7 +317,7 @@ def main():
         "arch": arch, "clock": "CLOCK_MONOTONIC via clock_gettime_ns in the driver and source child",
         "clock_resolution_seconds": time.clock_getres(time.CLOCK_MONOTONIC),
         "python": platform.python_version(), "pexpect": pexpect.__version__,
-        "archive_sha256": load.sha256(args.archive), "opcode_tui_sha256": load.sha256(opcode),
+        "archive_sha256": archive_digest, "opcode_tui_sha256": load.sha256(opcode),
         "samples_per_condition": args.samples, "scripted_chunk_delays_ms": CHUNK_DELAYS_MS,
         "resize_dimensions_rows_cols": RESIZE_SIZES, "pty_transport": args.pty_transport,
         "client_order": args.order, "errors": {},
@@ -319,7 +326,7 @@ def main():
             "Input time starts just before a pexpect tty write with no artificial delay. PTY time starts just before the producer's os.write on the same host. Driver scheduling, chunk coalescing, loopback, emulator and fixture effects remain.",
             "The resize sample fires right after changing the tty size. It includes overlap with resize processing, not the duration of an isolated resize storm.",
             "Each target ran once in fixed sequence. Small within-run samples are descriptive, not independent estimates or gate evidence.",
-            "Composer and PTY journeys share the same released server and paced output.",
+            "Composer and PTY journeys share the same selected V2 daemon and paced output.",
             "The standard PTY lane measures Opcode. The persistent PTY lane measures both clients using the same transport.",
         ],
     }
@@ -330,7 +337,12 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="opcode42-native-v2-latency-") as tmp:
         state = Path(tmp).resolve()
-        binary = load.install_binary(args.archive, metadata, state)
+        try:
+            daemon = load.select_daemon(args.candidate or args.archive, args.candidate_config, state)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        binary = daemon.binary if args.candidate is None else load.install_binary(args.archive, metadata, state)
+        report.update(daemon.evidence())
         decoder = state / "terminal-screen"
         subprocess.run(["go", "build", "-o", decoder, "./tools/tui-shots/terminal-screen"], cwd=REPO, check=True)
         report["release_executable_sha256"] = load.sha256(binary)
@@ -346,7 +358,7 @@ def main():
         v2_scripted_model.WORKLOAD = fixture
         report["paced_workload_sha256"] = load.sha256(fixture)
         with v2_scripted_model.scripted_model(state / "provider", output / "provider.log", chunk_delays_ms=CHUNK_DELAYS_MS) as config:
-            with load.server(binary, oracle["capture"], state / "daemon", output / "daemon.log",
+            with load.server(daemon.binary, daemon.settings, state / "daemon", output / "daemon.log",
                              "TUI local latency pilot", model_config=config, prepare=prepare) as (port, directory, _):
                 journeys = [("opcode", opcode, False), ("opcode", opcode, True), ("released", binary, False)]
                 if args.pty_transport == "persistent":

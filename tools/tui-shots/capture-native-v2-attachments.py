@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify keyboard file mentions and isolated clipboard PNGs against stock OpenCode V2."""
+"""Verify keyboard file mentions and isolated clipboard PNGs against a pinned V2 release or local candidate."""
 
 import argparse
 import base64
@@ -20,11 +20,12 @@ HARNESS = runpy.run_path(str(HERE / "capture-native-v2-editor-mouse.py"))
 terminal = HARNESS["terminal"]
 request = HARNESS["request"]
 create_session = HARNESS["create_session"]
-install_binary = HARNESS["install_binary"]
 normalize = HARNESS["normalize"]
 server = HARNESS["server"]
 scripted_model = HARNESS["scripted_model"]
-sha256 = HARNESS["sha256"]
+select_daemon = HARNESS["select_daemon"]
+terminal_badge = HARNESS["terminal_badge"]
+terminal_evidence = HARNESS["terminal_evidence"]
 
 FILENAME = "fixture-λ-𐐷.txt"
 FILE_CONTENT = "Native attachment fixture content λ\n"
@@ -98,14 +99,14 @@ def utf16_units(text):
     return len(text.encode("utf-16-le")) // 2
 
 
-def verify_mention(output, directory, executable, renderer, port, *, wide=False):
+def verify_mention(output, directory, executable, renderer, port, badge, *, wide=False):
     session = "ses_tui_unicode_mention_wide" if wide else "ses_tui_unicode_mention"
     title = "Unicode file mention"
     create_session(port, directory, session, title)
     token = "@" + FILENAME
     expected_text = EDIT + PREFIX + token
     with terminal(output, directory, executable, renderer, port, session) as term:
-        term.wait("attached to the V2 mention fixture", lambda: title in term.screen and "V2 · 2.4.5" in term.screen)
+        term.wait("attached to the V2 mention fixture", lambda: title in term.screen and badge in term.screen)
         if wide:
             frame = term.resize(28, 120)
             term.wait("120-column terminal layout installed",
@@ -141,12 +142,12 @@ def verify_mention(output, directory, executable, renderer, port, *, wide=False)
             "automatic_preview_visible": wide, "selection_input": "Enter"}
 
 
-def verify_clipboard(output, state, directory, executable, renderer, port, system):
+def verify_clipboard(output, state, directory, executable, renderer, port, system, badge):
     session, title = "ses_tui_clipboard_png", "Clipboard PNG"
     create_session(port, directory, session, title)
     settings, witness = clipboard_settings(state, system)
     with terminal(output, directory, executable, renderer, port, session, settings=settings) as term:
-        term.wait("attached to the V2 image fixture", lambda: title in term.screen and "V2 · 2.4.5" in term.screen)
+        term.wait("attached to the V2 image fixture", lambda: title in term.screen and badge in term.screen)
         term.send(b"\x16")
         term.wait("Ctrl+V staged the fixture PNG", lambda: "[Image 1]" in term.screen)
         assert witness.read_text() == "PNG requested\n"
@@ -165,18 +166,15 @@ def verify_clipboard(output, state, directory, executable, renderer, port, syste
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="pinned OpenCode 2.4.5 archive")
+    parser.add_argument("archive", type=Path, help="pinned OpenCode archive or candidate executable")
+    parser.add_argument("--candidate-config", type=Path, help="launch settings for a local daemon executable")
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    oracle_id = HARNESS["ORACLE"]
-    oracle = json.loads((HARNESS["ROOT"] / "oracles.json").read_bytes())[oracle_id]
     system = platform.system().lower()
-    machine = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
-    host = f"{system}-{machine}"
-    if system not in {"darwin", "linux"} or host not in oracle["archives"]:
-        parser.error(f"no pinned release and private clipboard helper for {host}")
+    if system not in {"darwin", "linux"}:
+        parser.error(f"no private clipboard helper for {system}")
 
     def prepare(directory, _env):
         (directory / FILENAME).write_text(FILE_CONTENT, encoding="utf-8")
@@ -184,27 +182,30 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="opcode42-tui-attachments-") as temporary:
         state = Path(temporary).resolve()
-        binary = install_binary(args.archive, oracle["archives"][host], state)
+        try:
+            daemon = select_daemon(args.archive, args.candidate_config, state)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        badge = terminal_badge(daemon.settings)
         executable, renderer = state / "opcode-tui", state / "terminal-screen"
         for target, package in ((executable, "./cmd/opcode-tui"), (renderer, "./tools/tui-shots/terminal-screen")):
             subprocess.run(["go", "build", "-o", target, package], cwd=HARNESS["REPO"], check=True)
         with scripted_model(state / "provider", output / "provider.log", chunk_delays_ms=[150, 250, 250]) as model:
             provider_id, model_id = model["model"].split("/", 1)
             model["providers"][provider_id]["models"][model_id]["capabilities"]["input"].append("image")
-            with server(binary, oracle["capture"], state / "daemon", output / "opencode.log",
+            with server(daemon.binary, daemon.settings, state / "daemon", output / "opencode.log",
                         "TUI attachments", model_config=model, prepare=prepare) as (port, directory, _):
-                evidence = {"oracle": oracle_id, "binary_sha256": sha256(binary),
-                            "executable_sha256": sha256(executable)}
-                evidence["mention"] = verify_mention(output / "mention", directory, executable, renderer, port)
+                evidence = terminal_evidence(daemon, executable)
+                evidence["mention"] = verify_mention(output / "mention", directory, executable, renderer, port, badge)
                 replacements = {str(directory): "/fixture/TUI attachments",
                                 directory.as_uri(): "file:///fixture/TUI%20attachments"}
                 report = output / "evidence.json"
                 report.write_text(json.dumps(normalize(evidence, replacements), indent=2) + "\n")
                 evidence["mention_wide"] = verify_mention(
-                    output / "mention-wide", directory, executable, renderer, port, wide=True)
+                    output / "mention-wide", directory, executable, renderer, port, badge, wide=True)
                 report.write_text(json.dumps(normalize(evidence, replacements), indent=2) + "\n")
                 evidence["clipboard"] = verify_clipboard(
-                    output / "clipboard", state, directory, executable, renderer, port, system)
+                    output / "clipboard", state, directory, executable, renderer, port, system, badge)
                 report.write_text(json.dumps(normalize(evidence, replacements), indent=2) + "\n")
     print(output)
 

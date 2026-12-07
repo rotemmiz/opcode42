@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a recorded native shell tool turn through the TUI on released OpenCode."""
+"""Verify a native shell tool turn against a pinned release or local V2 candidate."""
 
 import argparse
 import base64
@@ -8,7 +8,6 @@ import http.client
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import runpy
 import select
@@ -21,8 +20,9 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "conformance" / "rewrite"))
-from capture import PASSWORD, ROOT, install_binary, probe, sha256
-from capture_tui_bootstrap import ORACLE, server
+from capture import PASSWORD, probe, sha256
+from capture_tui_bootstrap import server, terminal_badge, terminal_evidence
+from v2_daemon import select_daemon
 
 SESSION = "ses_tui_native_tool"
 TITLE = "TUI native shell tool fixture"
@@ -80,7 +80,7 @@ def shell_provider(state, source, log_path):
 
 @contextmanager
 def record_events(port, output):
-    """Record the release's SSE independently of the TUI's own subscription."""
+    """Record the daemon's SSE independently of the TUI's own subscription."""
     ready, stop = Event(), Event()
     frames, errors = [], []
 
@@ -140,13 +140,13 @@ def request(port, path, method="GET", body=None, expected=200):
     return result.get("body")
 
 
-def capture_terminal(port, directory, output, executable, decoder):
+def capture_terminal(port, directory, output, executable, decoder, badge):
     def row_has_status(screen, status):
         return any(DESCRIPTION in line and status(line) for line in screen.splitlines())
 
     terminal = runpy.run_path(str(HERE / "capture-native-v2-load.py"))["terminal"]
     with terminal(output, directory, executable, decoder, port, SESSION) as term:
-        term.wait("released session attached", lambda: TITLE in term.screen and "V2 · 2.4.5" in term.screen)
+        term.wait("native session attached", lambda: TITLE in term.screen and badge in term.screen)
         term.send(PROMPT.encode() + b"\r")
         term.wait("running shell tool rendered", lambda: row_has_status(term.screen, lambda line:
                   any("\u2800" <= rune <= "\u28ff" for rune in line) or "running" in line.lower()))
@@ -161,7 +161,7 @@ def capture_terminal(port, directory, output, executable, decoder):
         term.capture("shell-completed")
 
 
-def verify_turn(port, directory, output, executable=None, decoder=None):
+def verify_turn(port, directory, output, executable, decoder, badge):
     path = f"/api/session/{SESSION}"
     created = request(port, "/api/session", "POST", {
         "id": SESSION, "title": TITLE, "location": {"directory": str(directory)},
@@ -172,7 +172,7 @@ def verify_turn(port, directory, output, executable=None, decoder=None):
         if executable is None:
             request(port, path + "/prompt", "POST", {"text": PROMPT})
         else:
-            capture_terminal(port, directory, output / "terminal", executable, decoder)
+            capture_terminal(port, directory, output / "terminal", executable, decoder, badge)
     request(port, f"/api/experimental/session/{SESSION}/wait", "POST", expected=204)
     details = request(port, path)["data"]
     assert details.get("outcome") == "succeeded", details
@@ -201,8 +201,9 @@ def verify_turn(port, directory, output, executable=None, decoder=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("oracle_file", type=Path, help="checksum-pinned OpenCode 2.4.5 archive or executable")
+    parser.add_argument("archive", type=Path, help="pinned OpenCode archive or candidate executable")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--candidate-config", type=Path, help="launch settings for a local daemon executable")
     parser.add_argument("--executable", type=Path, help="prebuilt Opcode TUI (default: build this checkout)")
     parser.add_argument("--provider-source", type=Path, default=REPO / "android" / "e2e" / "workspace-model" / "main.go",
                         help="Android shell fixture Go source supporting --events (PR #301)")
@@ -210,19 +211,15 @@ def main():
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
-    architecture = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
-    host = f"{platform.system().lower()}-{architecture}"
-    metadata = oracle["archives"].get(host)
-    if metadata is None:
-        parser.error(f"no OpenCode archive pinned for {host}")
     source = args.provider_source.resolve(strict=True)
     if b'flag.Bool("events"' not in source.read_bytes():
         parser.error("--provider-source must point to the Android PR #301 workspace-model source")
-    oracle_file = args.oracle_file.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="opcode42-tui-native-tool-") as tmp:
         state = Path(tmp).resolve()
-        binary = oracle_file if sha256(oracle_file) == metadata.get("binary_sha256") else install_binary(oracle_file, metadata, state)
+        try:
+            daemon = select_daemon(args.archive, args.candidate_config, state)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
         executable = decoder = None
         if not args.wire_only:
             executable = args.executable.resolve(strict=True) if args.executable else state / "opcode-tui"
@@ -232,12 +229,11 @@ def main():
             subprocess.run(["go", "build", "-o", decoder, "./tools/tui-shots/terminal-screen"],
                            cwd=REPO, env=GO_ENV, check=True)
         with shell_provider(state, source, output / "provider.log") as model:
-            with server(binary, oracle["capture"], state / "daemon", output / "opencode.log",
+            with server(daemon.binary, daemon.settings, state / "daemon", output / "opencode.log",
                         "TUI tool fixture", model_config=model) as (port, directory, _):
-                evidence = verify_turn(port, directory, output, executable, decoder)
-        evidence.update(oracle=ORACLE, binary_sha256=sha256(binary), provider_source_sha256=sha256(source))
-        if executable is not None:
-            evidence["executable_sha256"] = sha256(executable)
+                evidence = verify_turn(port, directory, output, executable, decoder, terminal_badge(daemon.settings))
+        evidence.update(daemon.evidence() if args.wire_only else terminal_evidence(daemon, executable),
+                        provider_source_sha256=sha256(source))
         (output / "evidence.json").write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + "\n")
     print(output)
 

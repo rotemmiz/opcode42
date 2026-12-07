@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Verify the real TUI URL picker and saved reconnect against a pinned V2 release."""
+"""Verify the real TUI URL picker and saved reconnect against a verified V2 daemon."""
 
 import argparse
 from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import platform
 import runpy
 import shutil
 import subprocess
@@ -19,15 +18,15 @@ import pexpect
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 HARNESS = runpy.run_path(str(HERE / "capture-native-v2-load.py"))
-REPO, ROOT = HARNESS["REPO"], HARNESS["ROOT"]
-ORACLE = HARNESS["ORACLE"]
+REPO = HARNESS["REPO"]
 PASSWORD = HARNESS["PASSWORD"]
 WRONG_PASSWORD = "wrong-disposable-fixture-password"
 SERVICE_TYPES = ("_http._tcp", "_opencode._tcp")
 AUTH_PROMPT = "Check the OpenCode server password"
 SESSION_TITLE = "Saved connect fixture"
 TRANSCRIPT = "Saved connect durable transcript"
-from capture_tui_bootstrap import seed_transcript
+from capture_tui_bootstrap import seed_transcript, terminal_badge, terminal_evidence
+from v2_daemon import select_daemon
 
 
 def isolated_environment(home):
@@ -66,9 +65,9 @@ def choose_url(term, endpoint):
     term.send(b"\r")
 
 
-def assert_connected(term):
-    term.wait("pinned V2 version and existing durable session visible",
-              lambda: "V2 · 2.4.5" in term.screen and SESSION_TITLE in term.screen and TRANSCRIPT in term.screen)
+def assert_connected(term, badge):
+    term.wait("verified V2 version and existing durable session visible",
+              lambda: badge in term.screen and SESSION_TITLE in term.screen and TRANSCRIPT in term.screen)
     assert "Daemon URL" not in term.screen, term.screen
     term.capture("authenticated-session")
 
@@ -83,7 +82,7 @@ def read_profile(home):
     return json.loads(data)
 
 
-def verify_picker(output, state, directory, executable, renderer, port):
+def verify_picker(output, state, directory, executable, renderer, port, badge):
     request = HARNESS["request"]
     configuration = request(port, "/api/location")
     transcript = seed_transcript(configuration["project"]["id"], str(directory))
@@ -98,7 +97,7 @@ def verify_picker(output, state, directory, executable, renderer, port):
         child_pid = term.child.pid
         term.wait("bad Basic password opened the focused password dialog",
                   lambda: AUTH_PROMPT in term.screen and "enter connect · esc cancel" in term.screen
-                  and "V2 · 2.4.5" not in term.screen)
+                  and "V2 · " not in term.screen)
         term.capture("authentication-rejected")
         assert "server_url" not in read_profile(home)
 
@@ -111,7 +110,7 @@ def verify_picker(output, state, directory, executable, renderer, port):
         assert PASSWORD not in term.screen, "password visible in the terminal"
         term.capture("masked-password")
         term.send(b"\r")
-        assert_connected(term)
+        assert_connected(term, badge)
         assert term.child.pid == child_pid
         assert read_profile(home)["server_url"] == endpoint
         term.raw.flush()
@@ -119,7 +118,7 @@ def verify_picker(output, state, directory, executable, renderer, port):
         assert not any(secret.encode() in raw for secret in (PASSWORD, WRONG_PASSWORD)), "password in PTY output"
 
     with terminal(output / "saved", home, directory, executable, renderer, PASSWORD) as term:
-        assert_connected(term)
+        assert_connected(term, badge)
         term.raw.flush()
         assert b"Daemon URL" not in (term.output / "terminal.raw").read_bytes()
         assert read_profile(home)["server_url"] == endpoint
@@ -166,31 +165,35 @@ def observe_mdns(binary, output, home, port):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="pinned OpenCode 2.4.5 archive")
+    parser.add_argument("archive", type=Path, help="pinned OpenCode archive or candidate executable")
+    parser.add_argument("--candidate-config", type=Path, help="launch settings for a local daemon executable")
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
-    machine = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
-    host = f"{platform.system().lower()}-{machine}"
-    if host not in oracle["archives"]:
-        parser.error(f"no release pinned for {host}")
     with tempfile.TemporaryDirectory(prefix="opcode42-tui-connect-") as temporary:
         state = Path(temporary).resolve()
-        binary = HARNESS["install_binary"](args.archive, oracle["archives"][host], state)
+        try:
+            daemon = select_daemon(args.archive, args.candidate_config, state)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
         executable, renderer = state / "opcode-tui", state / "terminal-screen"
         for target, package in ((executable, "./cmd/opcode-tui"), (renderer, "./tools/tui-shots/terminal-screen")):
             subprocess.run(["go", "build", "-o", target, package], cwd=REPO, check=True)
         with HARNESS["scripted_model"](state / "provider", output / "provider.log") as model:
-            with HARNESS["server"](binary, oracle["capture"], state / "daemon", output / "opencode.log",
+            with HARNESS["server"](daemon.binary, daemon.settings, state / "daemon", output / "opencode.log",
                                    "TUI connect fixture", model_config=model) as (port, directory, _):
-                evidence = {"oracle": ORACLE, "binary_sha256": HARNESS["sha256"](binary),
-                            "executable_sha256": HARNESS["sha256"](executable)}
-                evidence["mdns"] = observe_mdns(binary, output, state / "flags", port)
+                evidence = terminal_evidence(daemon, executable)
+                if args.candidate_config is None:
+                    evidence["mdns"] = observe_mdns(daemon.binary, output, state / "flags", port)
+                else:
+                    evidence["mdns"] = {"scope": "released OpenCode CLI flag and loopback advertisement observation",
+                                        "status": "pinned release only"}
                 report = output / "evidence.json"
                 report.write_text(json.dumps(evidence, indent=2) + "\n")
-                evidence["picker"] = verify_picker(output, state, directory, executable, renderer, port)
+                evidence["picker"] = verify_picker(
+                    output, state, directory, executable, renderer, port, terminal_badge(daemon.settings),
+                )
                 report.write_text(json.dumps(evidence, indent=2) + "\n")
     print(output)
 

@@ -8,7 +8,6 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import platform
 import pty
 import select
 import signal
@@ -24,8 +23,9 @@ REPO = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO / "conformance" / "rewrite"))
 sys.path.insert(0, str(REPO / "android" / "e2e"))
-from capture import PASSWORD, ROOT, install_binary, probe, sha256
-from v2_fixture import ORACLE, server
+from capture import PASSWORD, probe, sha256
+from v2_daemon import select_daemon
+from v2_fixture import server
 
 class Terminal:
     def __init__(self, executable, endpoint, directory, session, state, trace, renderer):
@@ -226,32 +226,29 @@ def capture(port, directory, temporary, output, exe, renderer):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("oracle_file", type=Path)
+    parser.add_argument("oracle_file", type=Path, help="pinned OpenCode archive or candidate executable")
     parser.add_argument("opcode_tui", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--candidate-config", type=Path, help="launch settings for a local daemon executable")
     args = parser.parse_args()
     exe = args.opcode_tui.resolve(strict=True)
-    archive = args.oracle_file.resolve(strict=True)
     args.output.mkdir(parents=True, exist_ok=True)
-    oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
-    arch = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
-    host = f"{platform.system().lower()}-{arch}"
-    metadata = oracle["archives"].get(host)
-    if metadata is None:
-        parser.error(f"no pinned release for {host}")
     with tempfile.TemporaryDirectory(prefix="opcode42-persistent-tui-") as tmp:
         temporary = Path(tmp).resolve()
-        binary = archive if sha256(archive) == metadata.get("binary_sha256") else install_binary(archive, metadata, temporary)
+        try:
+            daemon = select_daemon(args.oracle_file, args.candidate_config, temporary)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
         renderer = temporary / "terminal-screen"
         subprocess.run(["go", "build", "-o", renderer, "./tools/tui-shots/terminal-screen"], cwd=REPO, check=True)
-        with server(binary, oracle["capture"], temporary / "server", args.output / "daemon.log",
+        with server(daemon.binary, daemon.settings, temporary / "server", args.output / "daemon.log",
                     "Persistent terminal TUI λ") as (port, directory, _):
             try:
                 report = capture(port, directory, temporary, args.output, exe, renderer)
             finally:
                 response = probe(port, "POST", "/api/experimental/persistent-pty/shutdown", "opencode")
                 assert response["status"] in (204, 503)
-        report.update({"oracle": ORACLE, "binary_sha256": sha256(binary), "tui_sha256": sha256(exe)})
+        report.update({**daemon.evidence(), "tui_sha256": sha256(exe)})
         (args.output / "persistent-pty.json").write_text(json.dumps(report, indent=2) + "\n")
 
 

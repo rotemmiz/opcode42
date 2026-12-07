@@ -9,7 +9,6 @@ import getpass
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import runpy
 import shlex
@@ -26,8 +25,9 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO / "conformance" / "rewrite"))
-from capture import PASSWORD, install_binary, probe, sha256
-from capture_tui_bootstrap import ORACLE, ROOT, normalize, seed_transcript, server, scripted_model
+from capture import PASSWORD
+from capture_tui_bootstrap import normalize, seed_transcript, server, scripted_model, terminal_badge, terminal_evidence
+from v2_daemon import select_daemon
 
 LOAD = runpy.run_path(str(HERE / "capture-native-v2-load.py"))
 Terminal = LOAD["Terminal"]
@@ -78,7 +78,7 @@ def terminal(output, directory, executable, renderer, port, session, *, settings
             render.terminate()
 
 
-def verify_editor(output, directory, executable, renderer, port):
+def verify_editor(output, directory, executable, renderer, port, badge):
     session, title = "ses_tui_editor_fixture", "TUI editor fixture"
     create_session(port, directory, session, title)
     editor = directory.parent / "fixture-editor"
@@ -94,7 +94,7 @@ printf '%s\\n%s\\n' "$edited" {shlex.quote(EDIT_SECOND)} > "$1"
     editor.chmod(0o700)
     settings = {"VISUAL": str(editor), "EDITOR": str(editor), "OPCODE_EDITOR_WITNESS": str(witness)}
     with terminal(output, directory, executable, renderer, port, session, settings=settings) as term:
-        term.wait("editor fixture session attached", lambda: title in term.screen and "V2 · 2.4.5" in term.screen)
+        term.wait("editor fixture session attached", lambda: title in term.screen and badge in term.screen)
         term.send(EDIT_STAGED.encode())
         term.wait("original draft in the composer", lambda: EDIT_STAGED in term.screen)
         term.capture("staged-draft")
@@ -212,7 +212,7 @@ def select_mouse_mode(term, action, state):
               and "Search  " + query not in term.screen)
 
 
-def verify_mouse(output, directory, executable, renderer, port):
+def verify_mouse(output, directory, executable, renderer, port, badge):
     session = "ses_tui_mouse_fixture"
     mouse_seed(port, directory, session)
     output.mkdir()
@@ -225,7 +225,7 @@ def verify_mouse(output, directory, executable, renderer, port):
     for rows, cols in sizes:
         path = output / f"{cols}x{rows}"
         with terminal(path, directory, executable, renderer, port, session, settings=color) as term:
-            term.wait("tail visible on attach", lambda: TAIL in term.screen and "V2 · 2.4.5" in term.screen)
+            term.wait("tail visible on attach", lambda: TAIL in term.screen and badge in term.screen)
             if term.size != (rows, cols):
                 frame = term.resize(rows, cols)
                 term.wait("resized transcript and tail visible", lambda: term.frame > frame and TAIL in term.screen)
@@ -274,7 +274,7 @@ def verify_mouse_copy(term, *, clipboard_enabled=True):
     term.capture("copied" if clipboard_enabled else "copy-disabled")
 
 
-def verify_terminal_selection(output, directory, executable, renderer, port):
+def verify_terminal_selection(output, directory, executable, renderer, port, badge):
     session = "ses_tui_screen_selection"
     mouse_seed(port, directory, session)
     with tempfile.TemporaryDirectory(prefix="ocr-screen-", dir="/private/tmp") as temporary:
@@ -288,7 +288,7 @@ def verify_terminal_selection(output, directory, executable, renderer, port):
         try:
             with terminal(output, directory, executable, renderer, port, session,
                           settings=settings, wrapper=wrapper) as term:
-                term.wait("live transcript visible in Screen", lambda: TAIL in term.screen and "V2 · 2.4.5" in term.screen)
+                term.wait("live transcript visible in Screen", lambda: TAIL in term.screen and badge in term.screen)
                 term.send(b"\x01[")
                 term.wait("Screen's visual copy mode opened", lambda: "Copy mode" in term.screen)
                 term.send(b"?" + TAIL.encode() + b"\r")
@@ -362,13 +362,13 @@ AllowUsers {username}
     log.write_text(log.read_text().replace(username, "fixture-user").replace(str(root), "/fixture/ssh"))
 
 
-def verify_ssh(output, directory, executable, renderer, port, ssh):
+def verify_ssh(output, directory, executable, renderer, port, ssh, badge):
     session, title = "ses_tui_ssh_fixture", "TUI loopback SSH fixture"
     create_session(port, directory, session, title)
     scope = urlencode({"location[directory]": str(directory)})
     marker = "LOOPBACK SSH NATIVE SHELL"
     with terminal(output, directory, executable, renderer, port, session, ssh=ssh) as term:
-        term.wait("TUI attached through a real SSH controlling tty", lambda: title in term.screen and "V2 · 2.4.5" in term.screen)
+        term.wait("TUI attached through a real SSH controlling tty", lambda: title in term.screen and badge in term.screen)
         term.send(b"\x18`")
         term.wait("native shell through SSH is ready", lambda: "terminal" in term.screen and "connecting" not in term.screen)
         term.send(b"printf 'LOOPBACK SSH %s\\n' 'NATIVE SHELL'; stty size\r")
@@ -390,20 +390,20 @@ def verify_ssh(output, directory, executable, renderer, port, ssh):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path, help="pinned OpenCode 2.4.5 archive")
+    parser.add_argument("archive", type=Path, help="pinned OpenCode archive or candidate executable")
+    parser.add_argument("--candidate-config", type=Path, help="launch settings for a local daemon executable")
     parser.add_argument("output", type=Path)
     parser.add_argument("--journey", choices=("all", "editor", "mouse", "selection", "ssh"), default="all")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
-    machine = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
-    host = f"{platform.system().lower()}-{machine}"
-    if host not in oracle["archives"]:
-        parser.error(f"no released archive pinned for {host}")
     with tempfile.TemporaryDirectory(prefix="opcode42-tui-editor-mouse-") as temp:
         state = Path(temp).resolve()
-        binary = install_binary(args.archive, oracle["archives"][host], state)
+        try:
+            daemon = select_daemon(args.archive, args.candidate_config, state)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        badge = terminal_badge(daemon.settings)
         executable, renderer = state / "opcode-tui", state / "terminal-screen"
         subprocess.run(["go", "build", "-o", executable, "./cmd/opcode-tui"], cwd=REPO, check=True)
         subprocess.run(["go", "build", "-o", renderer, "./tools/tui-shots/terminal-screen"], cwd=REPO, check=True)
@@ -414,28 +414,28 @@ def main():
             return directory
 
         with scripted_model(state / "provider", output / "provider.log", chunk_delays_ms=[150, 600, 600]) as model:
-            with server(binary, oracle["capture"], state / "daemon", output / "opencode.log",
+            with server(daemon.binary, daemon.settings, state / "daemon", output / "opencode.log",
                         "TUI acceptance fixture", model_config=model, prepare=prepare) as (port, directory, _):
-                evidence = {"oracle": ORACLE, "binary_sha256": sha256(binary), "executable_sha256": sha256(executable)}
+                evidence = terminal_evidence(daemon, executable)
 
                 def save():
                     record = normalize(evidence, {str(directory): "/fixture/TUI acceptance"})
                     (output / "evidence.json").write_text(json.dumps(record, indent=2) + "\n")
 
                 if args.journey in {"all", "editor"}:
-                    evidence["editor"] = verify_editor(output / "editor", directory, executable, renderer, port)
+                    evidence["editor"] = verify_editor(output / "editor", directory, executable, renderer, port, badge)
                     save()
                 if args.journey in {"all", "mouse"}:
-                    evidence["mouse"] = verify_mouse(output / "mouse", directory, executable, renderer, port)
+                    evidence["mouse"] = verify_mouse(output / "mouse", directory, executable, renderer, port, badge)
                     save()
                 if args.journey in {"all", "selection"}:
                     evidence["selection"] = verify_terminal_selection(
-                        output / "selection", directory, executable, renderer, port,
+                        output / "selection", directory, executable, renderer, port, badge,
                     )
                     save()
                 if args.journey in {"all", "ssh"}:
                     with loopback_ssh(state / "ssh", output / "sshd.log") as ssh:
-                        evidence["ssh"] = verify_ssh(output / "ssh", directory, executable, renderer, port, ssh)
+                        evidence["ssh"] = verify_ssh(output / "ssh", directory, executable, renderer, port, ssh, badge)
                     save()
     print(output)
 
