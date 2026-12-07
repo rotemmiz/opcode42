@@ -86,7 +86,7 @@ def git(workspace, *arguments, index=None):
     if index is not None:
         env["GIT_INDEX_FILE"] = str(index)
     return subprocess.run(
-        ["git", *arguments], cwd=workspace, env=env, check=True,
+        ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", *arguments], cwd=workspace, env=env, check=True,
         capture_output=True, timeout=10, umask=0o022,
     ).stdout
 
