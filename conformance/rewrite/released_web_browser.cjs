@@ -74,12 +74,24 @@ async function exercise(page, context, settings) {
 
   const composer = page.getByRole("textbox", { name: "Prompt", exact: true });
   await page.getByRole("button", { name: new RegExp(settings.project) }).waitFor();
-  const admitted = page.waitForResponse(response =>
-    shape(response.request()) === "/api/session/:id/prompt" && response.request().method() === "POST" && response.ok()
-  );
+  if (settings.image) {
+    await page.getByRole("button", { name: "Add images and files", exact: true }).click();
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByRole("menuitem", { name: /Images and files/ }).click(),
+    ]);
+    await chooser.setFiles(settings.image);
+    const name = path.basename(settings.image);
+    await page.getByRole("main")
+      .locator(`[alt="${name}"], [aria-label*="${name}"], [title="${name}"]`).first().waitFor();
+  }
   await composer.fill(settings.prompt);
-  await composer.press("Enter");
-  const admission = await admitted;
+  const [admission] = await Promise.all([
+    page.waitForResponse(response =>
+      shape(response.request()) === "/api/session/:id/prompt" && response.request().method() === "POST" && response.ok()
+    ),
+    composer.press("Enter"),
+  ]);
   assert.equal(admission.status(), 200);
   const session = new URL(admission.url()).pathname.split("/")[3];
   assert.match(session, /^ses_[A-Za-z0-9]+$/);
@@ -94,6 +106,20 @@ async function exercise(page, context, settings) {
   assert.equal(new URL(page.url()).pathname, sessionPath);
   await transcript.getByText(settings.prompt, { exact: true }).waitFor();
   await transcript.getByText(settings.reply, { exact: true }).waitFor();
+  let imageEvidence;
+  if (settings.image) {
+    const image = transcript.getByAltText(path.basename(settings.image), { exact: true });
+    await image.waitFor();
+    const rendered = await image.evaluate(async node => {
+      await node.decode();
+      return { source: node.src, width: node.naturalWidth, height: node.naturalHeight };
+    });
+    const prefix = "data:image/png;base64,";
+    assert(rendered.source.startsWith(prefix));
+    const renderedHash = sha256(Buffer.from(rendered.source.slice(prefix.length), "base64"));
+    assert.equal(renderedHash, sha256(fs.readFileSync(settings.image)));
+    imageEvidence = { width: rendered.width, height: rendered.height, sha256: renderedHash };
+  }
   await page.screenshot({ path: path.join(settings.output, "transcript.png") });
 
   const deepAsset = await requireReleasedAsset(settings.referenceOrigin, reopen, "/");
@@ -116,6 +142,7 @@ async function exercise(page, context, settings) {
     deep_route_asset: deepAsset, verified_asset_responses: assetResponses.length,
     assets: assetEvidence.sort((a, b) => a.path.localeCompare(b.path)),
     observed_statuses: [...new Set(traffic.map(row => `${row.method} ${row.path} ${row.status}`))].sort(),
+    ...(imageEvidence && { reloaded_image: imageEvidence }),
     screenshot: "transcript.png",
   };
 }
