@@ -75,8 +75,14 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  goreleaser:
+  android-smoke:
     needs: android-sign
+    uses: ./.github/workflows/android-e2e.yml
+    with:
+      signed_apk_artifact: android-release-apk
+
+  goreleaser:
+    needs: android-smoke
     runs-on: ubuntu-latest
     permissions:
       contents: write

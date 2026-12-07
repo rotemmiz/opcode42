@@ -160,17 +160,4 @@ jobs:
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
       - name: Verify Android release packaging with a disposable signer
         working-directory: .
-        run: |
-          unsigned="$RUNNER_TEMP/app-release-unsigned.apk"
-          bash scripts/build-android-release.sh assemble v0.0.1-ci 1 "$unsigned"
-          test_keystore=$(mktemp -d)
-          trap 'rm -rf -- "$test_keystore"' EXIT
-          export ANDROID_RELEASE_KEY_ALIAS=packaging-fixture
-          export ANDROID_RELEASE_STORE_PASSWORD=packaging-fixture-password
-          export ANDROID_RELEASE_KEY_PASSWORD="$ANDROID_RELEASE_STORE_PASSWORD"
-          keytool -genkeypair -storetype PKCS12 -keystore "$test_keystore/fixture.p12" \
-            -alias "$ANDROID_RELEASE_KEY_ALIAS" -storepass:env ANDROID_RELEASE_STORE_PASSWORD \
-            -keyalg RSA -keysize 2048 -validity 5 -dname 'CN=Opcode42 Packaging Fixture'
-          ANDROID_RELEASE_KEYSTORE_BASE64=$(base64 < "$test_keystore/fixture.p12")
-          export ANDROID_RELEASE_KEYSTORE_BASE64
-          bash scripts/build-android-release.sh sign v0.0.1-ci 1 "$unsigned" "$RUNNER_TEMP/android-packaging-check"
+        run: bash scripts/build-android-release-fixture.sh v0.0.1-ci 1 "$RUNNER_TEMP/android-packaging-check"
