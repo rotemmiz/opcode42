@@ -190,9 +190,9 @@ jobs:
         run: ./gradlew assembleDebug --no-daemon --stacktrace
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
-      - name: Test Android release push config parser
+      - name: Test Android release push config and smoke runner
         working-directory: .
-        run: python3 -m unittest discover -s scripts -p test_android_release_push_config.py
+        run: python3 -B -m unittest discover -s scripts -p 'test_android_release_*.py'
       - name: Verify Android release packaging with push configured
         working-directory: .
         env:

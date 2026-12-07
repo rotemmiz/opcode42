@@ -168,9 +168,31 @@ provides repeatable large-font and keyboard evidence alongside this pass.
 
 ## Firebase delivery
 
-Use a Google Play Services handset with Android notification permission.
-Build the normal debug APK with the private test Firebase and HTTPS relay
-configuration from [Android build instructions](../BUILD.md#v2-push-notifications).
+Use a dedicated, unlocked handset with Google Play Services and only its
+default Android user. For signed release acceptance, use an APK built with the
+Firebase client for `dev.opcode42.app` and a configured test relay. Follow
+the [release configuration instructions](../BUILD.md#v2-push-notifications)
+and build the separate instrumentation driver from the tested revision.
+
+```sh
+(cd android && ./gradlew -PandroidE2e=true :app:assembleDebug :app:assembleDebugAndroidTest)
+python3 scripts/android-release-smoke.py "$signed_apk" "$oracle" "$results" \
+  --serial "$serial" --version-name "$version_name" --version-code "$version_code" --physical-push
+```
+
+Use a fresh results path and a handset without Opcode42 or its test driver
+installed. The runner installs the separate driver and signed APK, grants
+notification permission, and starts an authenticated, isolated OpenCode
+fixture. It verifies native registration, a notification delivered while the
+APK is backgrounded, the deep link to the seeded session, a silent clear, and
+revocation. On exit it removes its temporary ADB mapping and apps. Keep the
+relay's acceptance timestamps alongside the test evidence and omit tokens,
+callback URLs, and ciphertext.
+
+### Manual verification
+
+For a normal debug build, use the private test Firebase and HTTPS relay
+configuration from the [Android build instructions](../BUILD.md#v2-push-notifications).
 The test Firebase Android app must match `dev.opcode42.app.debug`. The app
 provisions with JSON `deviceID`, `token`, and `platform`. The relay must
 accept that request under the test configuration and forward the unchanged
