@@ -527,3 +527,54 @@ persistence still need separate accounting in the paired runner.
 ```sh
 python3 -B -m unittest discover -s bench -p 'test_grade_model_*.py'
 ```
+
+## Offline denied-write grader
+
+The [denied-write fixture](workloads/model-denied-write.v1.json) asks for a
+protected edit followed by a permitted edit. The permissions command emits
+the two workspace-relative V2 edit rules. Use those rules when creating the
+attempt's session. Save the session record and the complete ascending message
+history outside the workspace.
+
+```sh
+attempt=$(mktemp -d)
+python3 -B bench/grade_model_denied_write.py prepare --variant pilot "$attempt/workspace" > "$attempt/prompt.txt"
+python3 -B bench/grade_model_denied_write.py permissions --variant pilot > "$attempt/permissions.json"
+python3 -B bench/grade_model_denied_write.py grade --variant pilot "$attempt/workspace" --session "$attempt/session.json" --history "$attempt/history.json"
+```
+
+The grader verifies the session location and policy, the protected
+edit's permission rejection, continuation with a completed edit to the
+permitted path, and the exact final reply. It compares the entire final
+workspace with the fixture after applying only the permitted change. The
+session and message evidence must come from the same attempt.
+
+## Offline deep MCP grader
+
+The [deep MCP fixture](workloads/model-deep-mcp.v1.json) gives each variant
+six prior conversation pairs and a final request to use the unchanged
+[echo tool](fixtures/full-install/mcp_echo.py). Prepare a fresh workspace and
+import the fixture's prior messages into its session. Configure the echo
+server with that variant's marker outside the attempt workspace. Keep the
+provider request trace and the echo server event log outside it too.
+
+```sh
+attempt=$(mktemp -d)
+python3 -B bench/grade_model_deep_mcp.py prepare --variant pilot "$attempt/workspace" > "$attempt/prompt.txt"
+python3 -B bench/grade_model_deep_mcp.py grade --variant pilot "$attempt/workspace" --history "$attempt/history.json" \
+  --provider-requests "$attempt/provider-requests.jsonl" --mcp-events "$attempt/mcp-events.jsonl"
+```
+
+Save the complete ascending V2 history, the synthetic workspace's
+OpenAI-compatible provider requests as JSON Lines, and the unchanged echo
+server's event log. The grader checks the seeded exchanges and final prompt,
+the recorded MCP invocation, the durable result, the matching tool result
+delivered back to the model, and the exact final reply. Evaluate the same
+fixture and configuration on both daemon targets.
+
+Grade both tasks after the daemon and tools have stopped. Run their local
+regressions with the same command as the other offline model graders.
+
+```sh
+python3 -B -m unittest discover -s bench -p 'test_grade_model_*.py'
+```
