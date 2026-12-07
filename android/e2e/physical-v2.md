@@ -130,6 +130,32 @@ DNS-SD stopped. Keep `connections` local.
 
 ## Live dictation and TalkBack
 
+For the guided handset run, use an unlocked Android API 30 or newer handset
+with an English keyboard voice input service, app speech recognition, and
+TalkBack with its default gestures. Open a host terminal with someone at the
+handset.
+
+```sh
+ANDROID_SERIAL="$serial" ANDROID_E2E_V2_ORACLE="$oracle" ANDROID_E2E_RECORD=1 \
+  scripts/android-e2e.sh v2-dictation
+```
+
+Follow the prompts for the keyboard microphone, the app microphone, and the
+TalkBack swipes and double tap. Speak the phrases shown in the terminal. Answer
+`heard` only after using both microphones and hearing TalkBack announce Attach
+file, the composer, and Send. The test checks the recognized drafts, verifies
+actual accessibility focus, and reads both submitted messages from their
+separate V2 session histories.
+
+The results include `physical-usability.json`, the operator confirmation,
+the APK and pinned server identities, and the instrumentation log. Screen
+recording captures the visual interaction. The operator confirmation records
+what was heard. The runner restores the system settings it changes and revokes
+microphone permission from the isolated test app. Record the keyboard, speech
+recognizer, and TalkBack versions with the results.
+
+### Manual verification
+
 Start a scripted turn fixture and connect directly to its disposable reverse
 mapping.
 

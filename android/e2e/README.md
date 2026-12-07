@@ -54,7 +54,10 @@ Use `scripts/android-e2e.sh v2-persistent-pty` for the session-owned terminal on
 
 Use `scripts/android-e2e.sh v2-push` with the same environment to verify Android's notification shade, tap, and clear behavior. The APK replays the encrypted permission and silent clear captured from OpenCode 2.4.5 into its production delivery code using a synthetic test-only registration. Tapping the posted notification opens the matching transcript on the saved server that received it, even while a different server with the same session ID is active. Back opens a fresh draft on the notification's server. The test also clears a posted update and verifies that earlier copies stay suppressed after recreating the delivery handler. The host [capture recipe](../../conformance/rewrite/capture_android_push.py) verifies release callback delivery over trusted loopback HTTPS. The device replay uses no FCM project or external relay.
 
-Use the [physical-device runbook](physical-v2.md) for LAN discovery, live dictation, spoken TalkBack and native Firebase delivery.
+Use the [physical-device runbook](physical-v2.md) for LAN discovery, live
+dictation, spoken TalkBack, and native Firebase delivery. The
+`v2-dictation` selector guides both microphone paths and the spoken TalkBack
+check on a dedicated handset.
 
 On a dedicated Android API 34 or newer emulator, run `scripts/android-e2e.sh v2-discovery`
 with its `ANDROID_SERIAL` and the pinned release archive or a V2 candidate.
