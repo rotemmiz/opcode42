@@ -162,7 +162,7 @@ class ChatResponseUsage(unittest.TestCase):
 
     def test_rejected_predictions_can_make_visible_output_unknown(self):
         usage = wire_usage(8, 10, 18, cached=2, reasoning=3)
-        for rejected, visible in ((0, 7), (4, None)):
+        for rejected, visible in ((0, 7), (4, None), (None, None)):
             with self.subTest(rejected=rejected):
                 usage["completion_tokens_details"]["rejected_prediction_tokens"] = rejected
                 body = sse_record(FINISH) + sse_record(usage_event(usage)) + DONE
