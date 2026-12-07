@@ -1,5 +1,8 @@
+import base64
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import replace
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 import tempfile
@@ -8,8 +11,11 @@ from urllib.parse import parse_qs, urlsplit
 
 from run_paired_model_fixtures import digest_settings, effective_settings, freeze_plan
 from model_pair_cases import build_case
-from model_pair_provider import InvalidRequest, MODEL_ID, ModelStep, call_id, verify_stage
+from model_pair_provider import (
+    COMPLETIONS, INPUT_TOKENS, OUTPUT_TOKENS, InvalidRequest, MODEL_ID, ModelStep, call_id, scripted_provider, verify_stage,
+)
 from model_pair_session import PAGE_SIZE, collect_history
+from model_provider_usage import read_usage_journal, response_record
 
 
 class FrozenPlanTests(unittest.TestCase):
@@ -166,6 +172,61 @@ class ProviderStageTests(unittest.TestCase):
         self.initial["tools"][0]["function"]["parameters"]["properties"]["path"]["type"] = "integer"
         with self.assertRaisesRegex(InvalidRequest, "advertised type"):
             verify_stage(self.initial, self.prefix, self.steps, 0)
+
+
+class ProviderWireJournalTests(unittest.TestCase):
+    def test_rejection_and_success_journal_match_exact_http_response_bytes(self):
+        with tempfile.TemporaryDirectory() as scratch, ExitStack() as stack:
+            evidence = Path(scratch)
+            try:
+                trace = stack.enter_context(scripted_provider("Begin", [], [], "Done", evidence))
+            except PermissionError:
+                self.skipTest("loopback sockets are unavailable in this sandbox")
+            address = urlsplit(trace.base_url)
+            self.assertEqual(address.hostname, "127.0.0.1")
+            wire = []
+            for model in ("wrong-model", MODEL_ID):
+                request = {"model": model, "stream": True, "messages": [{"role": "user", "content": "Begin"}]}
+                connection = HTTPConnection(address.hostname, address.port, timeout=3)
+                try:
+                    connection.request("POST", COMPLETIONS, json.dumps(request), {"Content-Type": "application/json"})
+                    response = connection.getresponse()
+                    wire.append((response.status, response.getheader("Content-Type"), response.read()))
+                finally:
+                    connection.close()
+            stack.close()
+
+            self.assertEqual(trace.round_trips, 2)
+            self.assertTrue(trace.completed)
+            self.assertEqual(len(trace.errors), 1)
+            self.assertEqual([(status, media) for status, media, _ in wire], [
+                (400, "application/json"), (200, "text/event-stream"),
+            ])
+            journal = (evidence / "provider-responses.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(journal), len(wire))
+            for index, (line, response) in enumerate(zip(journal, wire), 1):
+                record = json.loads(line)
+                self.assertEqual(record["request"], index)
+                self.assertIs(record["body_complete"], True)
+                self.assertEqual((record["status"], record["content_type"], base64.b64decode(record["body_base64"])),
+                                 response)
+
+            report = read_usage_journal(journal, trace.round_trips)
+            self.assertEqual(report["round_trips"], 2)
+            self.assertEqual([receipt["outcome"] for receipt in report["receipts"]], ["http_failure", "completed"])
+            self.assertEqual(report["coverage"]["provider_total"], 1)
+            self.assertEqual(report["observed_subtotal"]["provider_total"], INPUT_TOKENS + OUTPUT_TOKENS)
+            self.assertIsNone(report["usage"]["provider_total"])
+
+    def test_journal_rejects_omitted_and_duplicated_entries(self):
+        first, second = [json.dumps(response_record(index, 400, "application/json", b"{}", True))
+                         for index in (1, 2)]
+        with self.assertRaisesRegex(ValueError, "missing request receipts"):
+            read_usage_journal([first], 2)
+        with self.assertRaisesRegex(ValueError, "unexpected request index"):
+            read_usage_journal([first, first], 2)
+        with self.assertRaisesRegex(ValueError, "unexpected request index"):
+            read_usage_journal([second], 2)
 
 
 if __name__ == "__main__":

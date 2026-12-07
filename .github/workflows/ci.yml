@@ -42,6 +42,7 @@ jobs:
       - name: Test paired model accounting and runner
         run: |
           python3 -B -m unittest discover -s bench -p test_report_v2_model_evaluation.py
+          python3 -B -m unittest discover -s bench -p test_model_provider_usage.py
           python3 -B -m unittest discover -s bench -p test_run_paired_model_fixtures.py
 
       - name: Cache the pinned Python repair image

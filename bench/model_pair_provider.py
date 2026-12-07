@@ -10,6 +10,8 @@ import threading
 import time
 from typing import Callable
 
+from model_provider_usage import parse_json, response_record
+
 
 MODEL_ID = "scripted"
 COMPLETIONS = "/v1/chat/completions"
@@ -18,7 +20,13 @@ MAX_REQUESTS = 64
 IO_TIMEOUT = 5
 INPUT_TOKENS = 80
 OUTPUT_TOKENS = 12
-BUCKETS = ("input_uncached", "output_visible", "reasoning", "cache_read", "cache_write", "provider_total")
+FIXTURE_USAGE = {
+    "prompt_tokens": INPUT_TOKENS,
+    "prompt_tokens_details": {"cached_tokens": 0},
+    "completion_tokens": OUTPUT_TOKENS,
+    "completion_tokens_details": {"reasoning_tokens": 0},
+    "total_tokens": INPUT_TOKENS + OUTPUT_TOKENS,
+}
 
 
 @dataclass(frozen=True)
@@ -37,16 +45,6 @@ class ProviderTrace:
     replies: int = 0
     completed: bool = False
     retries: int = 0
-    usage: dict = field(default_factory=lambda: dict.fromkeys(BUCKETS, 0))
-
-    def sent_usage(self):
-        if self.usage["provider_total"] is not None:
-            self.usage["input_uncached"] += INPUT_TOKENS
-            self.usage["output_visible"] += OUTPUT_TOKENS
-            self.usage["provider_total"] += INPUT_TOKENS + OUTPUT_TOKENS
-
-    def incomplete_usage(self):
-        self.usage.update(dict.fromkeys(BUCKETS))
 
 
 class InvalidRequest(ValueError):
@@ -56,20 +54,6 @@ class InvalidRequest(ValueError):
 def require(condition, message):
     if not condition:
         raise InvalidRequest(message)
-
-
-def unique_object(fields):
-    result = dict(fields)
-    require(len(result) == len(fields), "duplicate JSON object key")
-    return result
-
-
-def invalid_number(_):
-    raise ValueError("nonfinite JSON number")
-
-
-def parse_json(value):
-    return json.loads(value, object_pairs_hook=unique_object, parse_constant=invalid_number)
 
 
 def text_content(message):
@@ -191,8 +175,7 @@ def response_frames(stage, steps, reply):
         {**base, "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]},
         {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
         {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
-        {**base, "choices": [], "usage": {"prompt_tokens": INPUT_TOKENS, "completion_tokens": OUTPUT_TOKENS,
-                                         "total_tokens": INPUT_TOKENS + OUTPUT_TOKENS}},
+        {**base, "choices": [], "usage": FIXTURE_USAGE},
         "[DONE]",
     ]
 
@@ -260,8 +243,7 @@ def scripted_provider(prompt, history, steps, reply, evidence_dir):
         def do_POST(self):
             nonlocal frontier
             trace.round_trips += 1
-            stage = None
-            frames = []
+            stage, frames = None, []
             try:
                 require(trace.round_trips <= MAX_REQUESTS, "scripted provider request limit exceeded")
                 request = self.read_request()
@@ -277,38 +259,38 @@ def scripted_provider(prompt, history, steps, reply, evidence_dir):
                 # arguments, request headers, or unexpected results into error logs.
                 reason = str(error) if isinstance(error, InvalidRequest) else type(error).__name__
                 trace.errors.append(f"request {trace.round_trips}: rejected ({reason})")
-                append_record(responses, {"request": trace.round_trips, "status": 400, "stage": stage,
-                                          "frames": frames, "dispatched": False})
-                try:
-                    self.send_error(400, "Scripted provider rejected the request")
-                except OSError:
-                    pass
+                self.dispatch(400, "application/json", b'{"error":"Scripted provider rejected the request"}',
+                              stage, frames)
                 return
 
             body = "".join(f"data: {frame if frame == '[DONE]' else json.dumps(frame)}\n\n"
                            for frame in frames).encode()
-            dispatched = False
-            try:
-                self.connection.settimeout(IO_TIMEOUT)
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                self.wfile.flush()
-                dispatched = True
-                trace.sent_usage()
+            if self.dispatch(200, "text/event-stream", body, stage, frames):
                 trace.replies += 1
                 if stage == len(steps):
                     trace.completed = True
                 else:
                     frontier = max(frontier, stage + 1)
+
+        def dispatch(self, status, content_type, body, stage, frames):
+            complete = False
+            try:
+                self.connection.settimeout(IO_TIMEOUT)
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                complete = True
             except OSError as error:
-                trace.incomplete_usage()
                 trace.errors.append(f"request {trace.round_trips}: response not dispatched ({type(error).__name__})")
             finally:
-                append_record(responses, {"request": trace.round_trips, "status": 200, "stage": stage,
-                                          "frames": frames, "dispatched": dispatched})
+                # sendall cannot report a partial prefix after a socket failure.
+                record = response_record(trace.round_trips, status, content_type, body if complete else b"", complete)
+                append_record(responses, {**record, "stage": stage, "frames": frames,
+                                          "dispatched": status == 200 and complete})
+            return complete
 
     with (evidence_dir / "provider-requests.jsonl").open("w", encoding="utf-8") as requests, (
         evidence_dir / "provider-responses.jsonl"

@@ -682,16 +682,25 @@ Use repeated task options to select specific cases. The runner freezes the
 plan before any attempt, alternates the first target, and verifies the
 authenticated build, model selection, session rules, admitted prompt, and
 observed provider request options. It saves the complete paged history,
-provider requests and dispatched response frames, grader outputs, and a
-journal of every attempt. The paired ledger and report include failure and
-timeout outcomes. The require-all-solved flag controls the exit status after
-saving the complete report.
+provider requests and responses, grader outputs, and a journal of every
+attempt. The paired ledger and report include failure and timeout outcomes.
+The require-all-solved flag controls the exit status after saving the full
+report.
 
-The provider scripts every tool argument and answer. Token counts are
-scripted usage and spend is zero for the local provider. These results test
-execution, evidence and grading across the full path. Real-model runs need a
-provider capture path and approved settings and budget.
+Each response journal entry holds the body bytes in base64 after a successful
+local write. The runner replays these entries in order and saves per-response
+usage, observed subtotals, and coverage in `provider-summary.json`. The
+parser accounts for complete Chat Completions JSON replies or the final usage
+event of a complete SSE stream. Cache reads and reasoning are subsets of the
+wire prompt and completion totals. The attempt ledger carries a total for a
+dimension only when every request reported that dimension, so an interrupted
+stream or HTTP error can leave some usage unknown even after a successful retry.
+
+The loopback provider scripts every tool argument, answer, and reported token
+count. These local runs have zero spend. Metered runs still need an upstream
+recorder, approved settings and a budget, and their own cost source.
 
 ```sh
 python3 -B -m unittest discover -s bench -p test_run_paired_model_fixtures.py
+python3 -B -m unittest discover -s bench -p test_model_provider_usage.py
 ```
