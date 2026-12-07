@@ -9,10 +9,12 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import stat
 import struct
 import subprocess
 import threading
 import time
+from urllib.parse import urlencode
 
 ASSETS = Path("/opt/desktop-fixture")
 EVIDENCE = Path("/evidence")
@@ -27,7 +29,10 @@ SESSION_TITLE = "Opcode42 Remote Fixture Seed"
 SERVER_NAME = "Opcode42 Remote Control"
 LOOPBACK = "127.0.0.1"
 REMOTE_PORT, MODEL_PORT = 44971, 44972
+GUI_SERVICE_PORT = 44973
 DISPLAY = ":94"
+GUI_PLUGIN = ASSETS / "desktop-gui-rpc"
+GUI_PLUGIN_ID = "opcode42-desktop-gui-rpc-fixture"
 
 
 def run(*args, **kwargs):
@@ -159,7 +164,7 @@ def load_sidecar_registration():
         return None
 
 
-def bundled_sidecar(binary_version, remote_pid):
+def registered_sidecar(binary_version, remote_pid=None, prestarted=None):
     registration = wait_for(load_sidecar_registration, "The native desktop did not register its bundled sidecar")
     verify(re.fullmatch(r"http://127\.0\.0\.1:\d+", registration["url"]), "The sidecar URL was not loopback")
     port = int(registration["url"].rpartition(":")[2])
@@ -173,8 +178,15 @@ def bundled_sidecar(binary_version, remote_pid):
         capture_output=True, text=True,
     ).stdout.strip())
     evidence["binary_sha256"] = sha256(deployed)
-    verify(deployed.is_relative_to(DESKTOP_ROOT / "desktop/cli") and evidence["binary_sha256"] == sha256(CLI),
-           "The sidecar did not run the CLI bundled with the pinned package")
+    if prestarted is None:
+        verify(deployed.is_relative_to(DESKTOP_ROOT / "desktop/cli") and evidence["binary_sha256"] == sha256(CLI),
+               "The sidecar did not run the CLI bundled with the pinned package")
+        evidence["source"] = "desktop-bundled-cli"
+    else:
+        pid, executable = prestarted
+        verify(process_id == pid and port == GUI_SERVICE_PORT and deployed == executable,
+               "The desktop did not adopt the prestarted managed daemon")
+        evidence["source"] = "prestarted-managed-service"
     return evidence, registration["password"]
 
 
@@ -424,11 +436,13 @@ def remote_server(stack, config, password, workload):
     return {**evidence, "source": remote["source"], "binary_sha256": digest}
 
 
-def desktop(stack):
+def desktop(stack, gui=False):
     environment_vars = {
         **environment(DESKTOP_HOME, "fixture"),
         "XDG_RUNTIME_DIR": str(DESKTOP_HOME / "runtime"), "OPENCODE_DESKTOP_TEST_ROOT": str(DESKTOP_ROOT),
     }
+    if gui:
+        environment_vars["OPENCODE_CONFIG_CONTENT"] = json.dumps({"plugins": [str(GUI_PLUGIN)]})
     start(stack, [
         "dbus-run-session", "--", "xvfb-run", "-n", DISPLAY[1:], "-f", DESKTOP_HOME / ".Xauthority",
         "-s", "-screen 0 1440x1000x24 -nolisten tcp", "bash", "-c",
@@ -437,14 +451,94 @@ def desktop(stack):
     return NativeWindow()
 
 
+def start_gui_service(stack, config):
+    executable = ASSETS / "candidate"
+    verify(sha256(executable) == config["binary_sha256"], "The managed daemon changed during Docker transfer")
+    executable.chmod(0o755)
+    env = {
+        **environment(DESKTOP_HOME, "fixture"),
+        "XDG_STATE_HOME": str(DESKTOP_ROOT / "state"),
+        "OPENCODE_CONFIG_CONTENT": json.dumps({"plugins": [str(GUI_PLUGIN)]}),
+    }
+    verify(config["password_env"] not in env, "The password variable conflicts with the fixture environment")
+    env[config["password_env"]] = secrets.token_hex(24)
+    arguments = [str(GUI_SERVICE_PORT) if arg == "<port>" else arg for arg in config["arguments"]]
+    process = start(stack, [executable, *arguments, "--service"], DESKTOP_HOME, env,
+                    "fixture", "desktop-fixture-managed.log")
+    registration = wait_for(load_sidecar_registration, "The managed daemon did not register itself")
+    record = DESKTOP_ROOT / "state/opencode/service.json"
+    metadata = record.lstat()
+    verify(stat.S_ISREG(metadata.st_mode) and stat.S_IMODE(metadata.st_mode) == 0o600,
+           "The managed daemon did not write a private service registration")
+    verify(registration["pid"] == process.pid and registration["version"] == config["version"]
+           and registration["url"] == url(GUI_SERVICE_PORT), "Unexpected managed service registration")
+    details = wait_for(lambda: readiness(GUI_SERVICE_PORT, registration["password"]),
+                       "The managed daemon did not answer its authenticated readiness probe")
+    check_daemon(details, process.pid, config["version"], GUI_SERVICE_PORT)
+    verify(request(GUI_SERVICE_PORT, "GET", "/api/info")[0] == 401,
+           "The managed daemon accepted anonymous discovery")
+    return process.pid, executable
+
+
+def verify_gui_rpc(stack, config):
+    pin = config["gui_plugin"]
+    verify({p.name: sha256(p) for p in GUI_PLUGIN.iterdir() if p.is_file()} == pin,
+           "The GUI plugin changed during Docker transfer")
+    service = config.get("gui_service")
+    prestarted = start_gui_service(stack, service) if service else None
+    window = desktop(stack, gui=True)
+    version = service["version"] if service else config["client_version"]
+    sidecar, password = registered_sidecar(version, prestarted=prestarted)
+    if service:
+        verify(sidecar["binary_sha256"] == service["binary_sha256"], "The desktop connected to a different executable")
+    verify_packaged_renderer(config["client_version"])
+    port = sidecar["port"]
+    window.observe("gui-probe-ready", "GUI probe ready")
+
+    listing = data(port, "GET", "/api/plugin", password)
+    plugins = [item for item in listing["data"] if item["id"] == GUI_PLUGIN_ID]
+    verify(len(plugins) == 1 and plugins[0]["state"]["status"] == "active"
+           and plugins[0]["features"]["gui"] is True and plugins[0]["features"]["server"] is True,
+           "The built-in daemon did not report the active GUI and server plugin")
+    route = "/api/plugin/gui?" + urlencode({"id": GUI_PLUGIN_ID})
+    bundle = data(port, "GET", route, password)["data"]
+    bundle_digest = hashlib.sha256(bundle["code"].encode()).hexdigest()
+    verify(bundle_digest == pin["gui-experimental.cjs"] and bool(bundle["revision"]),
+           "The built-in daemon served a different GUI bundle")
+
+    rpc = f"/api/rpc/{GUI_PLUGIN_ID}"
+    status = rpc + "/status"
+    verify(data(port, "POST", status, password, {"input": {}}) == {"output": {"last": None}},
+           "The GUI plugin already had a recorded invocation")
+    with LoopbackPaths({port}) as paths:
+        window.key("ctrl+alt+shift+y")
+        window.observe("gui-rpc-confirmed", "GUI RPC confirmed", "DESKTOP42")
+    invocation = {"port": port, "method": "POST", "path": rpc + "/record"}
+    verify(paths.count(invocation) == 1, "The stock renderer did not send exactly one record RPC to the sidecar")
+    expected = {"last": {"marker": "DESKTOP42", "count": 1}}
+    receipt = data(port, "POST", status, password, {"input": {}})["output"]
+    verify(receipt == expected, "The built-in daemon did not retain exactly one GUI invocation")
+    return {
+        "sidecar": sidecar, "plugin_id": GUI_PLUGIN_ID, "plugin_inputs": pin,
+        "bundle_revision": bundle["revision"], "bundle_sha256": bundle_digest,
+        "renderer_invocation": invocation, "receipt": receipt, "request_paths": "request-paths.json",
+    }
+
+
 def main():
     config = json.loads((ASSETS / "config.json").read_text())
-    workload_file = ASSETS / "workload.json"
-    verify(sha256(workload_file) == config["workload_sha256"], "The scripted workload changed during Docker transfer")
-    workload = json.loads(workload_file.read_text())
     install(config)
-    password = secrets.token_hex(24)
+    identity = {**config["package"], "version": config["client_version"], "packaged": True,
+                "window_class": "ai.opencode.desktop", "renderer": "stock Electron / X11"}
     with ExitStack() as stack:
+        if "gui_plugin" in config:
+            report = {"desktop": identity, "gui_rpc": verify_gui_rpc(stack, config)}
+            (EVIDENCE / "evidence.json").write_text(json.dumps(report, indent=2) + "\n")
+            return
+        workload_file = ASSETS / "workload.json"
+        verify(sha256(workload_file) == config["workload_sha256"], "The scripted workload changed during Docker transfer")
+        workload = json.loads(workload_file.read_text())
+        password = secrets.token_hex(24)
         remote = remote_server(stack, config, password, workload)
         session = data(REMOTE_PORT, "POST", "/api/session", password, {
             "title": SESSION_TITLE, "location": {"directory": str(PROJECT)},
@@ -452,7 +546,7 @@ def main():
         verify(re.fullmatch(r"ses_[A-Za-z0-9_-]+", session["id"]), "Unexpected ID returned for seeded remote session")
         session_path = "/api/session/" + session["id"]
         window = desktop(stack)
-        sidecar, sidecar_password = bundled_sidecar(config["client_version"], remote["pid"])
+        sidecar, sidecar_password = registered_sidecar(config["client_version"], remote["pid"])
         wait_for(lambda: list(DESKTOP_ROOT.glob("desktop/logs/*/main.log")), "The packaged startup log was absent")
         verify_packaged_renderer(config["client_version"])
         sidecar_port = sidecar["port"]
@@ -472,8 +566,7 @@ def main():
         verify(status == 404 and error.get("_tag") == "SessionNotFoundError",
                "The built-in sidecar returned unexpected state for the remote session after the desktop turn")
         report = {
-            "desktop": {**config["package"], "version": config["client_version"], "packaged": True,
-                        "window_class": "ai.opencode.desktop", "renderer": "stock Electron / X11"},
+            "desktop": identity,
             "remote": {**remote, "anonymous_status": 401, "wrong_password_status": 401,
                        "desktop_rejected_wrong_password": True},
             "sidecar": {**sidecar, "remote_session_status": status},
