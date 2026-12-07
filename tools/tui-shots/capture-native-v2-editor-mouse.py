@@ -45,7 +45,8 @@ OSC52 = re.compile(rb"\x1b\]52;[^;]*;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)")
 
 
 @contextmanager
-def terminal(output, directory, executable, renderer, port, session, *, settings=None, ssh=None, wrapper=()):
+def terminal(output, directory, executable, renderer, port, session, *, settings=None, ssh=None,
+             wrapper=(), flags=()):
     output.mkdir()
     home = directory.parent / f"{output.name}-client"
     home.mkdir()
@@ -54,7 +55,7 @@ def terminal(output, directory, executable, renderer, port, session, *, settings
     for name in ("data", "config", "state", "cache"):
         scoped[f"XDG_{name.upper()}_HOME"] = str(home / name)
     command = [str(executable), "--no-anim", "--no-discover", "--url", f"http://127.0.0.1:{port}",
-               "--dir", str(directory), "--session", session, "--theme", "opcode42-dark"]
+               "--dir", str(directory), "--session", session, "--theme", "opcode42-dark", *flags]
     environment = {**os.environ, **scoped}
     if scoped.get("COLORTERM") == "truecolor":
         environment.pop("NO_COLOR", None)
@@ -217,6 +218,10 @@ def verify_mouse(output, directory, executable, renderer, port):
     output.mkdir()
     sizes = ((24, 80), (40, 100), (45, 140))
     color = {"COLORTERM": "truecolor", "CLICOLOR_FORCE": "1"}
+    with terminal(output / "clipboard-disabled", directory, executable, renderer, port, session,
+                  settings=color, flags=("--no-osc52",)) as term:
+        term.wait("tail visible with clipboard writing disabled", lambda: TAIL in term.screen)
+        verify_mouse_copy(term, clipboard_enabled=False)
     for rows, cols in sizes:
         path = output / f"{cols}x{rows}"
         with terminal(path, directory, executable, renderer, port, session, settings=color) as term:
@@ -231,12 +236,13 @@ def verify_mouse(output, directory, executable, renderer, port):
                 select_mouse_mode(term, "Disable", b"h")
     return {"session": session, "sgr_scroll": True, "sgr_hover_select": True,
             "sgr_copy_click": True, "osc52_text": COPY_TEXT,
+            "disabled_copy_reported_without_osc52": True,
             "terminal_sizes_columns_rows": [[cols, rows] for rows, cols in sizes],
             "palette_search": "terminal text selection", "palette_result_count": 1,
             "enter_released_and_restored_sgr_mouse_modes": [1003, 1006]}
 
 
-def verify_mouse_copy(term):
+def verify_mouse_copy(term, *, clipboard_enabled=True):
     term.capture("wheel-before")
     term.send(b"\x1b[<64;14;9M" * 5)
     term.wait("SGR wheel moves away from the transcript tail",
@@ -260,10 +266,12 @@ def verify_mouse_copy(term):
     term.capture("selected-message")
     checkpoint = term.raw.tell()
     click(term, "Copy  message text")
-    term.wait("clicked Copy issued OSC52", lambda: OSC52.search(raw_since(term, checkpoint)))
+    feedback = "copy sent to terminal" if clipboard_enabled else "clipboard copy is disabled"
+    term.wait(feedback, lambda: feedback in term.screen, timeout=5)
     payload = OSC52.findall(raw_since(term, checkpoint))
-    assert list(map(base64.b64decode, payload)) == [COPY_TEXT.encode()], payload
-    term.capture("copied")
+    expected = [COPY_TEXT.encode()] if clipboard_enabled else []
+    assert list(map(base64.b64decode, payload)) == expected, payload
+    term.capture("copied" if clipboard_enabled else "copy-disabled")
 
 
 def verify_terminal_selection(output, directory, executable, renderer, port):

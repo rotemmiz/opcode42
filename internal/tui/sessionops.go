@@ -156,7 +156,7 @@ func (m Model) shareOrCopyLink() (Model, tea.Cmd) {
 	}
 	cur := m.currentSession()
 	if cur != nil && cur.Share != nil && cur.Share.URL != "" {
-		m.status = "shared · " + cur.Share.URL + " (copied)"
+		m.status = "shared · " + cur.Share.URL
 		m = m.rerenderChrome()
 		return m, copyClipboardCmd(cur.Share.URL, m.osc52Enabled)
 	}
@@ -186,7 +186,5 @@ func (m Model) copyTranscript() (Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		return m, nil
 	}
-	m.status = "copied transcript"
-	m = m.rerenderChrome()
 	return m, copyClipboardCmd(txt, m.osc52Enabled)
 }

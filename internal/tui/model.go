@@ -1602,7 +1602,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.shared {
 			if sh := msg.session.Share; sh != nil && sh.URL != "" {
-				m.status = "shared · " + sh.URL + " (copied)"
+				m.status = "shared · " + sh.URL
 				// Plan 20: store + status changed → re-render all.
 				m = m.rerenderFull()
 				return m, copyClipboardCmd(sh.URL, m.osc52Enabled)
@@ -1730,14 +1730,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.skills = msg.items
 		return m, nil
 
-	case clipboardCopiedMsg:
-		// Show a success toast for every clipboard copy (plan 08c M11 source #1).
-		// The inline m.status text is already set by the caller (e.g. "copied turn"
-		// or "copied last response") — the toast augments rather than replaces it.
-		cmd := m.pushToast(toastSuccess, "copied to clipboard")
-		// Plan 20: a toast was pushed → re-render chrome (toast layer).
-		m = m.rerenderChrome()
-		return m, cmd
+	case clipboardWriteMsg:
+		kind, text := msg.feedback()
+		cmd := m.pushToast(kind, text)
+		return m.rerenderChrome(), cmd
+
+	case nativeFormClipboardMsg:
+		return m.nativeFormClipboardResult(msg), nil
 
 	case openURLDoneMsg:
 		// docs.open / /docs (plan 08f H8). Status reflects success or failure.
@@ -2508,9 +2507,6 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if items := m.timelineItems(); m.modalSel < len(items) {
 				if txt := m.messageText(items[m.modalSel].messageID); txt != "" {
 					m.modal, m.modalSel = modalNone, 0
-					m.status = "copied turn"
-					// Plan 20: status changed → re-render footer.
-					m = m.rerenderChrome()
 					return m, copyClipboardCmd(txt, m.osc52Enabled)
 				}
 			}
@@ -2690,9 +2686,6 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "y":
 		if txt := m.lastAssistantText(); txt != "" {
-			m.status = "copied last response"
-			// Plan 20: status changed → re-render footer.
-			m = m.rerenderChrome()
 			return m, copyClipboardCmd(txt, m.osc52Enabled)
 		}
 		m.status = "nothing to copy"

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -73,6 +74,41 @@ func TestNativeParentAndChildCanReviewAnOwnedForm(t *testing.T) {
 	m, _ = m.openSession("ses_child")
 	if form := m.pendingNativeForm(); form == nil || form.SessionID != "ses_child" {
 		t.Fatalf("child could not open its own pending form: %+v", form)
+	}
+}
+
+func TestNativeExternalFormShowsClipboardResult(t *testing.T) {
+	m := openSes(NewV2(Config{URL: "http://localhost", NoOSC52: true}), "ses_review")
+	m.nativeForms = []openv2.Form{{
+		ID: "frm_review", SessionID: "ses_review", Title: "Review",
+		Fields: []openv2.FormField{{Key: "link", Type: "external", URL: "https://example.invalid/review"}},
+	}}
+	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, cmd := step(t, m, tea.KeyPressMsg{Code: 'c', Text: "c"})
+	if cmd == nil {
+		t.Fatal("copy link did not start the clipboard command")
+	}
+	stale := cmd()
+	m, cmd = step(t, m, tea.KeyPressMsg{Code: 'c', Text: "c"})
+	if cmd == nil {
+		t.Fatal("the second copy did not start the clipboard command")
+	}
+	m, _ = step(t, m, stale)
+	if m.nativeForm.clipboard != nil {
+		t.Fatal("an older clipboard request replaced the current request")
+	}
+	result := cmd()
+	m, _ = step(t, m, result)
+	if screen := m.View().Content; !strings.Contains(screen, "Review") ||
+		!strings.Contains(screen, "clipboard copy is disabled") {
+		t.Fatalf("form clipboard result missing from full screen:\n%s", screen)
+	}
+
+	m.nativeForms[0].ID = "frm_other"
+	m, _ = step(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	m, _ = step(t, m, result)
+	if m.nativeForm.clipboard != nil {
+		t.Fatal("a clipboard result from the previous form was applied to the current form")
 	}
 }
 

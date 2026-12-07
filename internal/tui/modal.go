@@ -886,8 +886,6 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			return m, m.requestRevert(stageNativeRevert, id)
 		case 1: // Copy
 			if txt := m.userPromptText(id); txt != "" {
-				m.status = "copied turn"
-				m = m.rerenderChrome()
 				return m, copyClipboardCmd(txt, m.osc52Enabled)
 			}
 			return m, nil

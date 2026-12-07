@@ -29,16 +29,26 @@ type nativeFormSettledMsg struct {
 	err    error
 }
 
+type nativeFormClipboardMsg struct {
+	client   *openv2.Client
+	id       string
+	owner    string
+	revision uint64
+	write    clipboardWriteMsg
+}
+
 type nativeFormEditor struct {
-	id      string
-	owner   string
-	values  *formStateV2
-	field   int
-	option  int
-	editing bool
-	input   textinput.Model
-	busy    bool
-	error   string
+	id                string
+	owner             string
+	values            *formStateV2
+	field             int
+	option            int
+	editing           bool
+	input             textinput.Model
+	busy              bool
+	error             string
+	clipboard         *clipboardWriteMsg
+	clipboardRevision uint64
 }
 
 func (m Model) requestNativeForms() tea.Cmd {
@@ -130,6 +140,8 @@ func (m Model) handleNativeFormKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		editor.field = len(fields)
 	}
 	editor.error = ""
+	editor.clipboard = nil
+	editor.clipboardRevision++
 	key := msg.String()
 	var cmd tea.Cmd
 	if editor.editing && editor.field < len(fields) {
@@ -203,8 +215,13 @@ func (m Model) editNativeFormField(editor *nativeFormEditor, field openv2.FormFi
 		}
 	}
 	if field.Type == "external" && key == "c" && field.URL != "" {
-		editor.error = "Link copied"
-		return copyClipboardCmd(field.URL, m.osc52Enabled)
+		result := nativeFormClipboardMsg{client: m.native, id: editor.id, owner: editor.owner, revision: editor.clipboardRevision}
+		enabled := m.osc52Enabled
+		return func() tea.Msg {
+			msg := result
+			msg.write.err = writeClipboard(field.URL, enabled)
+			return msg
+		}
 	}
 	if field.Type == "boolean" || field.Type == "external" {
 		switch key {
@@ -292,6 +309,16 @@ func (m Model) nativeFormSettled(msg nativeFormSettledMsg) (tea.Model, tea.Cmd) 
 	return m.rerenderFull(), nil
 }
 
+func (m Model) nativeFormClipboardResult(msg nativeFormClipboardMsg) Model {
+	form := m.pendingNativeForm()
+	if msg.client != m.native || form == nil || msg.id != form.ID || msg.owner != form.SessionID ||
+		m.nativeForm.id != msg.id || m.nativeForm.owner != msg.owner || m.nativeForm.clipboardRevision != msg.revision {
+		return m
+	}
+	m.nativeForm.clipboard = &msg.write
+	return m.rerenderFull()
+}
+
 func (m Model) nativeFormView() string {
 	form := m.pendingNativeForm()
 	if form == nil {
@@ -316,7 +343,15 @@ func (m Model) nativeFormView() string {
 		case editor.editing:
 			lines = append(lines, editor.input.View())
 		case field.Type == "external":
-			lines = append(lines, field.URL, "Acknowledged: "+nativeFormValue(value), "space toggle · c copy link")
+			hint := "space toggle · c copy link"
+			if editor.clipboard != nil {
+				kind, text := editor.clipboard.feedback()
+				hint = text
+				if kind == toastError {
+					hint = m.styles.Ink(m.styles.P.Red).Render(text)
+				}
+			}
+			lines = append(lines, field.URL, "Acknowledged: "+nativeFormValue(value), hint)
 		case len(field.Options) > 0:
 			option := field.Options[min(editor.option, len(field.Options)-1)]
 			hint := "←/→ options · space choose"
