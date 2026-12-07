@@ -5,15 +5,12 @@ import argparse
 from dataclasses import dataclass
 import hashlib
 import json
-from pathlib import Path, PurePosixPath
-import shutil
-import stat
+from pathlib import Path
+
+from model_workspace import exact_reply_report, fixture_file, prepare_workspace, seeded_tree, workspace_changes
 
 
 FIXTURE = Path(__file__).with_name("workloads") / "model-read-decoys.v1.json"
-FILE_MODE = 0o644
-DIRECTORY_MODE = 0o755
-ROOT_MODE = 0o700
 
 
 @dataclass(frozen=True)
@@ -25,22 +22,13 @@ class ReadTask:
     expected_reply: str
     files: dict[Path, bytes]
 
-    @property
-    def directories(self):
-        return {parent for path in self.files for parent in path.parents if parent != Path(".")}
 
 
 def load_task(variant):
     raw = FIXTURE.read_bytes()
     fixture = json.loads(raw)
     item = fixture["variants"][variant]
-    files = {}
-    for name, contents in item["files"].items():
-        path = PurePosixPath(name)
-        if (not path.parts or path.is_absolute() or ".." in path.parts or path.as_posix() != name
-                or "\\" in name or "\0" in name):
-            raise ValueError("fixture path is not a canonical relative POSIX path")
-        files[Path(*path.parts)] = contents.encode("utf-8")
+    files = {fixture_file(name): contents.encode("utf-8") for name, contents in item["files"].items()}
 
     prompt = item["prompt"]
     expected = item["files"][item["target"]].strip()
@@ -48,96 +36,17 @@ def load_task(variant):
         raise ValueError("fixture must ask for a single value without revealing it")
     if sum(expected.encode("utf-8") in data for data in files.values()) != 1:
         raise ValueError("fixture must contain the expected value at exactly one path")
-    task = ReadTask(fixture["id"], hashlib.sha256(raw).hexdigest(), variant, prompt, expected, files)
-    if task.directories & files.keys():
-        raise ValueError("fixture contains overlapping file and directory paths")
-    return task
+    seeded_tree(files)
+    return ReadTask(fixture["id"], hashlib.sha256(raw).hexdigest(), variant, prompt, expected, files)
 
 
 def prepare(task, workspace):
-    workspace.mkdir(mode=ROOT_MODE)
-    try:
-        workspace.chmod(ROOT_MODE)
-        for directory in sorted(task.directories):
-            target = workspace / directory
-            target.mkdir()
-            target.chmod(DIRECTORY_MODE)
-        for path, data in task.files.items():
-            target = workspace / path
-            target.write_bytes(data)
-            target.chmod(FILE_MODE)
-    except OSError:
-        shutil.rmtree(workspace)
-        raise
-
-
-def workspace_changes(task, workspace):
-    try:
-        metadata = workspace.lstat()
-    except FileNotFoundError:
-        return [{"path": ".", "change": "removed"}]
-    if not stat.S_ISDIR(metadata.st_mode):
-        return [{"path": ".", "change": "type"}]
-    if stat.S_IMODE(metadata.st_mode) != ROOT_MODE:
-        return [{"path": ".", "change": "permissions"}]
-
-    contents = {parent: {} for parent in task.directories | {Path(".")}}
-    for directory in task.directories:
-        contents[directory.parent][directory.name] = None
-    for path, data in task.files.items():
-        contents[path.parent][path.name] = data
-
-    changes = []
-    pending = [Path(".")]
-    while pending:
-        parent = pending.pop()
-        expected = contents[parent]
-        actual = {entry.name: entry for entry in (workspace / parent).iterdir()}
-        for name in expected.keys() | actual.keys():
-            relative = parent / name
-            if name not in expected:
-                changes.append({"path": relative.as_posix(), "change": "added"})
-                continue
-            if name not in actual:
-                changes.append({"path": relative.as_posix(), "change": "removed"})
-                continue
-
-            entry = actual[name]
-            data = expected[name]
-            metadata = entry.lstat()
-            required_type = stat.S_IFDIR if data is None else stat.S_IFREG
-            required_mode = DIRECTORY_MODE if data is None else FILE_MODE
-            if stat.S_IFMT(metadata.st_mode) != required_type:
-                change = "type"
-            elif data is not None and metadata.st_nlink != 1:
-                change = "linked"
-            elif stat.S_IMODE(metadata.st_mode) != required_mode:
-                change = "permissions"
-            elif data is None:
-                pending.append(relative)
-                continue
-            elif metadata.st_size != len(data) or entry.read_bytes() != data:
-                change = "content"
-            else:
-                continue
-            changes.append({"path": relative.as_posix(), "change": change})
-    return sorted(changes, key=lambda entry: entry["path"])
+    prepare_workspace(task.files, workspace)
 
 
 def grade(task, workspace, reply):
-    answer = "missing"
-    text = reply.strip() if reply is not None else ""
-    if text:
-        answer = "correct" if text == task.expected_reply else "incorrect"
-    changes = workspace_changes(task, workspace)
-    return {
-        "fixture_id": task.fixture_id,
-        "fixture_sha256": task.fixture_sha256,
-        "variant": task.variant,
-        "answer": answer,
-        "workspace_changes": changes,
-        "solved": answer == "correct" and not changes,
-    }
+    changes = workspace_changes(seeded_tree(task.files), workspace)
+    return exact_reply_report(task, reply, changes)
 
 
 def main():
