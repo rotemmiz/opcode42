@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start isolated OpenCode 2.4.5 endpoints for the Android device journeys."""
+"""Start isolated V2 endpoints for the Android device journeys."""
 
 import argparse
 import contextlib
@@ -9,7 +9,6 @@ from ipaddress import IPv4Address, IPv4Network
 import json
 import os
 from pathlib import Path
-import platform
 import secrets
 import signal
 import socket
@@ -21,10 +20,10 @@ from urllib.parse import urlencode
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "conformance" / "rewrite"))
-from capture import PASSWORD, ROOT, install_binary, probe, sha256
+from capture import PASSWORD, ROOT, probe, sha256
+from v2_daemon import ORACLE, select_daemon
 
 
-ORACLE = "v2.4.5"
 USER = "opencode"
 LOOPBACK = "127.0.0.1"
 LAN_NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
@@ -76,22 +75,22 @@ def server(binary, config, state, log, project, *, model_config=None, prepare=No
         **{f"XDG_{key}_HOME": str(state / key.lower()) for key in ("CONFIG", "DATA", "STATE", "CACHE")},
     }
     expected_version = config.get("version", ORACLE.removeprefix("v"))
-    password_env = config["password_env"]
-    if password_env in env or password_env == "OPENCODE_CONFIG_CONTENT":
-        raise ValueError(f"password_env must not replace the fixture environment: {password_env}")
-    env[password_env] = password
     if model_config is not None:
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(model_config)
     initialize_workspace(workspace, env)
     if prepare is not None:
         workspace = prepare(workspace, env)
+    password_env = config["password_env"]
+    if password_env in env or password_env == "OPENCODE_CONFIG_CONTENT":
+        raise ValueError(f"password_env must not replace the fixture environment: {password_env}")
+    daemon_env = {**env, password_env: password}
     with socket.socket() as listener:
         listener.bind((host, 0))
         port = listener.getsockname()[1]
     replacements = {"<port>": str(port), LOOPBACK: host}
     args = [replacements.get(arg, arg) for arg in config["arguments"]]
     with log.open("wb") as stream, subprocess.Popen(
-        [binary, *args], cwd=workspace, env=env, stdout=stream, stderr=stream,
+        [binary, *args], cwd=workspace, env=daemon_env, stdout=stream, stderr=stream,
     ) as daemon:
         try:
             for _ in range(100):
@@ -468,7 +467,7 @@ def start_lan_fixture(stack, binary, config, state, output, fixture, address, pa
     session = request(port, "POST", "/api/session", {"title": title}, host=address, password=password)["data"]
     stored = request(port, "GET", f"/api/session/{session['id']}", host=address, password=password)["data"]
     if stored["id"] != session["id"] or stored["title"] != title:
-        raise RuntimeError("The pinned V2 server did not retain the LAN fixture session")
+        raise RuntimeError("The V2 server did not retain the LAN fixture session")
     fixture["lan"] = {
         "address": address,
         "port": port,
@@ -496,7 +495,8 @@ def stop(signum, frame):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("oracle_file", type=Path, help="pinned release archive or verified release binary")
+    parser.add_argument("daemon_file", type=Path, help="pinned release archive, verified release binary, or candidate executable")
+    parser.add_argument("--candidate-config", type=Path, help="launch a local candidate using these supplied settings")
     parser.add_argument("output", type=Path)
     parser.add_argument(
         "--profile",
@@ -512,49 +512,42 @@ def main():
         parser.error("--profile lan and --lan-address must be used together")
     if args.verify_workspace and args.profile != "workspace":
         parser.error("--verify-workspace requires --profile workspace")
-    oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
-    machine = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
-    host = f"{platform.system().lower()}-{machine}"
-    metadata = oracle["archives"].get(host)
-    if metadata is None:
-        parser.error(f"no archive pinned for {host}")
     signal.signal(signal.SIGTERM, stop)
-    archive = args.oracle_file.resolve(strict=True)
     output = args.output.resolve()
     with tempfile.TemporaryDirectory(prefix="opcode42-android-v2-") as directory, contextlib.ExitStack() as stack:
         state = Path(directory).resolve()
-        digest = sha256(archive)
-        if digest == metadata.get("binary_sha256"):
-            binary = archive
-        else:
-            binary = install_binary(archive, metadata, state)
-        fixture = {"oracle": ORACLE, "binary_sha256": sha256(binary)}
+        try:
+            daemon = select_daemon(args.daemon_file, args.candidate_config, state)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        binary, config = daemon.binary, daemon.settings
+        fixture = daemon.evidence()
         password = secrets.token_urlsafe(24) if args.profile == "lan" else PASSWORD
         if args.profile == "lan":
             primary, secondary = start_lan_fixture(
-                stack, binary, oracle["capture"], state, output, fixture, args.lan_address, password,
+                stack, binary, config, state, output, fixture, args.lan_address, password,
             )
         elif args.profile == "workspace":
             from v2_workspace_fixture import start_workspace_fixture, verify_workspace_fixture
 
-            primary, secondary = start_workspace_fixture(stack, server, binary, oracle["capture"], state, output, fixture)
+            primary, secondary = start_workspace_fixture(stack, server, binary, config, state, output, fixture)
         elif args.profile == "read":
-            primary, secondary = start_read_fixture(stack, binary, oracle["capture"], state, output, fixture)
+            primary, secondary = start_read_fixture(stack, binary, config, state, output, fixture)
         elif args.profile == "decisions":
-            primary, secondary = start_decisions_fixture(stack, binary, oracle["capture"], state, output, fixture)
+            primary, secondary = start_decisions_fixture(stack, binary, config, state, output, fixture)
         elif args.profile == "push":
-            primary, secondary = start_push_fixture(stack, binary, oracle["capture"], state, output, fixture)
+            primary, secondary = start_push_fixture(stack, binary, config, state, output, fixture)
         elif args.profile in {"media", "media-active-fold"}:
             primary, secondary = start_media_fixture(
-                stack, binary, oracle["capture"], state, output, fixture, active_fold=args.profile == "media-active-fold",
+                stack, binary, config, state, output, fixture, active_fold=args.profile == "media-active-fold",
             )
         elif args.profile in {"events", "events-tool"}:
             primary, secondary = start_events_fixture(
-                stack, binary, oracle["capture"], state, output, fixture, tool=args.profile == "events-tool",
+                stack, binary, config, state, output, fixture, tool=args.profile == "events-tool",
             )
         else:
             primary, secondary = start_stream_fixture(
-                stack, binary, oracle["capture"], state, output, fixture, profile=args.profile,
+                stack, binary, config, state, output, fixture, profile=args.profile,
             )
         (output / "v2-fixture.json").write_text(json.dumps(fixture, indent=2) + "\n")
         if args.verify_workspace:

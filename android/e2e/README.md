@@ -24,7 +24,7 @@ Use `scripts/android-e2e.sh v2-events` to exercise losing the live Chat event co
 
 Use `scripts/android-e2e.sh v2-events-tool` to observe a paced native `shell` tool. The APK checks the command while the turn is active and expands the completed card to compare its output with durable history. The proxy records the native tool frames in `native-tool-events.jsonl` with the disposable workspace path replaced by a fixture path.
 
-Use `scripts/android-e2e.sh v2-usability` on API 30 or later for 160% system text, Android key events and caret edits, IME Back, and an accessible Send verified in durable history. To also exercise Android accessibility focus with an installed TalkBack service active, set `ANDROID_E2E_TALKBACK=1`. Run the TalkBack option on a dedicated test device. The test restores the device settings it changes.
+Use `scripts/android-e2e.sh v2-usability` on API 30 or later for 160% system text, Android key events and caret edits, IME Back, and an accessible Send verified in durable history. Set `ANDROID_E2E_TALKBACK=1` on a dedicated test device with TalkBack installed and its default gesture bindings. The runner drives one-finger swipes and a double tap through the touchscreen on a touch-enabled Android emulator. On a physical device, follow the runner's gesture prompts when they appear. The test checks TalkBack focus moving onto Send, away and back, then verifies that a double tap away from Send submits the draft exactly once. The test restores the device settings it changes. Set `ANDROID_E2E_RECORD=1` to save a screen recording in the output directory. Verify spoken announcements by listening on the physical device during the journey.
 
 Use `scripts/android-e2e.sh v2-catalog` with the same environment and Go installed to verify the chat pickers. The APK opens a seeded session, selects the named model, variant, and agent, and sends one prompt to the local scripted provider. The test reads the session and completed assistant message from OpenCode to verify all three selections, the reply, and token usage.
 
@@ -57,6 +57,52 @@ Use `scripts/android-e2e.sh v2-push` with the same environment to verify Android
 Use the [physical-device runbook](physical-v2.md) for LAN discovery, live dictation, spoken TalkBack and native Firebase delivery.
 
 The API 35 Android E2E workflow gates the V2 connection, read, session-management, and streaming journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
+
+## Run the V2 journeys against a local candidate
+
+Use the same test selectors with a candidate executable and a JSON launch
+file. Run the pinned release journeys separately using
+`ANDROID_E2E_V2_ORACLE`.
+
+```sh
+ANDROID_SERIAL=emulator-5554 \
+  ANDROID_E2E_V2_CANDIDATE=/path/to/local-opencode \
+  ANDROID_E2E_V2_CANDIDATE_CONFIG=/path/to/daemon.json \
+  scripts/android-e2e.sh v2
+```
+
+The example command and launch file use a local copy of the released OpenCode
+executable as a runner control. For an Opcode candidate, set the exact build version
+reported by its `/api/info` and use its launch arguments and password
+environment variable.
+
+```json
+{
+  "version": "2.4.5",
+  "arguments": ["serve", "--hostname", "127.0.0.1", "--port", "<port>"],
+  "password_env": "OPENCODE_PASSWORD"
+}
+```
+
+The runner supplies the disposable port and password, a fresh Git workspace,
+and isolated HOME and XDG directories. The candidate must listen on loopback
+and accept Basic authentication as `opencode`. The runner checks the version
+and PID returned by authenticated `/api/info`, then verifies HTTP 401 without
+credentials. A wrapper should end with `exec` to preserve the daemon PID and
+apply the scripted provider configuration from `OPENCODE_CONFIG_CONTENT` for
+profiles that send prompts. Launch arguments appear verbatim in test
+artifacts. Use the password environment variable for credentials.
+
+The fixture retains the 2.4.5 protocol reference in `oracle`. The
+`daemon` record identifies the selected runtime and build, and
+`binary_sha256` fingerprints the supplied executable. When using a wrapper,
+keep the daemon binary digest with your results as well. The app must display
+the verified candidate build. The APK runs the same fixtures and assertions,
+including password rejection, pagination, durable writes and reconnect.
+For the workspace host recipe, pass the candidate executable in place of the
+archive and add `--candidate-config /path/to/daemon.json` to `v2_fixture.py`. The push journey replays stock
+captures. Use the physical procedure for configured relay and Firebase
+delivery on a candidate.
 
 ## Historical V1 fixture suite
 

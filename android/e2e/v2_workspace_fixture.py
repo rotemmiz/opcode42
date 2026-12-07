@@ -184,6 +184,7 @@ def verify_workspace_fixture(primary, secondary, output, fixture):
         assert not observe("history after commit", "GET", f"{source}/message?order=asc")
     finally:
         evidence = json.dumps({"oracle": fixture["oracle"], "binary_sha256": fixture["binary_sha256"],
+                               "daemon": fixture["daemon"],
                                "probes": observations}, indent=2, ensure_ascii=False)
         for actual, replacement in ((str(directory), "/fixture/review worktree λ"), (destination, "/fixture/transfer")):
             evidence = evidence.replace(actual, replacement).replace(quote_plus(actual), quote_plus(replacement))
