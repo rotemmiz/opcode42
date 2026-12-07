@@ -118,6 +118,9 @@ def recording_provider(upstream_url, evidence_dir, access_key, *, upstream_key=N
             trace.local_rejections += 1
             self.local_reply(status)
 
+        def send_error(self, code, message=None, explain=None):
+            self.reject(code)
+
         def read_request(self):
             length = content_length(self.headers)
             media = (self.headers.get("Content-Type") or "").partition(";")[0].strip().lower()

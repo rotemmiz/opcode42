@@ -173,6 +173,31 @@ class ProviderRecorderTests(unittest.TestCase):
         self.assertNotIn("authorization", seen[0][2])
         self.assertEqual(read_usage_journal(lines, 1)["usage"]["provider_total"], 15)
 
+    def test_unsupported_get_counts_a_local_rejection_and_leaves_post_available(self):
+        upstream_url, seen = self.upstream(complete_stream)
+        trace = self.recorder(upstream_url, max_requests=1)
+        address = urlsplit(trace.base_url)
+        self.assertEqual(address.hostname, "127.0.0.1")
+        connection = HTTPConnection(address.hostname, address.port, timeout=3)
+        try:
+            connection.request("GET", COMPLETIONS, headers={"Authorization": f"Bearer {ACCESS_KEY}"})
+            with connection.getresponse() as response:
+                self.assertEqual(response.status, 501)
+                response.read()
+        finally:
+            connection.close()
+        self.assertEqual(seen, [])
+        self.assertEqual(trace.round_trips, 0)
+        self.assertEqual(trace.local_rejections, 1)
+
+        with self.request(trace) as response:
+            self.assertEqual((response.status, response.read()), (200, BODY))
+        lines = self.journal()
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(trace.round_trips, 1)
+        self.assertEqual(trace.local_rejections, 1)
+        self.assertEqual(read_usage_journal(lines, 1)["usage"]["provider_total"], 15)
+
     def test_short_content_length_is_interrupted_even_with_usage_before_retry(self):
         def first_short(handler, count):
             send_headers(handler, len(BODY) + (7 if count == 1 else 0))
