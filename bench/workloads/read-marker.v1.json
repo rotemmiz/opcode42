@@ -1,0 +1,20 @@
+{
+  "id": "read-marker.v1",
+  "provider_id": "fixture",
+  "session_title": "Opcode42 scripted file read",
+  "prompt_template": "Workload %04d: read MARKER.txt and reply with its content.",
+  "expected_reply": "amber-cinder-761",
+  "read_fixture": {
+    "file": "MARKER.txt",
+    "value": "amber-cinder-761"
+  },
+  "script": {
+    "model": "scripted",
+    "chunks": [
+      {"delay_ms": 20, "delta": {"content": "amber-cinder-761"}}
+    ],
+    "finish_reason": "stop",
+    "input_tokens": 100,
+    "output_tokens": 8
+  }
+}
