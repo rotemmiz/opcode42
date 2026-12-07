@@ -91,6 +91,10 @@ jobs:
           docker pull --platform "$platform" "$image"
           python3 -B bench/run_paired_model_fixtures.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
             "$RUNNER_TEMP/v2-model-pairs" --record-scripted-upstream --require-all-solved
+          for attempt in "$RUNNER_TEMP"/v2-model-pairs/*/attempts/*; do
+            python3 -B bench/model_pair_outcome.py "$attempt" > "$attempt/replayed-task-outcome.json"
+            cmp "$attempt/task-outcome.json" "$attempt/replayed-task-outcome.json"
+          done
       - name: Upload paired model fixture results
         if: always()
         uses: actions/upload-artifact@v4
@@ -103,6 +107,9 @@ jobs:
             ${{ runner.temp }}/v2-model-pairs/**/evaluation.json
             ${{ runner.temp }}/v2-model-pairs/**/report.json
             ${{ runner.temp }}/v2-model-pairs/**/grade.json
+            ${{ runner.temp }}/v2-model-pairs/**/task-outcome.json
+            ${{ runner.temp }}/v2-model-pairs/**/replayed-task-outcome.json
+            ${{ runner.temp }}/v2-model-pairs/**/shutdown.json
             ${{ runner.temp }}/v2-model-pairs/**/settings.json
             ${{ runner.temp }}/v2-model-pairs/**/provider-requests.jsonl
             ${{ runner.temp }}/v2-model-pairs/**/provider-responses.jsonl

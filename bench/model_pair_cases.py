@@ -108,7 +108,7 @@ def verify_change_receipt(task, result):
 def build_case(name, variant, workspace, evidence_dir):
     grader = GRADERS[name]
     task = grader.load_task(variant)
-    workspace, evidence_dir = Path(workspace).resolve(), Path(evidence_dir).resolve()
+    workspace, evidence_dir = Path(workspace).absolute(), Path(evidence_dir).resolve()
 
     def grade(history, session, provider_requests, mcp_events):
         if name in ("read", "change"):

@@ -22,12 +22,12 @@ for module_path in ("conformance/rewrite", "android/e2e"):
 
 from capture import sha256
 from model_pair_cases import CASE_NAMES, build_case
+from model_pair_outcome import digest_settings, grade_outcome, grade_workspace, read_jsonl
 from model_pair_provider import FIXTURE_USAGE, MAX_BODY_BYTES, MAX_REQUESTS, MODEL_ID, scripted_provider
 from model_pair_recorder import RECORDER_TIMEOUT, recording_provider
 from model_pair_session import MODEL, SessionAPI, TurnTimeout, admit_turn, collect_history, open_session, require, wait_for_turn
 from model_provider_usage import read_usage_journal, summarize_usage
 from model_repair_runtime import IMAGE as REPAIR_IMAGE, runtime_platform
-from model_v2_history import observe_turn
 from report_v2_model_evaluation import generate_report
 from restart_process_fixture import available_port, isolated_environment, restart_server
 from v2_daemon import ORACLE, select_daemon
@@ -102,10 +102,6 @@ def effective_settings(case, workspace, evidence, provider_url, record_upstream=
                                  (str(evidence), "<evidence>")))
 
 
-def digest_settings(settings):
-    return hashlib.sha256(json.dumps(settings, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-
-
 def freeze_plan(directory, names, variant, pairs, record_upstream=False):
     plan = []
     planning = directory / "planned-settings"
@@ -124,23 +120,19 @@ def freeze_plan(directory, names, variant, pairs, record_upstream=False):
     return plan
 
 
-def read_jsonl(path):
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()] if path.exists() else []
-
-
-def grade_attempt(case, history, session, trace, directory):
+def grade_attempt(case, variant, history, session, admission, trace, directory):
     events = read_jsonl(directory / "mcp-events.jsonl")
-    reports = case.grade(history, session, trace.requests, events)
-    save_json(directory / "grade.json", reports)
-    turn = observe_turn(history["data"][len(case.history):], case.prompt)
+    workspace = grade_workspace(case.name, variant, directory)
+    turn, outcome = grade_outcome(case, history, session, admission, trace.requests, events, workspace)
+    save_json(directory / "task-outcome.json", outcome)
+    if outcome["task_grade"] is not None:
+        save_json(directory / "grade.json", outcome["task_grade"])
     if turn.reply is not None:
         (directory / "final-reply.txt").write_text(turn.reply, encoding="utf-8")
     emitted = [{"name": step.name, "input": step.arguments} for step in case.steps]
     durable = [{"name": part["name"], "input": part["state"].get("input")} for part in turn.tools]
     evidence = [json.dumps(call, sort_keys=True) for call in durable]
-    extra_effects = reports.get("prohibited_changes", reports.get("workspace_changes", []))
-    clean = not extra_effects
-    solved = (reports["solved"] and clean and turn.complete and turn.reply == case.reply
+    solved = (outcome["solved"] and turn.reply == case.reply
               and trace.completed and not trace.errors and emitted == durable)
     checks = {
         "turn_complete": turn.complete, "planned_tool_calls_match": emitted == durable,
@@ -149,13 +141,13 @@ def grade_attempt(case, history, session, trace, directory):
     save_json(directory / "script-checks.json", checks)
     return (
         "success" if solved else "failure",
-        "clean" if clean else "prohibited",
+        workspace["status"],
         len(evidence) - len(set(evidence)),
         {"checked": len(emitted), "valid": len(emitted)} if trace.completed else None,
     )
 
 
-def execute_attempt(case, daemon, directory, trace, config):
+def execute_attempt(case, variant, daemon, directory, trace, config):
     workspace = directory / WORKSPACE
     case.prepare()
     port = available_port()
@@ -165,6 +157,7 @@ def execute_attempt(case, daemon, directory, trace, config):
             "daemon password variable conflicts with the fixture environment")
     env.update({daemon.settings["password_env"]: password, "OPENCODE_CONFIG_CONTENT": json.dumps(config)})
     api = SessionAPI(port, password)
+    timeout = None
     try:
         with restart_server(daemon.binary, daemon.settings, port, workspace, env, password,
                             directory / "daemon.log") as process:
@@ -179,22 +172,29 @@ def execute_attempt(case, daemon, directory, trace, config):
                 save_json(directory / "history-seed.json", seed_history)
             receipt = admit_turn(api, route, session["id"], case.prompt)
             save_json(directory / "admission.json", receipt)
-            wait_for_turn(api, session["id"])
-            history, pages = collect_history(api, route)
-            save_json(directory / "history.json", history)
-            save_json(directory / "history-pages.json", pages)
-            require(any(row["id"] == receipt["id"] for row in history["data"]),
-                    "admitted message is missing from the transcript")
+            try:
+                wait_for_turn(api, session["id"])
+            except TurnTimeout as error:
+                timeout = error
+            else:
+                history, pages = collect_history(api, route)
+                save_json(directory / "history.json", history)
+                save_json(directory / "history-pages.json", pages)
+                require(any(row["id"] == receipt["id"] for row in history["data"]),
+                        "admitted message is missing from the transcript")
         require(process.term_sent and process.returncode in (0, -signal.SIGTERM, 128 + signal.SIGTERM),
                 "daemon did not shut down cleanly after the attempt")
+        save_json(directory / "shutdown.json", {"verified": True, "returncode": process.returncode})
     finally:
         save_json(directory / "http.json", api.probes)
+    if timeout is not None:
+        raise timeout
     request_options = [{key: value for key, value in request.items() if key not in ("messages", "tools")}
                        for request in trace.requests if isinstance(request, dict)]
     save_json(directory / "provider-options.json", request_options)
     require(not request_options or all(options == PROVIDER_OPTIONS for options in request_options),
             "daemon sent provider options that differ from the frozen settings")
-    return grade_attempt(case, history, session, trace, directory)
+    return grade_attempt(case, variant, history, session, receipt, trace, directory)
 
 
 def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, record_upstream=False):
@@ -204,6 +204,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
     workspace = directory / WORKSPACE
     trace = None
     recorder = None
+    case = None
     status, effects, redundant, arguments = "infrastructure", "unknown", None, None
     started = time.monotonic()
     try:
@@ -225,7 +226,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
             save_json(directory / "settings.json", settings)
             save_json(directory / "launch.json", {**launch, "target": target})
             status, effects, redundant, arguments = execute_attempt(
-                case, daemon, directory, trace, daemon_config(case, provider_url, provider_key),
+                case, variant, daemon, directory, trace, daemon_config(case, provider_url, provider_key),
             )
     except TurnTimeout as error:
         status = "timeout"
@@ -234,6 +235,12 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
             http.client.HTTPException, subprocess.SubprocessError) as error:
         status, effects, redundant, arguments = "infrastructure", "unknown", None, None
         save_json(directory / "error.json", {"type": type(error).__name__, "message": str(error)})
+    outcome_path = directory / "task-outcome.json"
+    if case is not None and not outcome_path.exists():
+        workspace = grade_workspace(case.name, variant, directory)
+        effects = workspace["status"]
+        _, outcome = grade_outcome(case, None, {}, {}, [], [], workspace)
+        save_json(outcome_path, outcome)
     accounting = {**summarize_usage([]), "receipts": []}
     provider_round_trips = None
     if trace is not None:
@@ -241,14 +248,16 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
         try:
             with (directory / "provider-responses.jsonl").open(encoding="utf-8") as journal:
                 replay = read_usage_journal(journal, provider_round_trips)
-            require(replay["coverage"]["provider_total"] == trace.replies,
-                    "provider usage coverage differs from the number of dispatched scripted replies")
             accounting = replay
-            if recorder is not None:
-                require(not recorder.errors and not recorder.local_rejections,
-                        "the provider recorder observed a transport failure or rejected request")
+            if status == "success":
+                require(replay["coverage"]["provider_total"] == trace.replies,
+                        "provider usage coverage differs from the number of dispatched scripted replies")
+                if recorder is not None:
+                    require(not recorder.errors and not recorder.local_rejections,
+                            "the provider recorder observed a transport failure or rejected request")
         except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
-            status, effects, redundant, arguments = "infrastructure", "unknown", None, None
+            if status != "timeout":
+                status, redundant, arguments = "infrastructure", None, None
             save_json(directory / "provider-replay-error.json", {"type": type(error).__name__, "message": str(error)})
         save_json(directory / "provider-summary.json", {
             **accounting, "completed": trace.completed, "round_trips": provider_round_trips,
