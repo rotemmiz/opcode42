@@ -1,0 +1,9 @@
+{
+  "name": "opcode42-desktop-gui-rpc-fixture",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server": "./server.js",
+    "./gui-experimental": "./gui-experimental.cjs"
+  }
+}

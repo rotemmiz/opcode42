@@ -191,3 +191,32 @@ headers, and bodies. The fixture requires the prompt and model traffic to hit
 the expected ports, rejects any built-in sidecar mutation during the turn,
 and reads the session independently from both daemons. The container and its
 private logs are removed when the run exits.
+
+### Desktop GUI plugin and RPC
+
+The packaged desktop gets GUI extensions and their RPC client from its own
+managed service. By default it starts the bundled daemon. The offline X11
+fixture exercises both bundled startup and adoption of a running service.
+
+```sh
+python3 conformance/rewrite/capture_released_desktop.py /path/to/opencode-desktop-linux-arm64.deb \
+  /path/to/gui-evidence --gui-rpc
+python3 conformance/rewrite/capture_released_desktop.py /path/to/opencode-desktop-linux-arm64.deb \
+  /path/to/managed-gui-evidence --gui-rpc --candidate /path/to/linux-arm64-daemon \
+  --candidate-config /path/to/daemon.json
+```
+
+The runner configures the local [GUI fixture](fixtures/desktop-gui-rpc/),
+checks the active plugin inventory and the exact CommonJS bundle digest,
+then uses a real keyboard shortcut to invoke the renderer command. Evidence
+includes the visible server-generated receipt, the single RPC observed on
+the desktop's own listener, and independent authenticated readback of the
+stored invocation.
+
+In managed mode the runner starts the candidate with `--service` in the
+same private state directory the desktop will use. It requires a private
+`opencode/service.json` pointing to the authenticated loopback listener,
+then verifies that the unmodified desktop adopts that exact process and
+binary. The stable 2.4.5 package expects a managed-service version
+matching its bundled CLI on initial startup. The fixture supports checking
+that contract with the released CLI as a control before running it on Go.

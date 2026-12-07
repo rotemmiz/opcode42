@@ -18,6 +18,7 @@ from v2_daemon import ORACLE, candidate_settings
 
 REPO = ROOT.parents[1]
 WORKLOAD = REPO / "bench/workloads/streamed-text.v1.json"
+GUI_PLUGIN = ROOT / "fixtures/desktop-gui-rpc"
 CONTAINER_ASSETS = "/opt/desktop-fixture"
 OWNER_LABEL = "dev.opcode42.desktop-fixture"
 DEPENDENCIES = (
@@ -82,22 +83,30 @@ def run(args, oracle, package_pin, candidate, launch_settings):
     print(f"Desktop evidence directory: {output}", flush=True)
     with tempfile.TemporaryDirectory(prefix="opcode42-desktop-assets-") as temporary:
         assets = Path(temporary)
-        model = assets / "scripted-model"
-        subprocess.run(
-            ["go", "build", "-o", model, "./bench/cmd/scripted-model"],
-            cwd=REPO, env={**os.environ, "GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}, check=True,
-        )
-        config = {
-            "client_version": oracle["packages"]["version"],
-            "package": package_pin,
-            "server": {
+        config = {"client_version": oracle["packages"]["version"], "package": package_pin}
+        inputs = {args.package: "opencode.deb", assets / "config.json": "config.json",
+                  ROOT / "released_desktop_fixture.py": "driver.py"}
+        if args.gui_rpc:
+            config["gui_plugin"] = {p.name: sha256(p) for p in sorted(GUI_PLUGIN.iterdir()) if p.is_file()}
+            inputs[GUI_PLUGIN] = GUI_PLUGIN.name
+            if candidate:
+                config["gui_service"] = {**launch_settings, "binary_sha256": sha256(candidate)}
+                inputs[candidate] = "candidate"
+        else:
+            model = assets / "scripted-model"
+            subprocess.run(
+                ["go", "build", "-o", model, "./bench/cmd/scripted-model"],
+                cwd=REPO, env={**os.environ, "GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}, check=True,
+            )
+            config["server"] = {
                 **launch_settings,
                 "source": "candidate-executable" if candidate else "desktop-bundled-cli",
-            },
-            "workload_sha256": sha256(WORKLOAD),
-        }
-        if candidate:
-            config["server"]["binary_sha256"] = sha256(candidate)
+            }
+            config["workload_sha256"] = sha256(WORKLOAD)
+            inputs.update({model: "scripted-model", WORKLOAD: "workload.json"})
+            if candidate:
+                config["server"]["binary_sha256"] = sha256(candidate)
+                inputs[candidate] = "candidate"
         (assets / "config.json").write_text(json.dumps(config))
 
         try:
@@ -129,12 +138,6 @@ def run(args, oracle, package_pin, candidate, launch_settings):
             (output / "isolation.json").write_text(json.dumps(isolation, indent=2) + "\n")
 
             docker("exec", container, "mkdir", "-p", CONTAINER_ASSETS, "/evidence")
-            inputs = {
-                args.package: "opencode.deb", model: "scripted-model", WORKLOAD: "workload.json",
-                assets / "config.json": "config.json", ROOT / "released_desktop_fixture.py": "driver.py",
-            }
-            if candidate:
-                inputs[candidate] = "candidate"
             for source, dest in inputs.items():
                 docker("cp", str(source), f"{container}:{CONTAINER_ASSETS}/{dest}")
             try:
@@ -154,8 +157,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path, help="checksum-pinned Linux ARM64 OpenCode Desktop .deb")
     parser.add_argument("output", type=Path, help="directory for fixture evidence")
-    parser.add_argument("--candidate", type=Path, help="Linux ARM64 executable for the remote V2 server")
+    parser.add_argument("--candidate", type=Path, help="Linux ARM64 executable for the remote or managed V2 server")
     parser.add_argument("--candidate-config", type=Path, help="shared V2 launch JSON")
+    parser.add_argument("--gui-rpc", action="store_true", help="verify the desktop's GUI and managed-daemon RPC")
     args = parser.parse_args()
     if (args.candidate is None) != (args.candidate_config is None):
         parser.error("--candidate and --candidate-config must be provided together")
