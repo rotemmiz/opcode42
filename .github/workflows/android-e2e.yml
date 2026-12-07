@@ -172,6 +172,7 @@ jobs:
             --version-name "$release_version" --version-code "$release_code"
           if [[ -n "$SIGNED_APK_ARTIFACT" ]]; then exit 0; fi
 
+          scripts/android-e2e.sh v2-discovery
           scripts/android-e2e.sh v2
           scripts/android-e2e.sh v2-stream
           scripts/android-e2e.sh v2-catalog

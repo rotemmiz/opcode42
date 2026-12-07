@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.ext.SdkExtensions
+import androidx.annotation.MainThread
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.opcode42.core.sdk.HttpException
@@ -13,11 +16,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -58,13 +59,16 @@ class MdnsDiscovery @Inject constructor(
      * 10.0.2.x network is isolated from the host's LAN multicast), so [NsdManager] won't see
      * services advertised on the host. As a fallback, probe the emulator's host-loopback
      * address 10.0.2.2 on common opencode ports — that's how the emulator reaches the host.
-     * On real devices, the NsdManager path works and the loopback probe is a harmless no-op.
+     * On real devices, only use addresses returned by NsdManager.
      */
+    @MainThread
     fun start() {
         if (browseJob != null) return
         val job = SupervisorJob()
         browseJob = job
-        val scope = CoroutineScope(job + Dispatchers.IO)
+        // NSD callbacks and HTTP completions update the same inventory on the main thread.
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
+        val advertisements = MdnsAdvertisements()
         val manager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
         nsdManager = manager
 
@@ -89,12 +93,17 @@ class MdnsDiscovery @Inject constructor(
                         val name = info.serviceName
                         // Only opencode/opcode42 daemons — filter by name prefix.
                         if (!name.startsWith("opencode-") && !name.startsWith("opcode42-")) return
-                        resolve(manager, info, scope)
+                        scope.launch {
+                            val announcement = advertisements.found(info.key(serviceType))
+                            _servers.value = advertisements.visibleServers()
+                            resolve(manager, info, scope, advertisements, announcement)
+                        }
                     }
 
                     override fun onServiceLost(info: NsdServiceInfo) {
-                        if (scope.coroutineContext[Job]?.isActive == true) {
-                            _servers.update { servers -> servers.filterNot { it.name == info.serviceName } }
+                        scope.launch {
+                            advertisements.lost(info.key(serviceType))
+                            _servers.value = advertisements.visibleServers()
                         }
                     }
                 }
@@ -103,41 +112,59 @@ class MdnsDiscovery @Inject constructor(
             }
         }
 
-        // Emulator fallback: probe 10.0.2.2 (host loopback) on common opencode ports.
-        // On a real device these ports are unlikely to be open on a random 10.0.2.2, so the
-        // probe is a harmless no-op there.
-        val host = "10.0.2.2"
-        for (port in listOf(4096, 3000, 8080, 443)) {
-            probe(DiscoveredServer("opencode-$port (host)", host, port), scope)
-        }
-    }
-
-    private fun probe(server: DiscoveredServer, scope: CoroutineScope) {
-        scope.launch {
-            val known = try {
-                client.get().discover(server.url, password = null)
-                true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: HttpException) {
-                // Show a challenged candidate so the user can enter credentials and verify it.
-                e.code == 401
-            } catch (_: Exception) {
-                false
-            }
-            ensureActive()
-            if (known) {
-                _servers.update { servers -> (servers + server).distinctBy { it.host to it.port } }
+        if (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish") {
+            for (port in listOf(4096, 3000, 8080, 443)) {
+                val server = DiscoveredServer("opencode-$port (host)", "10.0.2.2", port)
+                val announcement = advertisements.found(MdnsAdvertisements.Key("emulator", server.name))
+                scope.launch { probe(server, advertisements, announcement) }
             }
         }
     }
 
-    private fun resolve(manager: NsdManager, info: NsdServiceInfo, scope: CoroutineScope) {
+    private fun NsdServiceInfo.key(serviceType: String): MdnsAdvertisements.Key {
+        val serviceNetwork = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            SdkExtensions.getExtensionVersion(Build.VERSION_CODES.TIRAMISU) >= 3
+        ) network else null
+        return MdnsAdvertisements.Key(serviceType, serviceName, serviceNetwork)
+    }
+
+    private suspend fun probe(
+        server: DiscoveredServer,
+        advertisements: MdnsAdvertisements,
+        announcement: MdnsAdvertisements.Announcement,
+    ) {
+        if (!advertisements.contains(announcement)) return
+        val known = try {
+            client.get().discover(server.url, password = null)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpException) {
+            // Show a challenged candidate so the user can enter credentials and verify it.
+            e.code == 401
+        } catch (_: Exception) {
+            false
+        }
+        if (known) {
+            advertisements.verified(announcement, server)
+            _servers.value = advertisements.visibleServers()
+        }
+    }
+
+    private fun resolve(
+        manager: NsdManager,
+        info: NsdServiceInfo,
+        scope: CoroutineScope,
+        advertisements: MdnsAdvertisements,
+        announcement: MdnsAdvertisements.Announcement,
+    ) {
         val resolveListener = object : NsdManager.ResolveListener {
             override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                 val host = serviceInfo.host?.hostAddress ?: return
                 val port = serviceInfo.port
-                probe(DiscoveredServer(serviceInfo.serviceName, host, port), scope)
+                scope.launch {
+                    probe(DiscoveredServer(serviceInfo.serviceName, host, port), advertisements, announcement)
+                }
             }
 
             override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
@@ -148,6 +175,7 @@ class MdnsDiscovery @Inject constructor(
     /**
      * Stop browsing and release the multicast lock. Call on screen dispose.
      */
+    @MainThread
     fun stop() {
         browseJob?.cancel()
         browseJob = null
