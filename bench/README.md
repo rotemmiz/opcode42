@@ -193,6 +193,47 @@ dedicated Linux and macOS repetitions, matched location and slow-reader
 profiles, and complete helper accounting are required before ratification.
 
 
+### Compare fixed V2 session and event runs
+
+Keep the raw runner reports. Record at least ten independent matched pairs on
+each host, alternating reference-first and comparison-first. Pass the paired
+paths explicitly in a JSON array with one object per pair. Paths can be
+absolute or relative to this file.
+
+```json
+[
+  {"reference": "pair-01/reference/report.json", "comparison": "pair-01/comparison/report.json"},
+  {"reference": "pair-02/reference/report.json", "comparison": "pair-02/comparison/report.json"}
+]
+```
+
+```sh
+python3 bench/compare_v2_session_events.py /path/to/pairs.json \
+  --workload bench/workloads/session-events-history-pilot.v1.json > /path/to/comparison.json
+python3 -B -m unittest discover -s bench -p test_compare_v2_session_events.py
+```
+
+The comparison verifies the recorded release provenance, daemon identity,
+host, offered load, completed requests and SSE deliveries, and history work.
+History request and response sizes are recorded separately from corpus and
+timed page equivalence. Active CPU and sampled RSS are recomputed from the
+report's raw measurements. Snapshot CPU is labeled as a lower bound. Linux
+reports bind the archive to its pin and retain the executable digest reported
+by the runner. Where the manifest also pins the executable digest, the tool
+checks it directly.
+
+The report computes linear p50, p95 and p99 of scheduled-job to final-response
+latency within each run. It compares each metric within its pair, then reports
+the median ratio and a binomial order-statistic interval with at least 95%
+coverage for independent pairs. One- and 50-reader results are separate. The
+same-binary control uses the same code path as a future Go comparison.
+[Median interval method](https://itl.nist.gov/div898/software/dataplot/refman1/auxillar/mediancl.htm)
+
+The report covers the active fixed session and event workload, with optional
+seeded history. Dedicated host conditions, balanced run order, warm idle,
+scripted turns, burst, and full-install acceptance still need their
+respective evidence.
+
 ### Daemon process accounting
 
 Each lane records `process_accounting` in `report.json`. Daemon startup
