@@ -56,3 +56,23 @@ python3 conformance/rewrite/capture_event_filters.py /path/to/daemon /path/to/ca
 Use the [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
 for the candidate. Add `--record` on the pinned archive run to write a fresh
 observation for fixture review.
+
+## Released CLI journeys
+
+Use the pinned OpenCode 2.4.5 archive for the client. The runner starts an
+isolated V2 endpoint and a local scripted provider. It verifies authentication
+and scoped session listing through `opencode api`, JSON turn records through
+`opencode run`, and keyboard input and completion through `opencode mini`.
+The run lane checks inline file content and a fork that preserves its source.
+
+```sh
+python3 conformance/rewrite/capture_released_cli.py /path/to/archive /path/to/stock-evidence
+python3 conformance/rewrite/capture_released_cli.py /path/to/archive /path/to/candidate-evidence \
+  --candidate /path/to/daemon --candidate-config /path/to/daemon.json
+```
+
+The [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
+selects the server for the candidate lane. Both lanes keep the released client
+fixed. Go builds the local scripted provider. The Mini journey uses Python
+Pexpect and records the original terminal output. Select `--journey run` to
+run the noninteractive CLI checks separately.
