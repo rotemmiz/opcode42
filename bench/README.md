@@ -692,9 +692,11 @@ local write. The runner replays these entries in order and saves per-response
 usage, observed subtotals, and coverage in `provider-summary.json`. The
 parser accounts for complete Chat Completions JSON replies or the final usage
 event of a complete SSE stream. Cache reads and reasoning are subsets of the
-wire prompt and completion totals. The attempt ledger carries a total for a
-dimension only when every request reported that dimension, so an interrupted
-stream or HTTP error can leave some usage unknown even after a successful retry.
+wire prompt and completion totals. Additional completion token categories
+such as rejected predictions can leave visible output unknown. The attempt
+ledger carries a total for a dimension only when every request reported it,
+so an interrupted stream or HTTP error can leave usage unknown even after a
+successful retry.
 
 The loopback provider scripts every tool argument, answer, and reported token
 count. These local runs have zero spend. Metered runs still need an upstream

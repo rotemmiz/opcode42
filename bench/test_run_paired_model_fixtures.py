@@ -2,11 +2,13 @@ import base64
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import replace
-from http.client import HTTPConnection
+from http.client import HTTPConnection, RemoteDisconnected
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from run_paired_model_fixtures import digest_settings, effective_settings, freeze_plan
@@ -217,6 +219,39 @@ class ProviderWireJournalTests(unittest.TestCase):
             self.assertEqual(report["coverage"]["provider_total"], 1)
             self.assertEqual(report["observed_subtotal"]["provider_total"], INPUT_TOKENS + OUTPUT_TOKENS)
             self.assertIsNone(report["usage"]["provider_total"])
+
+    def test_failed_header_dispatch_records_interruption_before_rejection_status(self):
+        with tempfile.TemporaryDirectory() as scratch, ExitStack() as stack:
+            evidence = Path(scratch)
+            try:
+                trace = stack.enter_context(scripted_provider("Begin", [], [], "Done", evidence))
+            except PermissionError:
+                self.skipTest("loopback sockets are unavailable in this sandbox")
+            address = urlsplit(trace.base_url)
+            self.assertEqual(address.hostname, "127.0.0.1")
+            request = {"model": "wrong-model", "stream": True, "messages": [{"role": "user", "content": "Begin"}]}
+            connection = HTTPConnection(address.hostname, address.port, timeout=3)
+            try:
+                with patch.object(BaseHTTPRequestHandler, "end_headers", side_effect=BrokenPipeError) as send_headers:
+                    connection.request("POST", COMPLETIONS, json.dumps(request), {"Content-Type": "application/json"})
+                    with self.assertRaises(RemoteDisconnected):
+                        connection.getresponse()
+                    send_headers.assert_called_once()
+            finally:
+                connection.close()
+            stack.close()
+
+            self.assertEqual(trace.round_trips, 1)
+            self.assertTrue(any("rejected" in error for error in trace.errors))
+            journal = (evidence / "provider-responses.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(journal), 1)
+            record = json.loads(journal[0])
+            self.assertIsNone(record["status"])
+            self.assertIsNone(record["content_type"])
+            self.assertIs(record["body_complete"], False)
+            self.assertEqual(base64.b64decode(record["body_base64"]), b"")
+            receipt, = read_usage_journal(journal, trace.round_trips)["receipts"]
+            self.assertEqual(receipt["outcome"], "interrupted")
 
     def test_journal_rejects_omitted_and_duplicated_entries(self):
         first, second = [json.dumps(response_record(index, 400, "application/json", b"{}", True))

@@ -273,6 +273,7 @@ def scripted_provider(prompt, history, steps, reply, evidence_dir):
                     frontier = max(frontier, stage + 1)
 
         def dispatch(self, status, content_type, body, stage, frames):
+            headers_sent = False
             complete = False
             try:
                 self.connection.settimeout(IO_TIMEOUT)
@@ -280,6 +281,7 @@ def scripted_provider(prompt, history, steps, reply, evidence_dir):
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
+                headers_sent = True
                 self.wfile.write(body)
                 self.wfile.flush()
                 complete = True
@@ -287,7 +289,8 @@ def scripted_provider(prompt, history, steps, reply, evidence_dir):
                 trace.errors.append(f"request {trace.round_trips}: response not dispatched ({type(error).__name__})")
             finally:
                 # sendall cannot report a partial prefix after a socket failure.
-                record = response_record(trace.round_trips, status, content_type, body if complete else b"", complete)
+                record = response_record(trace.round_trips, status if headers_sent else None,
+                                         content_type if headers_sent else None, body if complete else b"", complete)
                 append_record(responses, {**record, "stage": stage, "frames": frames,
                                           "dispatched": status == 200 and complete})
             return complete

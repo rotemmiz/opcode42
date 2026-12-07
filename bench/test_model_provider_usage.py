@@ -160,6 +160,17 @@ class ChatResponseUsage(unittest.TestCase):
         self.assertEqual(report["usage"], dict(zip(BUCKETS, (75, 29, 11, 45, None, None))))
         self.assertEqual(report["coverage"]["provider_total"], 0)
 
+    def test_rejected_predictions_can_make_visible_output_unknown(self):
+        usage = wire_usage(8, 10, 18, cached=2, reasoning=3)
+        for rejected, visible in ((0, 7), (4, None)):
+            with self.subTest(rejected=rejected):
+                usage["completion_tokens_details"]["rejected_prediction_tokens"] = rejected
+                body = sse_record(FINISH) + sse_record(usage_event(usage)) + DONE
+                report = inspect_chat_response(200, "text/event-stream", body, True)
+                self.assertEqual(report["outcome"], "completed")
+                self.assertTrue(report["usage_authoritative"])
+                self.assertEqual(report["usage"], dict(zip(BUCKETS, (6, visible, 3, 2, None, 18))))
+
     def test_inconsistent_counts_and_invalid_usage_are_rejected(self):
         usage = CONTROLS["sse-final-split"][0][3]
         for case, malformed in (

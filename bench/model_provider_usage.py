@@ -53,6 +53,10 @@ def normalize_usage(usage):
     total = optional_count(usage, "total_tokens")
     cached = subset(usage, "prompt_tokens_details", "cached_tokens", prompt)
     reasoning = subset(usage, "completion_tokens_details", "reasoning_tokens", completion)
+    details = usage.get("completion_tokens_details") or {}
+    other_output = any(value is not None and (not count(value) or value > 0)
+                       for key, value in details.items() if key != "reasoning_tokens")
+    visible = completion - reasoning if completion is not None and reasoning is not None and not other_output else None
     known_minimum = (prompt if prompt is not None else cached or 0) + (
         completion if completion is not None else reasoning or 0
     )
@@ -63,7 +67,7 @@ def normalize_usage(usage):
         "input_uncached": prompt - cached if prompt is not None and cached is not None else None,
         "cache_read": cached,
         "cache_write": None,
-        "output_visible": completion - reasoning if completion is not None and reasoning is not None else None,
+        "output_visible": visible,
         "reasoning": reasoning,
         "provider_total": total,
     }
