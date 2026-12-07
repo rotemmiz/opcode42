@@ -181,7 +181,7 @@ class SignedReleaseV2Probe {
         backgroundRelease()
         native.askPermission(permissions, tapId, fixturePath)
         check(device.openNotification()) { "Could not open Android's notification shade." }
-        awaitPermissionNotification(notice, noticeBody)
+        awaitPermissionNotification(notice, noticeBody, tapId)
         click(notice)
         find(resource("chat-title").text(sessionTitle))
         native.settlePermission(permissions, tapId)
@@ -189,11 +189,11 @@ class SignedReleaseV2Probe {
         val clearId = "per_android_fcm_clear"
         backgroundRelease()
         check(device.openNotification()) { "Could not reopen Android's notification shade." }
-        awaitNotificationGone(notice)
+        awaitNotificationGone(notice, tapId)
         native.askPermission(permissions, clearId, fixturePath)
-        awaitPermissionNotification(notice, noticeBody)
+        awaitPermissionNotification(notice, noticeBody, clearId)
         native.settlePermission(permissions, clearId)
-        awaitNotificationGone(notice)
+        awaitNotificationGone(notice, clearId)
 
         check(device.pressBack()) { "Could not close Android's notification shade." }
         launchRelease()
@@ -294,16 +294,29 @@ class SignedReleaseV2Probe {
         SystemClock.sleep(1_000)
     }
 
-    private fun awaitPermissionNotification(title: BySelector, body: BySelector) {
+    private fun awaitPermissionNotification(title: BySelector, body: BySelector, id: String) {
         check(findFresh(title, PUSH_TIMEOUT_MS) != null) { "The permission notification did not appear in the shade." }
         find(body)
+        check(hasActivePermissionNotification(id)) { "Android did not report the expected active permission notification." }
         check(device.currentPackageName != RELEASE_PACKAGE) { "The signed release opened before the notification was tapped." }
     }
 
-    private fun awaitNotificationGone(title: BySelector) {
+    private fun awaitNotificationGone(title: BySelector, id: String) {
         awaitEvidence("The background permission notification was not cleared.", PUSH_TIMEOUT_MS) {
             check(device.currentPackageName != RELEASE_PACKAGE) { "The signed release opened before the silent clear." }
-            findFresh(title, 500) == null
+            !hasActivePermissionNotification(id) && findFresh(title, 500) == null
+        }
+    }
+
+    private fun hasActivePermissionNotification(id: String): Boolean {
+        // Only inspect notification keys. They confirm removal even if the shade closes or locks.
+        val status = "OPCODE42_NOTIFICATION_LIST_OK"
+        val output = device.executeShellCommand("cmd notification list && printf '\\n$status\\n'")
+        val rows = output.trimEnd().lineSequence().toList()
+        check(rows.lastOrNull() == status) { "The device did not list active notification keys." }
+        return rows.dropLast(1).any { key ->
+            val fields = key.split('|')
+            fields.size >= 5 && fields[1] == RELEASE_PACKAGE && fields[3].endsWith(":$id")
         }
     }
 
