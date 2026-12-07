@@ -120,6 +120,13 @@
         "sha256": "51a439e5522d4dd05c2ac8e97cf3cfddeffdc3d4116f644acb901741d940fdff"
       }
     },
+    "desktop_packages": {
+      "linux-arm64": {
+        "url": "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-desktop-linux-arm64.deb",
+        "size": 250456984,
+        "sha256": "86fb4ff8c161899e93b446dfdf5ac9d0c2788d0a6bc66adf03593a410b5eb561"
+      }
+    },
     "capture": {
       "arguments": [
         "serve",

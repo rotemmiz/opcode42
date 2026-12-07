@@ -137,3 +137,45 @@ fixture checks both V2 reply requests, confirms the stored answer and
 cleared permission independently, and requires a fresh decision when
 the same file-read request repeats. Additional web and packaged desktop
 journeys have their own release gates.
+
+## Released Linux ARM64 desktop
+
+Run the packaged OpenCode Desktop 2.4.5 client against a separate stock
+server launched from the package's bundled CLI. The fixture checks the
+desktop's built-in daemon and native renderer, then drives the actual X11
+window through password rejection, authenticated server attachment, workspace
+selection, and a scripted turn in a remote-only session.
+
+Use the [pinned Linux ARM64 .deb](https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-desktop-linux-arm64.deb),
+a local Linux ARM64 Docker engine with the `ubuntu:24.04` image available,
+Python 3, and the Go version specified in `go.mod`.
+
+```sh
+python3 conformance/rewrite/capture_released_desktop.py /path/to/opencode-desktop-linux-arm64.deb /path/to/stock-evidence
+python3 conformance/rewrite/capture_released_desktop.py /path/to/opencode-desktop-linux-arm64.deb /path/to/candidate-evidence \
+  --candidate /path/to/linux-arm64-daemon --candidate-config /path/to/daemon.json
+```
+
+The [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
+configures the candidate. The candidate must honor the loopback hostname,
+the password environment variable, and the provider supplied through
+`OPENCODE_CONFIG_CONTENT`. Both modes use the same pinned desktop package and
+the repository's [scripted workload](../../bench/workloads/streamed-text.v1.json).
+
+The runner verifies the package size and SHA-256. The container installs its
+Ubuntu dependencies before disconnecting its Docker bridge. The app, two
+daemons, and scripted model then run with loopback as the only interface and
+with separate disposable state for the two daemons. The fixture publishes no
+ports or host mounts. It uses Xvfb and Openbox at a fixed geometry, OCR to
+check the visible renderer transitions, and real X11 events for input. The
+stock Electron launch disables its own sandbox and GPU in the disposable
+Docker container. The path capture uses Docker's ordinary `CAP_NET_RAW` in
+that container's network namespace.
+
+Evidence includes native screenshots, separate daemon identities, verified
+persistent history and token usage, and loopback HTTP methods and paths
+observed during the desktop turn. The request capture omits query strings,
+headers, and bodies. The fixture requires the prompt and model traffic to hit
+the expected ports, rejects any built-in sidecar mutation during the turn,
+and reads the session independently from both daemons. The container and its
+private logs are removed when the run exits.
