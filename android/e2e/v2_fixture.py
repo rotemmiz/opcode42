@@ -5,10 +5,12 @@ import argparse
 import contextlib
 import hashlib
 import http.client
+from ipaddress import IPv4Address, IPv4Network
 import json
 import os
 from pathlib import Path
 import platform
+import secrets
 import signal
 import socket
 import subprocess
@@ -24,6 +26,8 @@ from capture import PASSWORD, ROOT, install_binary, probe, sha256
 
 ORACLE = "v2.4.5"
 USER = "opencode"
+LOOPBACK = "127.0.0.1"
+LAN_NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 # Both endpoints reuse these identifiers to expose cross-server cache leaks.
 SESSION_ID = "ses_android_v2_read"
 PAGE_SIZE = 20
@@ -38,8 +42,8 @@ CATALOG_VARIANT = "catalog-fast"
 CATALOG_AGENT_ID = "catalog-builder"
 
 
-def request(port, method, path, body=None):
-    result = probe(port, method, path, USER, body)
+def request(port, method, path, body=None, *, host=LOOPBACK, password=PASSWORD):
+    result = probe(port, method, path, USER, body, host=host, password=password)
     if result["status"] != 200 or result["media_type"] != "application/json":
         raise RuntimeError(f"{method} {path}: {result}")
     return result["body"]
@@ -55,7 +59,8 @@ def initialize_workspace(workspace, env):
 
 
 @contextlib.contextmanager
-def server(binary, config, state, log, project, *, model_config=None, prepare=None):
+def server(binary, config, state, log, project, *, model_config=None, prepare=None,
+           host=LOOPBACK, password=PASSWORD):
     workspace = state / project
     tmp = state / "tmp"
     tmp.mkdir(parents=True)
@@ -66,7 +71,7 @@ def server(binary, config, state, log, project, *, model_config=None, prepare=No
         "USER": "opcode42-android-fixture",
         "LOGNAME": "opcode42-android-fixture",
         "CI": "1",
-        config["password_env"]: PASSWORD,
+        config["password_env"]: password,
         "OPENCODE_DISABLE_AUTOUPDATE": "true",
         "OPENCODE_DISABLE_MODELS_FETCH": "true",
         **{f"XDG_{key}_HOME": str(state / key.lower()) for key in ("CONFIG", "DATA", "STATE", "CACHE")},
@@ -77,9 +82,10 @@ def server(binary, config, state, log, project, *, model_config=None, prepare=No
     if prepare is not None:
         workspace = prepare(workspace, env)
     with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
+        listener.bind((host, 0))
         port = listener.getsockname()[1]
-    args = [str(port) if arg == "<port>" else arg for arg in config["arguments"]]
+    replacements = {"<port>": str(port), LOOPBACK: host}
+    args = [replacements.get(arg, arg) for arg in config["arguments"]]
     with log.open("wb") as stream, subprocess.Popen(
         [binary, *args], cwd=workspace, env=env, stdout=stream, stderr=stream,
     ) as daemon:
@@ -88,7 +94,7 @@ def server(binary, config, state, log, project, *, model_config=None, prepare=No
                 if daemon.poll() is not None:
                     raise RuntimeError(f"{project} server exited with {daemon.returncode}. See {log}.")
                 try:
-                    ready = probe(port, "GET", config["readiness"], USER)
+                    ready = probe(port, "GET", config["readiness"], USER, host=host, password=password)
                 except (ConnectionError, TimeoutError, http.client.HTTPException):
                     time.sleep(0.1)
                     continue
@@ -103,7 +109,7 @@ def server(binary, config, state, log, project, *, model_config=None, prepare=No
                 break
             else:
                 raise RuntimeError(f"{project} server did not become ready. See {log}.")
-            if probe(port, "GET", config["readiness"], None)["status"] != 401:
+            if probe(port, "GET", config["readiness"], None, host=host)["status"] != 401:
                 raise RuntimeError(f"{project} server did not require credentials")
             yield port, workspace, env
         finally:
@@ -449,6 +455,37 @@ def start_events_fixture(stack, binary, config, state, output, fixture, *, tool)
     return proxy, None
 
 
+def start_lan_fixture(stack, binary, config, state, output, fixture, address, password):
+    title = "Android V2 LAN discovery fixture"
+    port, _, _ = stack.enter_context(server(
+        binary, config, state / "lan", output / "lan-backend.log", "lan-project",
+        host=address, password=password,
+    ))
+    session = request(port, "POST", "/api/session", {"title": title}, host=address, password=password)["data"]
+    stored = request(port, "GET", f"/api/session/{session['id']}", host=address, password=password)["data"]
+    if stored["id"] != session["id"] or stored["title"] != title:
+        raise RuntimeError("The pinned V2 server did not retain the LAN fixture session")
+    fixture["lan"] = {
+        "address": address,
+        "port": port,
+        "service_name": f"opencode-{port}",
+        "service_type": "_http._tcp",
+        "session_id": stored["id"],
+        "session_title": title,
+    }
+    return port, None
+
+
+def lan_address(value):
+    try:
+        address = IPv4Address(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("--lan-address requires a private IPv4 interface address") from error
+    if str(address) != LOOPBACK and not any(address in network for network in LAN_NETWORKS):
+        raise argparse.ArgumentTypeError("--lan-address requires a private IPv4 interface address")
+    return str(address)
+
+
 def stop(signum, frame):
     raise SystemExit(0)
 
@@ -457,9 +494,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oracle_file", type=Path, help="pinned release archive or verified release binary")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--profile", choices=("read", "stream", "catalog", "decisions", "workspace", "push", "media", "events", "events-tool", "media-active-fold"), default="read")
+    parser.add_argument(
+        "--profile",
+        choices=("read", "stream", "catalog", "decisions", "workspace", "push", "media",
+                 "events", "events-tool", "media-active-fold", "lan"),
+        default="read",
+    )
+    parser.add_argument("--lan-address", type=lan_address,
+                        help="explicit LAN address for the lan profile, or 127.0.0.1 for host-only verification")
     parser.add_argument("--verify-workspace", action="store_true", help="Run the workspace recipe on the host without a device")
     args = parser.parse_args()
+    if (args.profile == "lan") != bool(args.lan_address):
+        parser.error("--profile lan and --lan-address must be used together")
     if args.verify_workspace and args.profile != "workspace":
         parser.error("--verify-workspace requires --profile workspace")
     oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
@@ -479,7 +525,12 @@ def main():
         else:
             binary = install_binary(archive, metadata, state)
         fixture = {"oracle": ORACLE, "binary_sha256": sha256(binary)}
-        if args.profile == "workspace":
+        password = secrets.token_urlsafe(24) if args.profile == "lan" else PASSWORD
+        if args.profile == "lan":
+            primary, secondary = start_lan_fixture(
+                stack, binary, oracle["capture"], state, output, fixture, args.lan_address, password,
+            )
+        elif args.profile == "workspace":
             from v2_workspace_fixture import start_workspace_fixture, verify_workspace_fixture
 
             primary, secondary = start_workspace_fixture(stack, server, binary, oracle["capture"], state, output, fixture)
@@ -506,9 +557,10 @@ def main():
             verify_workspace_fixture(primary, secondary, output, fixture)
             print(f"Workspace verification passed. See {output / 'workspace-evidence.json'}.")
             return
-        ready = output / "connections.tmp"
-        ready.write_text(f"{primary}\n{secondary or ''}\n{PASSWORD}\n")
-        ready.rename(output / "connections")
+        descriptor, ready = tempfile.mkstemp(prefix="connections.", dir=output)
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(f"{primary}\n{secondary or ''}\n{password}\n")
+        Path(ready).replace(output / "connections")
         while True:
             signal.pause()
 
