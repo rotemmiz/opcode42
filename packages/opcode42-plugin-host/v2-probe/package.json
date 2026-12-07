@@ -1,0 +1,8 @@
+{
+  "name": "opcode42-v2-plugin-probe",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@opencode/plugin": "2.4.5"
+  }
+}

@@ -39,6 +39,13 @@ against either the pinned release or a local candidate. It covers typed
 authentication, history paging, SDK-side event filtering, and plugin RPC
 across two locations.
 
+## Server plugin feasibility
+
+The [server plugin probe](../../packages/opcode42-plugin-host/v2-probe/README.md)
+loads the unchanged 2.4.5 worktree fixture with a test-only Go/Bun worker and
+the checksum-pinned released server. A local tool and hook fixture exercises
+registration, nested Go storage callbacks, and cleanup on the worker.
+
 ## Raw event filters
 
 The event filter runner uses authenticated HTTP subscriptions and compares the
