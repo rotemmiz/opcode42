@@ -21,11 +21,12 @@ for module_path in ("conformance/rewrite", "android/e2e"):
 
 from capture import sha256
 from model_pair_cases import CASE_NAMES, build_case
-from model_pair_provider import INPUT_TOKENS, MAX_REQUESTS, MODEL_ID, OUTPUT_TOKENS, scripted_provider
+from model_pair_provider import FIXTURE_USAGE, MAX_REQUESTS, MODEL_ID, scripted_provider
 from model_pair_session import MODEL, SessionAPI, TurnTimeout, admit_turn, collect_history, open_session, require, wait_for_turn
+from model_provider_usage import read_usage_journal, summarize_usage
 from model_repair_runtime import IMAGE as REPAIR_IMAGE, runtime_platform
 from model_v2_history import observe_turn
-from report_v2_model_evaluation import BUCKETS, generate_report
+from report_v2_model_evaluation import generate_report
 from restart_process_fixture import available_port, isolated_environment, restart_server
 from v2_daemon import ORACLE, select_daemon
 
@@ -84,7 +85,7 @@ def effective_settings(case, workspace, evidence, provider_url):
         "tool_steps": [{"name": step.name, "arguments": step.arguments} for step in case.steps],
         "provider_request_options": PROVIDER_OPTIONS,
         "provider_request_limit": MAX_REQUESTS,
-        "scripted_usage_per_response": {"input": INPUT_TOKENS, "output": OUTPUT_TOKENS},
+        "scripted_usage_per_response": FIXTURE_USAGE,
         "http_timeout_seconds": 8,
     }
     if case.mcp_config:
@@ -217,17 +218,27 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256):
             http.client.HTTPException, subprocess.SubprocessError) as error:
         status, effects, redundant, arguments = "infrastructure", "unknown", None, None
         save_json(directory / "error.json", {"type": type(error).__name__, "message": str(error)})
+    accounting = {**summarize_usage([]), "receipts": []}
     if trace is not None:
+        try:
+            with (directory / "provider-responses.jsonl").open(encoding="utf-8") as journal:
+                replay = read_usage_journal(journal, trace.round_trips)
+            require(replay["coverage"]["provider_total"] == trace.replies,
+                    "provider usage coverage differs from the number of dispatched scripted replies")
+            accounting = replay
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
+            status, effects, redundant, arguments = "infrastructure", "unknown", None, None
+            save_json(directory / "provider-replay-error.json", {"type": type(error).__name__, "message": str(error)})
         save_json(directory / "provider-summary.json", {
-            "completed": trace.completed, "round_trips": trace.round_trips, "replies": trace.replies,
-            "retries": trace.retries, "errors": trace.errors, "usage": trace.usage,
+            **accounting, "completed": trace.completed, "round_trips": trace.round_trips,
+            "replies": trace.replies, "retries": trace.retries, "errors": trace.errors,
         })
     record = {
         "attempt_id": attempt_id, "pair_id": plan["pair_id"], "sequence_in_pair": position, "target": target,
         "task_id": plan["task_id"], "variant": variant, "fixture_sha256": plan["fixture_sha256"],
         "model_snapshot": SNAPSHOT, "settings_sha256": plan["settings_sha256"],
         "status": status, "solved": status == "success", "side_effects": effects,
-        "usage": trace.usage if trace is not None else dict.fromkeys((*BUCKETS, "provider_total")),
+        "usage": accounting["usage"],
         "cost_usd": "0", "cost_source": "local-scripted-provider",
         "retries": trace.retries if trace is not None else None,
         "provider_round_trips": trace.round_trips if trace is not None else None,

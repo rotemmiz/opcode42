@@ -103,6 +103,9 @@ jobs:
             ${{ runner.temp }}/v2-model-pairs/**/evaluation.json
             ${{ runner.temp }}/v2-model-pairs/**/report.json
             ${{ runner.temp }}/v2-model-pairs/**/grade.json
+            ${{ runner.temp }}/v2-model-pairs/**/provider-responses.jsonl
+            ${{ runner.temp }}/v2-model-pairs/**/provider-summary.json
+            ${{ runner.temp }}/v2-model-pairs/**/provider-replay-error.json
             ${{ runner.temp }}/v2-model-pairs/**/error.json
           if-no-files-found: ignore
       - name: Upload V2 restart evidence
