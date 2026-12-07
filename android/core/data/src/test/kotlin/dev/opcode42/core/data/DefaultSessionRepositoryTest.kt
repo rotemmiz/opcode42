@@ -11,6 +11,7 @@ import dev.opcode42.core.sdk.HttpTransport
 import dev.opcode42.core.sdk.Opcode42Client
 import dev.opcode42.core.store.AppStore
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -24,6 +25,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.QueueDispatcher
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -118,6 +120,94 @@ class DefaultSessionRepositoryTest {
         assertEquals(ModelRef("fixture", "selected"), session.model)
         assertEquals("build", session.agent)
         assertEquals("Fresh title", session.title)
+    }
+
+    @Test fun refreshRetriesAfterAConcurrentCreate() = runBlocking {
+        assertRefreshRetriesAfterWrite(
+            initialIds = listOf("kept"),
+            expectedIds = listOf("kept", "created"),
+            writeResponse = { request ->
+                if (request.path == "/api/session" && request.method == "POST") json(session("created", "New"))
+                else null
+            },
+        ) {
+            assertEquals("created", repo.create("/alternate").getOrThrow().id)
+        }
+    }
+
+    @Test fun refreshRetriesAfterAConcurrentDelete() = runBlocking {
+        assertRefreshRetriesAfterWrite(
+            initialIds = listOf("kept", "deleted"),
+            expectedIds = listOf("kept"),
+            writeResponse = { request ->
+                if (request.path == "/api/session/deleted" && request.method == "DELETE")
+                    MockResponse().setResponseCode(204)
+                else null
+            },
+        ) {
+            assertEquals(setOf("deleted"), repo.delete("deleted").getOrThrow())
+        }
+    }
+
+    private suspend fun assertRefreshRetriesAfterWrite(
+        initialIds: List<String>,
+        expectedIds: List<String>,
+        writeResponse: (RecordedRequest) -> MockResponse?,
+        mutate: suspend () -> Unit,
+    ) = coroutineScope {
+        val staleRequested = CountDownLatch(1)
+        val releaseStale = CountDownLatch(1)
+        val freshRequested = CountDownLatch(1)
+        val releaseFresh = CountDownLatch(1)
+        val pageReads = AtomicInteger()
+        fun listing(ids: List<String>): MockResponse {
+            val rows = ids.joinToString(",") { """{"id":"$it","location":{"directory":"/work"}}""" }
+            return json("""{"data":[$rows],"cursor":{}}""")
+        }
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/api/project" -> json("[]")
+                request.requestUrl?.encodedPath == "/api/session" && request.method == "GET" ->
+                    when (pageReads.incrementAndGet()) {
+                        1 -> listing(initialIds)
+                        2 -> {
+                            staleRequested.countDown()
+                            if (releaseStale.await(5, TimeUnit.SECONDS)) listing(initialIds)
+                            else MockResponse().setResponseCode(503)
+                        }
+                        3 -> {
+                            freshRequested.countDown()
+                            if (releaseFresh.await(5, TimeUnit.SECONDS)) listing(expectedIds)
+                            else MockResponse().setResponseCode(503)
+                        }
+                        else -> MockResponse().setResponseCode(500)
+                    }
+                else -> writeResponse(request) ?: MockResponse().setResponseCode(404)
+            }
+        }
+
+        repo.refreshAll().getOrThrow()
+        suspend fun visibleIds() = repo.snapshot.first().sessions.mapTo(mutableSetOf()) { it.id }
+        val expected = expectedIds.toSet()
+        val load = launch(kotlinx.coroutines.Dispatchers.Default) { repo.refreshAll().getOrThrow() }
+        try {
+            assertTrue(staleRequested.await(5, TimeUnit.SECONDS))
+            mutate()
+            assertEquals(expected, visibleIds())
+
+            releaseStale.countDown()
+            val retried = freshRequested.await(5, TimeUnit.SECONDS)
+            assertEquals(expected, visibleIds())
+            assertTrue("The listing must retry when a write commits during its read", retried)
+        } finally {
+            releaseStale.countDown()
+            releaseFresh.countDown()
+        }
+        load.join()
+
+        assertEquals(expected, visibleIds())
+        assertEquals(3, pageReads.get())
     }
 
     private fun json(body: String) = MockResponse()
