@@ -98,6 +98,25 @@ def completion_payload(data, object_type):
     return payload
 
 
+def completion_payloads(receipt):
+    media = (receipt.content_type or "").partition(";")[0].strip().lower()
+    if media == "application/json":
+        yield completion_payload(receipt.body, "chat.completion")
+        return
+    if media != "text/event-stream":
+        raise ValueError("unsupported Chat Completions response type")
+    done = False
+    for event in sse_events(receipt.body):
+        if done:
+            raise ValueError("data after terminal Chat Completions event")
+        if event.strip() == b"[DONE]":
+            done = True
+        else:
+            yield completion_payload(event, "chat.completion.chunk")
+    if not done:
+        raise ValueError("Chat Completions stream has no terminal event")
+
+
 def inspect_chat_response(status, content_type, body, body_complete):
     """Account for one HTTP response without inferring usage or charges from an error."""
     media_type = (content_type or "").partition(";")[0].lower().strip()

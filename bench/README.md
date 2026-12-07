@@ -738,3 +738,39 @@ python3 -B -m unittest discover -s bench -p 'test_model_pair_outcome.py'
 python3 -B -m unittest discover -s bench -p 'test_model_pair_workspace.py'
 python3 -B -m unittest discover -s bench -p 'test_model_tool_*.py'
 ```
+
+## Replay provider cost from a frozen rate card
+
+Freeze the rate card's SHA-256 as `rate_card_sha256` in the unpriced paired
+evaluation. The calculator accepts `real-model` and `synthetic-control`
+ledgers. Its output gives the paired reporter `rate-card-computed` costs.
+The original evaluation and capture files stay available for independent
+replay.
+
+- A version 1 rate card declares `currency` as `USD`, `unit_tokens` as
+  `1000000`, a `source_reference`, and an inclusive `valid_from` and exclusive
+  `valid_until` in UTC. Its `scope` supplies `provider`, `api_product`,
+  `model_snapshot`, `service_tier`, and `billing_scope`. Set
+  `rates_usd_per_million` to a decimal string for each usage bucket. Use null
+  for a scope where a bucket does not apply and record its reason under
+  `non_billable`.
+- Bind each attempt's `billing_context_sha256` to its `billing-context.json`.
+  The version 1 context carries `attempt_id`, `request_journal_sha256`,
+  `response_journal_sha256`, and `receipts` in request order. Each entry has
+  `request` (starting at 1), effective `scope`, `billing_time` in UTC, and
+  optionally `provider_request_id`. Keep provider-verified billing metadata
+  in the capture and omit credentials. The calculator checks the pinned model
+  in the request and response and reconciles the response usage to the
+  existing attempt ledger. When the response omits the effective tier, use
+  provider-verified tier evidence in the context. Repeated wire receipts need
+  distinct provider request IDs to establish separate costs.
+
+```sh
+python3 -B bench/price_v2_model_evaluation.py /path/to/evaluation.json /path/to/rate-card.json /path/to/priced-run
+python3 -B bench/report_v2_model_evaluation.py /path/to/priced-run/evaluation.json
+```
+
+The new directory also contains `cost-evidence.json` with a priced subtotal
+and coverage for each attempt. Both failed attempts and retries contribute
+their observed receipts. Incomplete billable usage, an interrupted reply,
+or an unmatched scope leaves that receipt and the complete attempt cost unknown.
