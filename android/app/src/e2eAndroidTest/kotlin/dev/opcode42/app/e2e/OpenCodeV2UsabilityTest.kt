@@ -2,6 +2,8 @@ package dev.opcode42.app.e2e
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
+import android.graphics.Rect
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -58,7 +60,7 @@ class OpenCodeV2UsabilityTest : AndroidJourney() {
             element(By.res("chat-title").text("New session"))
             element(By.res(composerId).text(edited))
 
-            val composer = automation.composer()
+            val composer = checkNotNull(automation.composer()) { "The chat composer is missing" }
             assertTrue("The composer should expose editable text semantics", composer.isEditable)
             val actions = composer.actionList.map { it.id }
             assertTrue(actions.contains(AccessibilityNodeInfo.ACTION_SET_TEXT))
@@ -71,11 +73,13 @@ class OpenCodeV2UsabilityTest : AndroidJourney() {
                 assertTrue(automation.sendButton().performAction(AccessibilityNodeInfo.ACTION_CLICK))
             }
             see("scripted turn complete")
-            val session = request("GET", "/api/session").getJSONArray("data").getJSONObject(0).getString("id")
+            val sessions = request("GET", "/api/session").getJSONArray("data")
+            assertEquals("The submission must create exactly one session", 1, sessions.length())
+            val session = sessions.getJSONObject(0).getString("id")
             val messages = request("GET", "/api/session/$session/message?order=asc").getJSONArray("data")
             val rows = List(messages.length(), messages::getJSONObject)
             assertEquals(listOf(edited), rows.filter { it.getString("type") == "user" }.map { it.getString("text") })
-            report("The labelled Send action submitted the edited draft once, verified in released-server history.")
+            report("The edited draft appeared exactly once in released-server history.")
         } finally {
             val cleanup = instrumentation.uiAutomation
             cleanup.restoreSetting(font, originalFont)
@@ -101,36 +105,83 @@ class OpenCodeV2UsabilityTest : AndroidJourney() {
                     manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
                         .any { it.resolveInfo.serviceInfo.packageName == "com.google.android.marvin.talkback" }
             }
+            var chatFocusSince = SystemClock.uptimeMillis()
             waitUntil("The chat did not regain focus after the TalkBack first-run prompt") {
-                when (automation.rootInActiveWindow?.packageName?.toString()) {
+                if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                val activePackage = automation.rootInActiveWindow?.packageName?.toString()
+                when (activePackage) {
                     "com.android.permissioncontroller", "com.google.android.permissioncontroller",
                     "com.google.android.marvin.talkback" -> {
                         // Back dismisses the service's first-run UI without granting notifications.
                         automation.command("input keyevent KEYCODE_BACK")
-                        false
                     }
-                    instrumentation.targetContext.packageName -> true
-                    else -> false
                 }
+                val chatHasFocus = activePackage == instrumentation.targetContext.packageName &&
+                    withActivity { it.hasWindowFocus() }
+                if (!chatHasFocus) chatFocusSince = SystemClock.uptimeMillis()
+                // TalkBack can launch the permission dialog just after it reports that it is active.
+                chatHasFocus && SystemClock.uptimeMillis() - chatFocusSince >= 1_200
             }
+            val window = Rect().also { checkNotNull(automation.rootInActiveWindow).getBoundsInScreen(it) }
             val send = automation.sendButton()
-            assertTrue("The labelled Send button did not accept accessibility focus",
-                send.isAccessibilityFocused || send.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS))
-            waitUntil("The Send button did not hold Android accessibility focus") {
-                automation.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)?.contentDescription == "Send"
+            val sendBounds = Rect().also(send::getBoundsInScreen)
+            val startX = window.left + window.width() / 4
+            val endX = window.right - window.width() / 4
+            val y = window.centerY()
+            val tapX = window.centerX()
+            assertTrue("The double tap must land away from Send", !sendBounds.contains(tapX, y))
+
+            var focus = automation.chatAccessibilityFocus()
+            for (step in 1..12) {
+                if (focus == send) break
+                focus = swipeFocus(automation, "right", startX, endX, y, focus)
             }
-            assertTrue("The focused Send button did not accept its accessibility click",
-                automation.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
-                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
-            report("TalkBack was bound while Android accessibility focus moved to labelled Send and its accessibility click submitted the draft.")
+            assertEquals("Right swipes did not reach the labelled Send button", send, focus)
+            val previous = swipeFocus(automation, "left", endX, startX, y, focus)
+            focus = swipeFocus(automation, "right", startX, endX, y, previous)
+            assertEquals("Reversing direction did not return TalkBack focus to Send", send, focus)
+
+            assertEquals("Only the double tap should create a session", 0,
+                request("GET", "/api/session").getJSONArray("data").length())
+            report("TalkBack right and left swipes moved accessibility focus to Send, back, and onto Send again.")
+            report("E2E request TalkBack double-tap $tapX $tapX $y")
+            waitUntil("TalkBack's double tap did not clear the sent draft") {
+                automation.composer()?.let { it.text.isNullOrEmpty() } == true
+            }
+            report("TalkBack activated the focused Send button from a double tap away from the button.")
         } finally {
             automation.restoreSetting(services, originalServices)
             automation.restoreSetting(enabled, originalEnabled)
         }
     }
 
-    private fun UiAutomation.composer() = checkNotNull(rootInActiveWindow)
-        .descendants().single { it.viewIdResourceName == composerId }
+    private fun UiAutomation.chatAccessibilityFocus(): AccessibilityNodeInfo? {
+        if (Build.VERSION.SDK_INT >= 34) clearCache()
+        return findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+            ?.takeIf { it.packageName == instrumentation.targetContext.packageName }
+    }
+
+    private fun swipeFocus(
+        automation: UiAutomation,
+        direction: String,
+        startX: Int,
+        endX: Int,
+        y: Int,
+        previous: AccessibilityNodeInfo?,
+    ): AccessibilityNodeInfo {
+        report("E2E request TalkBack $direction $startX $endX $y")
+        var focus: AccessibilityNodeInfo? = null
+        waitUntil("TalkBack focus did not move after swiping $direction from ${previous?.focusLabel()}") {
+            focus = automation.chatAccessibilityFocus()
+            focus != null && focus != previous
+        }
+        return checkNotNull(focus).also { report("TalkBack focus after swiping $direction is ${it.focusLabel()}.") }
+    }
+
+    private fun AccessibilityNodeInfo.focusLabel() = contentDescription ?: viewIdResourceName ?: text ?: className
+
+    private fun UiAutomation.composer() = rootInActiveWindow
+        ?.descendants()?.singleOrNull { it.viewIdResourceName == composerId }
 
     private fun UiAutomation.sendButton() = checkNotNull(rootInActiveWindow)
         .descendants().single {
@@ -152,8 +203,8 @@ class OpenCodeV2UsabilityTest : AndroidJourney() {
         }
 
     private fun UiAutomation.restoreSetting(setting: String, value: String) {
-        val quotedValue = "'${value.replace("'", "'\\''")}'"
-        if (value == "null") command("settings delete $setting") else command("settings put $setting $quotedValue")
+        // UiAutomation passes arguments to Runtime.exec without shell quote processing.
+        if (value == "null") command("settings delete $setting") else command("settings put $setting $value")
     }
 
     private fun waitUntil(message: String, condition: () -> Boolean) {
