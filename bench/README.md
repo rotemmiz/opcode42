@@ -122,14 +122,42 @@ reader, using the driver's monotonic clock. The directory also contains daemon
 logs and pinned release/workload digests. Use `--workload` to replay a separate
 manifest without editing the checked-in fixture.
 
-The pilot drives only the released daemon in one location. The pages hold
+By default, the pilot drives the released daemon in one location. The pages hold
 session records without message histories. The 50 readers drain normally, and
 the sampler reports its attribution backend with each lane. Without Linux
 cgroup delegation, the sampled process tree remains a lower bound for
 descendants that escape observation or are reaped outside the daemon tree. The sampler, verification requests, and event drain window
 contribute to the observations as documented by the raw timings. This run is
-for validating the scenario ahead of adding Go V2, equivalent histories across
+for validating the scenario ahead of qualifying Go V2, equivalent histories across
 locations, burst and slow-reader profiles, and paired acceptance runs.
+
+### Run the same workload against a V2 candidate
+
+Use the same host, workload manifest, and process accounting mode for both
+runs. Each invocation starts fresh daemon processes and verifies the same
+jobs, ordered events, and history checks.
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/stock-results \
+  --workload bench/workloads/session-events-history-pilot.v1.json
+python3 bench/run_session_events_pilot.py /path/to/opcoded /path/to/candidate-results \
+  --candidate-config /path/to/daemon.json --workload bench/workloads/session-events-history-pilot.v1.json
+```
+
+Use the [V2 launch JSON format](../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate).
+The benchmark supplies a loopback port in place of the literal `<port>` and a
+disposable password for Basic auth as `opencode`. It verifies the version and
+PID in authenticated `/api/info` and checks rejection without credentials
+before seeding or sampling the workload. If using a wrapper, end with `exec`
+and record the underlying daemon digest with the results. Launch arguments
+are included in artifacts. Use the configured password environment variable
+for credentials.
+
+The report's `oracle` records the OpenCode 2.4.5 contract. The `daemon` record
+describes the process launched and its executable SHA-256. If using a
+delegated cgroup, pass the same `--cgroup-parent` for both invocations and
+check that both report the cgroup backend. Keep snapshot and cgroup
+measurements in separate comparisons.
 
 ### Expanded pilot with seeded transcripts
 
@@ -159,8 +187,7 @@ encoding, request-to-body-read timing, and the end of decode and verification
 for every page. An untimed audit afterward reads all seed histories and
 checks for extra rows. This audit does not warm the histories before timing.
 
-Both manifests run only released V2. The expanded run still uses one
-location. History reads use a closed loop without simultaneous SSE traffic.
+Both manifests use one location. History reads use a closed loop without simultaneous SSE traffic.
 The scripts and sampler give provisional observations. A Go V2 comparison,
 dedicated Linux and macOS repetitions, matched location and slow-reader
 profiles, and complete helper accounting are required before ratification.
