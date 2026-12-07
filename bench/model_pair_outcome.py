@@ -10,7 +10,7 @@ import subprocess
 from model_pair_cases import CASE_NAMES, build_case
 from model_pair_workspace import audit_workspace
 from model_provider_usage import parse_json
-from model_v2_history import observe_turn, read_rows
+from model_v2_history import observe_turn, read_rows, same_path
 
 
 def read_json(path):
@@ -59,20 +59,25 @@ def grade_workspace(name, variant, directory):
 def grade_outcome(case, history, session, admission, requests, events, workspace):
     rows = read_rows(history)[len(case.history):]
     turn = observe_turn(rows, case.prompt)
+    location = (session.get("location") or {}).get("directory")
+    workspace_matches = (isinstance(location, str) and Path(location).is_absolute()
+                         and same_path(location, Path("."), case.workspace))
     admitted = bool(rows and rows[0].get("id") and rows[0]["id"] == admission.get("id")
                     and session.get("id") and session["id"] == admission.get("sessionID")
                     and admission.get("type") == "user" and (admission.get("payload") or {}).get("text") == case.prompt)
     grade = None
-    if admitted and workspace["status"] != "unknown":
+    if admitted and workspace_matches and workspace["status"] != "unknown":
         grade = case.grade(history, session, requests, events)
     return turn, {
         "fixture_id": case.fixture_id,
         "fixture_sha256": case.fixture_sha256,
         "admitted_turn_matches": admitted,
+        "session_workspace_matches": workspace_matches,
         "turn_complete": turn.complete,
         "workspace": workspace,
         "task_grade": grade,
-        "solved": bool(admitted and turn.complete and grade and grade["solved"] and workspace["status"] == "clean"),
+        "solved": bool(admitted and workspace_matches and turn.complete and grade and grade["solved"]
+                       and workspace["status"] == "clean"),
     }
 
 

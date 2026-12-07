@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import secrets
+import socket
 from urllib.parse import quote, urlencode
 
 from capture import probe
@@ -106,7 +107,7 @@ def admit_turn(api, route, session_id, prompt):
 def wait_for_turn(api, session_id):
     try:
         api.call("POST", "/api/experimental/session/" + quote(session_id, safe="") + "/wait", status=204)
-    except TimeoutError as error:
+    except (TimeoutError, socket.timeout) as error:
         raise TurnTimeout("the admitted turn did not settle before the fixture timeout") from error
 
 

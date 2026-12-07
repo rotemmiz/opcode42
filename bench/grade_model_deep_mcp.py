@@ -128,7 +128,10 @@ def marker_disclosed(request, task, result):
     if task.marker in json.dumps({**request, "messages": messages}, ensure_ascii=False):
         return True
     for message in messages:
-        text = provider_text(message)
+        text = message.get("content")
+        if isinstance(text, list):
+            text = "".join(part["text"] for part in text if isinstance(part, dict)
+                           and part.get("type") == "text" and isinstance(part.get("text"), str))
         if isinstance(text, str) and task.marker in text:
             return True
         for call in message.get("tool_calls") or []:

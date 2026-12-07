@@ -36,6 +36,7 @@ class ModelCase:
     name: str
     fixture_id: str
     fixture_sha256: str
+    workspace: Path
     prompt: str
     permissions: list[dict]
     steps: list[ModelStep]
@@ -169,5 +170,5 @@ def build_case(name, variant, workspace, evidence_dir):
         }}}
         steps = [ModelStep(tool_name, task.arguments, exact_receipt(reply))]
 
-    return ModelCase(name, task.fixture_id, task.fixture_sha256, task.prompt, permissions, steps, reply,
+    return ModelCase(name, task.fixture_id, task.fixture_sha256, workspace, task.prompt, permissions, steps, reply,
                      partial(grader.prepare, task, workspace), grade, history, mcp_config)

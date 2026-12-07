@@ -202,6 +202,19 @@ class DeepMCPGrade(unittest.TestCase):
         self.requests.insert(0, contaminated)
         self.assertFalse(self.report()["solved"])
 
+    def test_marker_split_around_non_text_part_invalidates_later_clean_exchange(self):
+        self.assertTrue(self.report()["solved"])
+        contaminated = deepcopy(self.requests[0])
+        cut = len(self.task.marker) // 2
+        contaminated["messages"][0]["content"] = [
+            {"type": "text", "text": self.task.marker[:cut]},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+            {"type": "text", "text": self.task.marker[cut:]},
+        ]
+        self.assertNotIn(self.task.marker, json.dumps(contaminated))
+        self.requests.insert(0, contaminated)
+        self.assertFalse(self.report()["solved"])
+
     def test_marker_in_continuation_metadata_is_outside_correlated_result(self):
         result = self.requests[1]["messages"][-1]
         result["content"] = [{"type": "text", "text": self.task.expected_reply}]

@@ -22,7 +22,7 @@ for module_path in ("conformance/rewrite", "android/e2e"):
 
 from capture import sha256
 from model_pair_cases import CASE_NAMES, build_case
-from model_pair_outcome import digest_settings, grade_outcome, grade_workspace, read_jsonl
+from model_pair_outcome import digest_settings, grade_outcome, grade_workspace, read_jsonl, read_optional_json
 from model_pair_provider import FIXTURE_USAGE, MAX_BODY_BYTES, MAX_REQUESTS, MODEL_ID, scripted_provider
 from model_pair_recorder import RECORDER_TIMEOUT, recording_provider
 from model_pair_session import MODEL, SessionAPI, TurnTimeout, admit_turn, collect_history, open_session, require, wait_for_turn
@@ -239,7 +239,9 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
     if case is not None and not outcome_path.exists():
         workspace = grade_workspace(case.name, variant, directory)
         effects = workspace["status"]
-        _, outcome = grade_outcome(case, None, {}, {}, [], [], workspace)
+        session = read_optional_json(directory / "session.json")
+        admission = read_optional_json(directory / "admission.json")
+        _, outcome = grade_outcome(case, None, session, admission, [], [], workspace)
         save_json(outcome_path, outcome)
     accounting = {**summarize_usage([]), "receipts": []}
     provider_round_trips = None

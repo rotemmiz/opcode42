@@ -16,7 +16,8 @@ class TaskOutcomeTests(unittest.TestCase):
         self.case.prepare()
         self.model = {"providerID": "fixture", "id": "evaluated", "variant": "default"}
         permissions = [*self.case.permissions, {"action": "grep", "resource": "*", "effect": "allow"}]
-        self.session = {"id": "ses_fixture", "permissions": permissions, "model": self.model}
+        self.session = {"id": "ses_fixture", "permissions": permissions, "model": self.model,
+                        "location": {"directory": str(self.case.workspace)}}
         self.admission = {"id": "msg_live", "sessionID": "ses_fixture", "type": "user",
                           "payload": {"text": self.case.prompt}}
         self.history = {"data": [
@@ -44,6 +45,11 @@ class TaskOutcomeTests(unittest.TestCase):
         _, report = grade_outcome(self.case, self.history, self.session, bad_admission, [], [], workspace)
         self.assertFalse(report["solved"])
         self.assertFalse(report["admitted_turn_matches"])
+
+        wrong_workspace = {**self.session, "location": {"directory": str(self.directory / "other")}}
+        _, report = grade_outcome(self.case, self.history, wrong_workspace, self.admission, [], [], workspace)
+        self.assertFalse(report["solved"])
+        self.assertFalse(report["session_workspace_matches"])
 
     def test_unverified_shutdown_and_missing_history_cannot_solve_the_task(self):
         workspace = grade_workspace("read", "pilot", self.directory)
