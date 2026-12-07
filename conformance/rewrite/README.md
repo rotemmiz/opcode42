@@ -128,6 +128,8 @@ the deep session route. The fixture compares the root, deep route, and all obser
 assets with the pinned release running separately in the candidate lane. The
 evidence includes asset digests, observed API statuses, and a transcript
 screenshot. Pairing credentials, browser profiles, and daemon logs are
-disposable. This journey covers browser pairing, project selection, and a
-streamed prompt. Additional web and packaged desktop journeys have their own
-release gates.
+disposable. Add `--journey image` to exercise the browser's file chooser
+with the same PNG as the Android test. The fixture verifies exact PNG bytes
+in the saved attachment, the restored browser image, and the scripted model
+request.
+Additional web and packaged desktop journeys have their own release gates.
