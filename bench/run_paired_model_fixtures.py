@@ -2,6 +2,7 @@
 """Run the complete paired evaluation path with a private scripted provider."""
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import http.client
 import json
@@ -21,7 +22,8 @@ for module_path in ("conformance/rewrite", "android/e2e"):
 
 from capture import sha256
 from model_pair_cases import CASE_NAMES, build_case
-from model_pair_provider import FIXTURE_USAGE, MAX_REQUESTS, MODEL_ID, scripted_provider
+from model_pair_provider import FIXTURE_USAGE, MAX_BODY_BYTES, MAX_REQUESTS, MODEL_ID, scripted_provider
+from model_pair_recorder import RECORDER_TIMEOUT, recording_provider
 from model_pair_session import MODEL, SessionAPI, TurnTimeout, admit_turn, collect_history, open_session, require, wait_for_turn
 from model_provider_usage import read_usage_journal, summarize_usage
 from model_repair_runtime import IMAGE as REPAIR_IMAGE, runtime_platform
@@ -34,6 +36,7 @@ from v2_daemon import ORACLE, select_daemon
 SNAPSHOT = "opcode42-paired-script-v1"
 WORKSPACE = "workspace"
 FIXTURE_ORIGIN = "http://127.0.0.1:<port>/v1"
+FIXTURE_KEY = "loopback-fixture"
 OUTPUT_LIMIT = 4096
 PROVIDER_OPTIONS = {"model": MODEL_ID, "stream": True, "stream_options": {"include_usage": True},
                     "max_completion_tokens": OUTPUT_LIMIT}
@@ -59,12 +62,12 @@ def normalized(data, replacements):
     return data
 
 
-def daemon_config(case, provider_url):
+def daemon_config(case, provider_url, provider_key=FIXTURE_KEY):
     config = {
         "model": f"fixture/{MODEL_ID}",
         "providers": {"fixture": {
             "package": "@opencode/ai/providers/openai-compatible",
-            "settings": {"baseURL": provider_url, "apiKey": "loopback-fixture"},
+            "settings": {"baseURL": provider_url, "apiKey": provider_key},
             "models": {MODEL_ID: {"name": "Scripted", "capabilities": {
                 "tools": True, "input": ["text"], "output": ["text"],
             }, "limit": {"context": 32768, "output": OUTPUT_LIMIT}}},
@@ -75,12 +78,12 @@ def daemon_config(case, provider_url):
     return config
 
 
-def effective_settings(case, workspace, evidence, provider_url):
+def effective_settings(case, workspace, evidence, provider_url, record_upstream=False):
     settings = {
         "model_snapshot": SNAPSHOT,
         "admitted_model": MODEL,
         "permissions": case.permissions,
-        "daemon_config": daemon_config(case, provider_url),
+        "daemon_config": daemon_config(case, provider_url, "<per-attempt-key>" if record_upstream else FIXTURE_KEY),
         "history_seed": case.history,
         "tool_steps": [{"name": step.name, "arguments": step.arguments} for step in case.steps],
         "provider_request_options": PROVIDER_OPTIONS,
@@ -88,6 +91,9 @@ def effective_settings(case, workspace, evidence, provider_url):
         "scripted_usage_per_response": FIXTURE_USAGE,
         "http_timeout_seconds": 8,
     }
+    if record_upstream:
+        settings["provider_transport"] = {"kind": "recording-loopback-relay", "timeout_seconds": RECORDER_TIMEOUT,
+                                          "request_body_limit": MAX_BODY_BYTES, "response_body_limit": MAX_BODY_BYTES}
     if case.mcp_config:
         settings["mcp_script_sha256"] = sha256(ROOT / "bench/fixtures/full-install/mcp_echo.py")
     if case.name == "fix":
@@ -100,14 +106,14 @@ def digest_settings(settings):
     return hashlib.sha256(json.dumps(settings, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-def freeze_plan(directory, names, variant, pairs):
+def freeze_plan(directory, names, variant, pairs, record_upstream=False):
     plan = []
     planning = directory / "planned-settings"
     planning.mkdir()
     for name in names:
         reference = planning / name
         case = build_case(name, variant, reference / WORKSPACE, reference)
-        settings = effective_settings(case, reference / WORKSPACE, reference, FIXTURE_ORIGIN)
+        settings = effective_settings(case, reference / WORKSPACE, reference, FIXTURE_ORIGIN, record_upstream)
         save_json(planning / (name + ".json"), settings)
         for count in range(1, pairs + 1):
             order = ["stock", "candidate"] if len(plan) % 2 == 0 else ["candidate", "stock"]
@@ -149,12 +155,11 @@ def grade_attempt(case, history, session, trace, directory):
     )
 
 
-def execute_attempt(case, daemon, directory, trace):
+def execute_attempt(case, daemon, directory, trace, config):
     workspace = directory / WORKSPACE
     case.prepare()
     port = available_port()
     password = secrets.token_urlsafe(24)
-    config = daemon_config(case, trace.base_url)
     env = isolated_environment(directory / "home")
     require(daemon.settings["password_env"] not in env and daemon.settings["password_env"] != "OPENCODE_CONFIG_CONTENT",
             "daemon password variable conflicts with the fixture environment")
@@ -192,12 +197,13 @@ def execute_attempt(case, daemon, directory, trace):
     return grade_attempt(case, history, session, trace, directory)
 
 
-def run_attempt(daemon, target, plan, variant, position, output, binary_sha256):
+def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, record_upstream=False):
     attempt_id = f"{plan['pair_id']}-{target}"
     directory = output / "attempts" / attempt_id
     directory.mkdir(parents=True)
     workspace = directory / WORKSPACE
     trace = None
+    recorder = None
     status, effects, redundant, arguments = "infrastructure", "unknown", None, None
     started = time.monotonic()
     try:
@@ -205,12 +211,22 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256):
         require(case.fixture_sha256 == plan["fixture_sha256"], "fixture changed after the plan was saved")
         launch = daemon.evidence()
         require(launch["binary_sha256"] == binary_sha256, "daemon binary changed after the plan was saved")
-        with scripted_provider(case.prompt, case.history, case.steps, case.reply, directory) as trace:
-            settings = effective_settings(case, workspace, directory, trace.base_url)
+        with ExitStack() as stack:
+            fixture_evidence = directory / "scripted-upstream" if record_upstream else directory
+            trace = stack.enter_context(scripted_provider(case.prompt, case.history, case.steps, case.reply,
+                                                          fixture_evidence))
+            provider_url, provider_key = trace.base_url, FIXTURE_KEY
+            if record_upstream:
+                provider_key = secrets.token_urlsafe(32)
+                recorder = stack.enter_context(recording_provider(trace.base_url, directory, provider_key))
+                provider_url = recorder.base_url
+            settings = effective_settings(case, workspace, directory, provider_url, record_upstream)
             require(digest_settings(settings) == plan["settings_sha256"], "effective settings differ from the frozen pair")
             save_json(directory / "settings.json", settings)
             save_json(directory / "launch.json", {**launch, "target": target})
-            status, effects, redundant, arguments = execute_attempt(case, daemon, directory, trace)
+            status, effects, redundant, arguments = execute_attempt(
+                case, daemon, directory, trace, daemon_config(case, provider_url, provider_key),
+            )
     except TurnTimeout as error:
         status = "timeout"
         save_json(directory / "error.json", {"type": type(error).__name__, "message": str(error)})
@@ -219,19 +235,26 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256):
         status, effects, redundant, arguments = "infrastructure", "unknown", None, None
         save_json(directory / "error.json", {"type": type(error).__name__, "message": str(error)})
     accounting = {**summarize_usage([]), "receipts": []}
+    provider_round_trips = None
     if trace is not None:
+        provider_round_trips = recorder.round_trips if recorder is not None else trace.round_trips
         try:
             with (directory / "provider-responses.jsonl").open(encoding="utf-8") as journal:
-                replay = read_usage_journal(journal, trace.round_trips)
+                replay = read_usage_journal(journal, provider_round_trips)
             require(replay["coverage"]["provider_total"] == trace.replies,
                     "provider usage coverage differs from the number of dispatched scripted replies")
             accounting = replay
+            if recorder is not None:
+                require(not recorder.errors and not recorder.local_rejections,
+                        "the provider recorder observed a transport failure or rejected request")
         except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
             status, effects, redundant, arguments = "infrastructure", "unknown", None, None
             save_json(directory / "provider-replay-error.json", {"type": type(error).__name__, "message": str(error)})
         save_json(directory / "provider-summary.json", {
-            **accounting, "completed": trace.completed, "round_trips": trace.round_trips,
+            **accounting, "completed": trace.completed, "round_trips": provider_round_trips,
             "replies": trace.replies, "retries": trace.retries, "errors": trace.errors,
+            **({"recorder_errors": recorder.errors, "local_rejections": recorder.local_rejections}
+               if recorder is not None else {}),
         })
     record = {
         "attempt_id": attempt_id, "pair_id": plan["pair_id"], "sequence_in_pair": position, "target": target,
@@ -241,7 +264,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256):
         "usage": accounting["usage"],
         "cost_usd": "0", "cost_source": "local-scripted-provider",
         "retries": trace.retries if trace is not None else None,
-        "provider_round_trips": trace.round_trips if trace is not None else None,
+        "provider_round_trips": provider_round_trips,
         "redundant_calls": redundant, "first_arguments": arguments,
         "elapsed_seconds": time.monotonic() - started,
     }
@@ -256,7 +279,7 @@ def run_pairs(stock, candidate, provenance, args, output):
     daemons = {"stock": stock, "candidate": candidate}
     targets = {role: {"version": daemon.settings["version"], "binary_sha256": sha256(daemon.binary)}
                for role, daemon in daemons.items()}
-    plan = freeze_plan(output, names, args.variant, args.pairs)
+    plan = freeze_plan(output, names, args.variant, args.pairs, args.record_scripted_upstream)
     dataset = {
         "schema_version": 1, "mode": "scripted-control", "variant": args.variant, "targets": targets,
         "model_snapshot": SNAPSHOT, "plan": plan, "attempts": [],
@@ -267,7 +290,7 @@ def run_pairs(stock, candidate, provenance, args, output):
         for item in plan:
             for position, target in enumerate(item["order"], 1):
                 attempt = run_attempt(daemons[target], target, item, args.variant, position, output,
-                                      targets[target]["binary_sha256"])
+                                      targets[target]["binary_sha256"], args.record_scripted_upstream)
                 dataset["attempts"].append(attempt)
                 journal.write(json.dumps(attempt, ensure_ascii=False, allow_nan=False) + "\n")
                 journal.flush()
@@ -294,6 +317,8 @@ def main():
     parser.add_argument("--variant", choices=("pilot", "held-out"), default="pilot")
     parser.add_argument("--task", action="append", choices=CASE_NAMES, help="select a task; default runs all six")
     parser.add_argument("--pairs", type=int, default=1, help="fresh pairs per selected task")
+    parser.add_argument("--record-scripted-upstream", action="store_true",
+                        help="record the local scripted provider through an authenticated loopback relay")
     parser.add_argument("--require-all-solved", action="store_true", help="fail after writing results if any attempt failed")
     args = parser.parse_args()
     if (args.candidate is None) != (args.candidate_config is None):

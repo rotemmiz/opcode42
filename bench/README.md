@@ -699,10 +699,22 @@ so an interrupted stream or HTTP error can leave usage unknown even after a
 successful retry.
 
 The loopback provider scripts every tool argument, answer, and reported token
-count. These local runs have zero spend. Metered runs still need an upstream
-recorder, approved settings and a budget, and their own cost source.
+count. These local runs have zero spend. Use `--record-scripted-upstream` to
+run the daemon through an authenticated relay with the scripted provider as
+its upstream. This mode accepts only a fixed loopback origin. It saves the
+raw request and upstream response bodies in the attempt directory and keeps
+the scripted provider's own receipts under `scripted-upstream/`.
+
+The relay streams chunks as it receives them. Its journal distinguishes an
+incomplete upstream response from a failed downstream write, and its summary
+counts local rejections separately from upstream attempts. The daemon uses a
+fresh relay capability, which is omitted from settings evidence and outbound
+requests. The relay supplies its own upstream authorization when configured.
+Metered runs still need an approved upstream adapter, model settings, budget,
+and cost source.
 
 ```sh
 python3 -B -m unittest discover -s bench -p test_run_paired_model_fixtures.py
 python3 -B -m unittest discover -s bench -p test_model_provider_usage.py
+python3 -B -m unittest discover -s bench -p test_model_pair_recorder.py
 ```
