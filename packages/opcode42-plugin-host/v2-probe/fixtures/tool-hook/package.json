@@ -1,0 +1,7 @@
+{
+  "name": "opcode42-probe-tool-hook",
+  "type": "module",
+  "exports": {
+    "./server": "./plugin.ts"
+  }
+}
