@@ -13,6 +13,10 @@ on:
       - "conformance/rewrite/fixtures/v2.4.5.json"
       - "conformance/rewrite/fixtures/android-*-v2.4.5.json"
       - "scripts/android-e2e.sh"
+      - "scripts/android-release-smoke.py"
+      - "scripts/build-android-release.sh"
+      - "scripts/build-android-release-fixture.sh"
+      - ".github/workflows/release.yml"
       - ".github/workflows/android-e2e.yml"
       - "go.mod"
       - "go.sum"
@@ -29,10 +33,20 @@ on:
       - "conformance/rewrite/fixtures/v2.4.5.json"
       - "conformance/rewrite/fixtures/android-*-v2.4.5.json"
       - "scripts/android-e2e.sh"
+      - "scripts/android-release-smoke.py"
+      - "scripts/build-android-release.sh"
+      - "scripts/build-android-release-fixture.sh"
+      - ".github/workflows/release.yml"
       - ".github/workflows/android-e2e.yml"
       - "go.mod"
       - "go.sum"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      signed_apk_artifact:
+        description: Signed production APK artifact from the calling release run
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -79,11 +93,19 @@ jobs:
           curl --fail --location --silent --show-error --retry 3 \
             --output "$RUNNER_TEMP/opencode-linux-x64.tar.gz" "$archive_url"
 
+      - name: Download the signed APK from the release signing job
+        if: inputs.signed_apk_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.signed_apk_artifact }}
+          path: ${{ runner.temp }}/android-signed-apk
+
       - name: Boot the emulator, build APKs, and run the V2 device journeys
         env:
           ANDROID_E2E_OUTPUT_DIR: ${{ runner.temp }}/android-e2e
           ANDROID_E2E_SKIP_BUILD: "1"
           ANDROID_E2E_V2_ORACLE: ${{ runner.temp }}/opencode-linux-x64.tar.gz
+          SIGNED_APK_ARTIFACT: ${{ inputs.signed_apk_artifact }}
         run: |
           export ANDROID_AVD_HOME="$RUNNER_TEMP/android-avds"
           mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_E2E_OUTPUT_DIR"
@@ -131,6 +153,25 @@ jobs:
           } > "$ANDROID_E2E_OUTPUT_DIR/run-environment.txt"
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
+          if [[ -n "$SIGNED_APK_ARTIFACT" ]]; then
+            release_version="${GITHUB_REF_NAME#v}"
+            release_code="$GITHUB_RUN_NUMBER"
+          else
+            release_version=0.0.1-ci
+            release_code=1
+            bash scripts/build-android-release-fixture.sh "v$release_version" "$release_code" "$RUNNER_TEMP/android-signed-apk"
+          fi
+          shopt -s nullglob
+          release_apks=("$RUNNER_TEMP"/android-signed-apk/*.apk)
+          if [[ "${#release_apks[@]}" != 1 ]]; then
+            echo "::error::Expected exactly one signed release APK"
+            exit 1
+          fi
+          python3 scripts/android-release-smoke.py "${release_apks[0]}" "$ANDROID_E2E_V2_ORACLE" \
+            "$ANDROID_E2E_OUTPUT_DIR/signed-release" --serial "$ANDROID_SERIAL" \
+            --version-name "$release_version" --version-code "$release_code"
+          if [[ -n "$SIGNED_APK_ARTIFACT" ]]; then exit 0; fi
+
           scripts/android-e2e.sh v2
           scripts/android-e2e.sh v2-stream
           scripts/android-e2e.sh v2-catalog
@@ -155,6 +196,7 @@ jobs:
             ${{ runner.temp }}/android-e2e/**/*.png
             ${{ runner.temp }}/android-e2e/**/*.mp4
             ${{ runner.temp }}/android-e2e/**/v2-fixture.json
+            ${{ runner.temp }}/android-e2e/signed-release/evidence.json
             ${{ runner.temp }}/android-e2e/**/event-proxy.jsonl
             ${{ runner.temp }}/android-e2e/**/native-tool-events.jsonl
           if-no-files-found: ignore

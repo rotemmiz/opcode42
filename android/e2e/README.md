@@ -104,6 +104,33 @@ archive and add `--candidate-config /path/to/daemon.json` to `v2_fixture.py`. Th
 captures. Use the physical procedure for configured relay and Firebase
 delivery on a candidate.
 
+## Signed release APK smoke
+
+The Android E2E job uses a disposable signer to build the normal minified
+release package. It tests the production package through a separate debug
+instrumentation driver on an empty emulator. The release workflow runs the
+same check on the signed artifact it will publish. The emulator job does not
+receive the signing credentials.
+
+To reproduce the smoke on a fresh emulator, build the separate test driver
+and sign a release fixture before running the host script. Use the pinned
+OpenCode 2.4.5 archive for the host.
+
+```sh
+(cd android && ./gradlew -PandroidE2e=true :app:assembleDebug :app:assembleDebugAndroidTest)
+scripts/build-android-release-fixture.sh v0.0.1-ci 1 /path/to/release-fixture
+python3 scripts/android-release-smoke.py /path/to/release-fixture/opcode42-android-v0.0.1-ci.apk \
+  /path/to/pinned-opencode-archive /path/to/new-result-directory \
+  --serial emulator-5554 --version-name 0.0.1-ci --version-code 1
+```
+
+The runner verifies package, version and signature before install. It records
+the APK and daemon digests, the verified server build screen, and test output
+for Basic authentication, project selection, session pagination, and history
+pagination. Keep the three Opcode42 packages absent on the emulator before the
+test. The runner removes the packages it installs. Run the [physical-device
+journeys](physical-v2.md) separately.
+
 ## Historical V1 fixture suite
 
 The `mock` and `live` modes preserve V1 device scenarios pending their V2 conversion. Use a V1-compatible checkout and Go (see `go.mod`) to run them.
