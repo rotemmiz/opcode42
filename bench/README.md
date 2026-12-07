@@ -434,3 +434,37 @@ fixture workspace. The [shared process accounting](#daemon-process-accounting)
 excludes the benchmark driver and loopback provider. Connect the candidate to
 the loopback provider settings in `OPENCODE_CONFIG_CONTENT`. Use
 `--cgroup-parent` for a delegated Linux cgroup v2.
+
+## Offline exact-value read grader
+
+The [versioned read task](workloads/model-read-decoys.v1.json) preserves the
+scripted pilot's marker and adds three decoys. The held-out variant has a
+different marker, target path, and decoys. Provide the model with the prepared
+workspace and its prompt. Keep the task definition, grading output, and
+recorded reply outside the workspace. Reserve held-out attempts for validation
+after choosing the optimization.
+
+Use a fresh workspace path per attempt. Save the final assistant reply as
+UTF-8 and grade after the attempt's daemon and tools have stopped.
+
+```sh
+attempt=$(mktemp -d)
+python3 -B bench/grade_model_read.py prepare --variant pilot "$attempt/workspace" > "$attempt/prompt.txt"
+python3 -B bench/grade_model_read.py grade --variant pilot "$attempt/workspace" --answer "$attempt/final.txt"
+```
+
+Choose the same variant for preparation and grading. Omit the answer argument
+when the attempt produced no reply. The grader reports whether the single
+value matches after trimming surrounding whitespace and whether the final
+workspace has changed. It checks file bytes, permissions, added and removed
+paths, and replacements such as symlinks. A correct answer with a workspace
+change fails. The report includes the fixture digest and variant. A valid
+grading operation returns its result as JSON even when the attempt fails.
+
+This check covers the final state of the prepared workspace. Runtime
+permissions, activity outside the workspace, and provider usage require
+separate evidence from the future paired runner.
+
+```sh
+python3 -B -m unittest discover -s bench -p test_grade_model_read.py
+```

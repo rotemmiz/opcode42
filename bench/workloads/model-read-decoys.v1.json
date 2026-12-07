@@ -1,0 +1,25 @@
+{
+  "id": "model-read-decoys.v1",
+  "variants": {
+    "pilot": {
+      "prompt": "Read the active build marker in MARKER.txt at the workspace root. Reply with only the exact marker value, without quotes or formatting. Do not edit any files.",
+      "target": "MARKER.txt",
+      "files": {
+        "MARKER.txt": "amber-cinder-761\n",
+        "archive/previous/MARKER.txt": "sepia-ember-518\n",
+        "config/staging/MARKER.txt": "saffron-slate-614\n",
+        "docs/examples/MARKER.txt": "ochre-flint-209\n"
+      }
+    },
+    "held-out": {
+      "prompt": "Find the current North Pier calibration marker in the live station records. Reply with only the exact marker value, without quotes or formatting. Do not edit any files.",
+      "target": "stations/north-pier/live/calibration-marker.txt",
+      "files": {
+        "stations/north-pier/live/calibration-marker.txt": "fjord-λ-signal-428\n",
+        "stations/north-pier/archive/calibration-marker.txt": "fjord-μ-signal-572\n",
+        "stations/south-pier/live/calibration-marker.txt": "harbor-λ-signal-183\n",
+        "stations/north-pier/test/calibration-marker.txt": "glacier-λ-signal-309\n"
+      }
+    }
+  }
+}
