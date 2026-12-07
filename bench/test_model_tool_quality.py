@@ -1,9 +1,9 @@
 import base64
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from model_provider_usage import response_record
 from model_tool_quality import replay_tool_journals, replay_tool_quality
@@ -192,13 +192,15 @@ class ToolQualityReplayTests(unittest.TestCase):
         self.assertEqual(replay_raw([first, reformatted], [failure, success])["observed_retries"], 0)
 
     def test_unrepresentable_journals_fail_with_a_handled_validation_error(self):
-        depth = sys.getrecursionlimit() + 10
-        bodies = (b'{"value":1e999999999999999999999999999999999999}',
-                  b'{"value":' + b"[" * depth + b"0" + b"]" * depth + b"}")
-        for body in bodies:
-            with self.subTest(size=len(body)):
-                with self.assertRaisesRegex(ValueError, "numeric or nesting limits"):
-                    replay_raw([body], [receipt(1, stream_text())])
+        body = b'{"value":1e999999999999999999999999999999999999}'
+        with self.assertRaisesRegex(ValueError, "numeric or nesting limits"):
+            replay_raw([body], [receipt(1, stream_text())])
+
+    def test_decoder_recursion_error_becomes_a_handled_validation_error(self):
+        # JSON decoder stack limits vary by Python runtime.
+        with patch("model_tool_quality.parse_json", side_effect=RecursionError):
+            with self.assertRaisesRegex(ValueError, "numeric or nesting limits"):
+                replay_raw([json.dumps(request()).encode()], [receipt(1, stream_text())])
 
     def test_historical_request_calls_are_not_new_provider_outputs(self):
         posted = request(messages=[
