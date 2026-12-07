@@ -92,7 +92,8 @@ class PriceEvaluationTests(unittest.TestCase):
         if provider_request_id is not None:
             context, = contexts
             context["provider_request_id"] = provider_request_id
-        body = json_bytes({"schema_version": 1, "request_journal_sha256": sha256(requests),
+        body = json_bytes({"schema_version": 1, "attempt_id": attempt["attempt_id"],
+                           "request_journal_sha256": sha256(requests),
                            "response_journal_sha256": sha256(journal), "receipts": contexts})
         (directory / "provider-requests.jsonl").write_bytes(requests)
         (directory / "provider-responses.jsonl").write_bytes(journal)
@@ -213,6 +214,43 @@ class PriceEvaluationTests(unittest.TestCase):
                 self.assertEqual((proof["receipt_count"], proof["priced_receipts"]), (1, 0))
                 detail, = proof["receipts"]
                 self.assertEqual(detail["provider_request_id"], request_id)
+                self.assertIsNone(detail["cost_usd"])
+
+    def test_copied_billing_context_cannot_credit_a_different_attempt(self):
+        source = self.bind(self.stock, [stock_receipt()])
+        original, _ = self.cost()
+        self.assertEqual(Decimal(original["attempts"][0]["cost_usd"]), Decimal("0.00033"))
+        copied = self.bind(self.candidate, [stock_receipt()])
+        for filename in ("provider-requests.jsonl", "provider-responses.jsonl"):
+            self.assertEqual((source / filename).read_bytes(), (copied / filename).read_bytes())
+        context = (source / "billing-context.json").read_bytes()
+        (copied / "billing-context.json").write_bytes(context)
+        self.candidate["billing_context_sha256"] = sha256(context)
+
+        priced, evidence = self.cost()
+        self.assertEqual(Decimal(priced["attempts"][0]["cost_usd"]), Decimal("0.00033"))
+        self.assertIsNone(priced["attempts"][1]["cost_usd"])
+        self.assertEqual(evidence["attempts"][0]["priced_receipts"], 1)
+        self.assertEqual(evidence["attempts"][1]["priced_receipts"], 0)
+        self.assertIsNone(evidence["attempts"][1]["known_cost_usd"])
+
+    def test_identical_anonymous_wire_receipts_stay_unpriced_with_rebound_context(self):
+        source = self.bind(self.stock, [stock_receipt()])
+        rebound = self.bind(self.candidate, [stock_receipt()])
+        for filename in ("provider-requests.jsonl", "provider-responses.jsonl"):
+            self.assertEqual((source / filename).read_bytes(), (rebound / filename).read_bytes())
+        contexts = [json.loads((directory / "billing-context.json").read_bytes()) for directory in (source, rebound)]
+        self.assertEqual([context["attempt_id"] for context in contexts],
+                         [self.stock["attempt_id"], self.candidate["attempt_id"]])
+        self.assertTrue(all("provider_request_id" not in context["receipts"][0] for context in contexts))
+
+        priced, evidence = self.cost()
+        for attempt, proof in zip(priced["attempts"], evidence["attempts"]):
+            with self.subTest(attempt=attempt["attempt_id"]):
+                self.assertIsNone(attempt["cost_usd"])
+                self.assertEqual((proof["receipt_count"], proof["priced_receipts"]), (1, 0))
+                self.assertIsNone(proof["known_cost_usd"])
+                detail, = proof["receipts"]
                 self.assertIsNone(detail["cost_usd"])
 
     def test_cli_creates_separate_output_and_refuses_to_overwrite_it(self):

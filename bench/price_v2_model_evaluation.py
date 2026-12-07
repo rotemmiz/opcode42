@@ -39,6 +39,7 @@ def bound_capture(path, attempt):
     context = parse_json(raw_context)
     require(type(context.get("schema_version")) is int and context["schema_version"] == 1,
             "unsupported billing context schema")
+    require(context.get("attempt_id") == attempt["attempt_id"], "billing context belongs to another attempt")
     raw_requests = (path / "provider-requests.jsonl").read_bytes()
     raw_responses = (path / "provider-responses.jsonl").read_bytes()
     require(sha256(raw_requests) == context.get("request_journal_sha256")
@@ -64,11 +65,18 @@ def bound_capture(path, attempt):
     return Capture(digests, entries, requests, responses, usage)
 
 
-def price_receipt(card, context, request, response, usage, duplicate_ids):
+def receipt_signature(request, response):
+    return sha256(request), sha256(response.body)
+
+
+def price_receipt(card, context, request, response, usage, duplicate_ids, duplicate_wire):
     if context.get("scope") != card.scope:
         return None, "billing scope differs from the rate card"
-    if context.get("provider_request_id") in duplicate_ids:
+    identity = context.get("provider_request_id")
+    if identity in duplicate_ids:
         return None, "provider request ID was repeated"
+    if identity is None and receipt_signature(request, response) in duplicate_wire:
+        return None, "repeated wire receipt has no distinguishing provider request ID"
     try:
         when = parse_billing_time(context.get("billing_time"))
     except ValueError:
@@ -94,7 +102,7 @@ def price_receipt(card, context, request, response, usage, duplicate_ids):
     return (None, "incomplete billable usage") if atoms is None else (atoms, None)
 
 
-def price_attempt(attempt, card, capture, error, duplicate_ids):
+def price_attempt(attempt, card, capture, error, duplicate_ids, duplicate_wire):
     expected_count = attempt["provider_round_trips"]
     evidence = {"attempt_id": attempt["attempt_id"], "receipt_count": expected_count, "priced_receipts": 0,
                 "known_cost_usd": None, "cost_usd": None, "reason": error, "receipts": []}
@@ -103,7 +111,7 @@ def price_attempt(attempt, card, capture, error, duplicate_ids):
     evidence.update(capture.digests)
     known_atoms = 0
     for context, request, response, usage in zip(capture.contexts, capture.requests, capture.responses, capture.usage):
-        atoms, reason = price_receipt(card, context, request, response, usage, duplicate_ids)
+        atoms, reason = price_receipt(card, context, request, response, usage, duplicate_ids, duplicate_wire)
         try:
             cost = None if atoms is None else format_usd(atoms)
         except ValueError:
@@ -134,7 +142,7 @@ def cost_evaluation(dataset, rate_card_bytes, evidence_root):
     require(dataset.get("rate_card_sha256") == rate_hash, "rate card digest differs from the frozen evaluation")
     card = parse_rate_card(parse_json(rate_card_bytes))
     require(card.scope["model_snapshot"] == dataset["model_snapshot"], "rate card model differs from the frozen evaluation")
-    captures, ids = [], Counter()
+    captures, ids, wire = [], Counter(), Counter()
     for attempt in dataset["attempts"]:
         require(attempt["cost_usd"] is None and attempt["cost_source"] is None, "evaluation already contains attempt costs")
         name = attempt["attempt_id"]
@@ -150,13 +158,17 @@ def cost_evaluation(dataset, rate_card_bytes, evidence_root):
             captures.append((None, str(error)))
         else:
             captures.append((capture, None))
-            ids.update(entry["provider_request_id"] for entry in capture.contexts
-                       if entry.get("scope") == card.scope and entry.get("provider_request_id") is not None)
+            for entry, request, response in zip(capture.contexts, capture.requests, capture.responses):
+                if entry.get("scope") == card.scope:
+                    wire[receipt_signature(request, response)] += 1
+                    if entry.get("provider_request_id") is not None:
+                        ids[entry["provider_request_id"]] += 1
 
     duplicate_ids = {identity for identity, number in ids.items() if number > 1}
+    duplicate_wire = {signature for signature, number in wire.items() if number > 1}
     costed, details = [], []
     for attempt, (capture, error) in zip(dataset["attempts"], captures):
-        result = price_attempt(attempt, card, capture, error, duplicate_ids)
+        result = price_attempt(attempt, card, capture, error, duplicate_ids, duplicate_wire)
         cost = result["cost_usd"]
         costed.append({**attempt, "cost_usd": cost, "cost_source": "rate-card-computed" if cost is not None else None})
         details.append(result)

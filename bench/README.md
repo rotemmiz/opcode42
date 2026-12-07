@@ -755,13 +755,15 @@ replay.
   for a scope where a bucket does not apply and record its reason under
   `non_billable`.
 - Bind each attempt's `billing_context_sha256` to its `billing-context.json`.
-  The version 1 context carries `request_journal_sha256`,
+  The version 1 context carries `attempt_id`, `request_journal_sha256`,
   `response_journal_sha256`, and `receipts` in request order. Each entry has
   `request` (starting at 1), effective `scope`, `billing_time` in UTC, and
   optionally `provider_request_id`. Keep provider-verified billing metadata
   in the capture and omit credentials. The calculator checks the pinned model
   in the request and response and reconciles the response usage to the
-  existing attempt ledger.
+  existing attempt ledger. When the response omits the effective tier, use
+  provider-verified tier evidence in the context. Repeated wire receipts need
+  distinct provider request IDs to establish separate costs.
 
 ```sh
 python3 -B bench/price_v2_model_evaluation.py /path/to/evaluation.json /path/to/rate-card.json /path/to/priced-run
