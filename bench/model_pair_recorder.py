@@ -58,15 +58,19 @@ class RecordedResponse(http.client.HTTPResponse):
         raise http.client.IncompleteRead(b"")
 
 
+def loopback_port(upstream_url):
+    origin = urlsplit(upstream_url)
+    port = origin.port
+    if not port or upstream_url != f"http://127.0.0.1:{port}/v1":
+        raise ValueError("recorder upstream must be an explicit 127.0.0.1 HTTP port with a /v1 base path")
+    return port
+
+
 @contextmanager
 def recording_provider(upstream_url, evidence_dir, access_key, *, upstream_key=None,
                        max_requests=MAX_REQUESTS, max_response_bytes=MAX_BODY_BYTES, timeout=RECORDER_TIMEOUT):
     """Forward to one fixed loopback origin and save independent upstream receipts."""
-    origin = urlsplit(upstream_url)
-    port = origin.port
-    if (origin.scheme != "http" or not port or origin.netloc != f"127.0.0.1:{port}"
-            or origin.path != "/v1" or origin.query or origin.fragment):
-        raise ValueError("recorder upstream must be an explicit 127.0.0.1 HTTP port with a /v1 base path")
+    port = loopback_port(upstream_url)
     for key in (access_key,) if upstream_key is None else (access_key, upstream_key):
         if not key or any(not 33 <= ord(char) <= 126 for char in key):
             raise ValueError("invalid recorder capability or upstream credential")

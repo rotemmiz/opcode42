@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Run the complete paired evaluation path with a private scripted provider."""
+"""Run a paired V2 evaluation against a controlled local provider."""
 
 import argparse
 from contextlib import ExitStack
+from dataclasses import dataclass
 import hashlib
 import http.client
 import json
@@ -21,12 +22,14 @@ for module_path in ("conformance/rewrite", "android/e2e"):
     sys.path.insert(0, str(ROOT / module_path))
 
 from capture import sha256
-from model_pair_cases import CASE_NAMES, build_case
-from model_pair_outcome import digest_settings, grade_outcome, grade_workspace, read_jsonl, read_optional_json
+from model_pair_cases import CASE_NAMES, build_case, build_profile
+from model_pair_outcome import (
+    digest_settings, grade_outcome, grade_workspace, read_jsonl, read_optional_json, read_provider_requests,
+)
 from model_pair_provider import FIXTURE_USAGE, MAX_BODY_BYTES, MAX_REQUESTS, MODEL_ID, scripted_provider
-from model_pair_recorder import RECORDER_TIMEOUT, recording_provider
+from model_pair_recorder import RECORDER_TIMEOUT, loopback_port, recording_provider
 from model_pair_session import MODEL, SessionAPI, TurnTimeout, admit_turn, collect_history, open_session, require, wait_for_turn
-from model_provider_usage import read_usage_journal, summarize_usage
+from model_provider_usage import completion_payloads, read_response_journal, read_usage_journal, summarize_usage
 from model_repair_runtime import IMAGE as REPAIR_IMAGE, runtime_platform
 from model_tool_quality import replay_tool_journals
 from report_v2_model_evaluation import generate_report
@@ -41,6 +44,16 @@ FIXTURE_KEY = "loopback-fixture"
 OUTPUT_LIMIT = 4096
 PROVIDER_OPTIONS = {"model": MODEL_ID, "stream": True, "stream_options": {"include_usage": True},
                     "max_completion_tokens": OUTPUT_LIMIT}
+
+
+@dataclass(frozen=True)
+class LoopbackProvider:
+    url: str
+    model_id: str
+
+    @property
+    def admitted_model(self):
+        return {**MODEL, "id": self.model_id}
 
 
 def json_bytes(value):
@@ -63,13 +76,14 @@ def normalized(data, replacements):
     return data
 
 
-def daemon_config(case, provider_url, provider_key=FIXTURE_KEY):
+def daemon_config(case, provider_url, provider_key=FIXTURE_KEY, loopback=None):
+    model_id = MODEL_ID if loopback is None else loopback.model_id
     config = {
-        "model": f"fixture/{MODEL_ID}",
+        "model": f"fixture/{model_id}",
         "providers": {"fixture": {
             "package": "@opencode/ai/providers/openai-compatible",
             "settings": {"baseURL": provider_url, "apiKey": provider_key},
-            "models": {MODEL_ID: {"name": "Scripted", "capabilities": {
+            "models": {model_id: {"name": "Scripted" if loopback is None else model_id, "capabilities": {
                 "tools": True, "input": ["text"], "output": ["text"],
             }, "limit": {"context": 32768, "output": OUTPUT_LIMIT}}},
         }},
@@ -79,22 +93,27 @@ def daemon_config(case, provider_url, provider_key=FIXTURE_KEY):
     return config
 
 
-def effective_settings(case, workspace, evidence, provider_url, record_upstream=False):
+def effective_settings(case, workspace, evidence, provider_url, record_upstream=False, loopback=None):
+    record = record_upstream or loopback is not None
+    admission = MODEL if loopback is None else loopback.admitted_model
     settings = {
-        "model_snapshot": SNAPSHOT,
-        "admitted_model": MODEL,
+        "model_snapshot": SNAPSHOT if loopback is None else loopback.model_id,
+        "admitted_model": admission,
         "permissions": case.permissions,
-        "daemon_config": daemon_config(case, provider_url, "<per-attempt-key>" if record_upstream else FIXTURE_KEY),
+        "daemon_config": daemon_config(case, provider_url, "<per-attempt-key>" if record else FIXTURE_KEY, loopback),
         "history_seed": case.history,
-        "tool_steps": [{"name": step.name, "arguments": step.arguments} for step in case.steps],
-        "provider_request_options": PROVIDER_OPTIONS,
+        "provider_request_options": {**PROVIDER_OPTIONS, "model": admission["id"]},
         "provider_request_limit": MAX_REQUESTS,
-        "scripted_usage_per_response": FIXTURE_USAGE,
         "http_timeout_seconds": 8,
     }
-    if record_upstream:
+    if loopback is None:
+        settings["tool_steps"] = [{"name": step.name, "arguments": step.arguments} for step in case.steps]
+        settings["scripted_usage_per_response"] = FIXTURE_USAGE
+    if record:
         settings["provider_transport"] = {"kind": "recording-loopback-relay", "timeout_seconds": RECORDER_TIMEOUT,
                                           "request_body_limit": MAX_BODY_BYTES, "response_body_limit": MAX_BODY_BYTES}
+    if loopback is not None:
+        settings["provider_transport"]["upstream"] = loopback.url
     if case.mcp_config:
         settings["mcp_script_sha256"] = sha256(ROOT / "bench/fixtures/full-install/mcp_echo.py")
     if case.name == "fix":
@@ -103,14 +122,15 @@ def effective_settings(case, workspace, evidence, provider_url, record_upstream=
                                  (str(evidence), "<evidence>")))
 
 
-def freeze_plan(directory, names, variant, pairs, record_upstream=False):
+def freeze_plan(directory, names, variant, pairs, record_upstream=False, loopback=None):
     plan = []
     planning = directory / "planned-settings"
     planning.mkdir()
     for name in names:
         reference = planning / name
-        case = build_case(name, variant, reference / WORKSPACE, reference)
-        settings = effective_settings(case, reference / WORKSPACE, reference, FIXTURE_ORIGIN, record_upstream)
+        builder = build_case if loopback is None else build_profile
+        case = builder(name, variant, reference / WORKSPACE, reference)
+        settings = effective_settings(case, reference / WORKSPACE, reference, FIXTURE_ORIGIN, record_upstream, loopback)
         save_json(planning / (name + ".json"), settings)
         for count in range(1, pairs + 1):
             order = ["stock", "candidate"] if len(plan) % 2 == 0 else ["candidate", "stock"]
@@ -121,15 +141,17 @@ def freeze_plan(directory, names, variant, pairs, record_upstream=False):
     return plan
 
 
-def grade_attempt(case, variant, history, session, admission, trace, directory):
+def grade_attempt(case, variant, history, session, admission, requests, trace, directory):
     events = read_jsonl(directory / "mcp-events.jsonl")
     workspace = grade_workspace(case.name, variant, directory)
-    turn, outcome = grade_outcome(case, history, session, admission, trace.requests, events, workspace)
+    turn, outcome = grade_outcome(case, history, session, admission, requests, events, workspace)
     save_json(directory / "task-outcome.json", outcome)
     if outcome["task_grade"] is not None:
         save_json(directory / "grade.json", outcome["task_grade"])
     if turn.reply is not None:
         (directory / "final-reply.txt").write_text(turn.reply, encoding="utf-8")
+    if trace is None:
+        return "success" if outcome["solved"] else "failure", workspace["status"], None
     emitted = [{"name": step.name, "input": step.arguments} for step in case.steps]
     durable = [{"name": part["name"], "input": part["state"].get("input")} for part in turn.tools]
     evidence = [json.dumps(call, sort_keys=True) for call in durable]
@@ -147,7 +169,7 @@ def grade_attempt(case, variant, history, session, admission, trace, directory):
     )
 
 
-def execute_attempt(case, variant, daemon, directory, trace, config):
+def capture_attempt(case, daemon, directory, config, model):
     workspace = directory / WORKSPACE
     case.prepare()
     port = available_port()
@@ -162,7 +184,7 @@ def execute_attempt(case, variant, daemon, directory, trace, config):
         with restart_server(daemon.binary, daemon.settings, port, workspace, env, password,
                             directory / "daemon.log") as process:
             save_json(directory / "discovery.json", api.identity(process, daemon.settings["version"]))
-            route, session, seed = open_session(api, case, workspace)
+            route, session, seed = open_session(api, case, workspace, model)
             save_json(directory / "session.json", session)
             if seed is not None:
                 save_json(directory / "seed.json", seed)
@@ -189,15 +211,39 @@ def execute_attempt(case, variant, daemon, directory, trace, config):
         save_json(directory / "http.json", api.probes)
     if timeout is not None:
         raise timeout
+    return history, session, receipt
+
+
+def verify_request_options(requests, expected, directory):
     request_options = [{key: value for key, value in request.items() if key not in ("messages", "tools")}
-                       for request in trace.requests if isinstance(request, dict)]
+                       for request in requests]
     save_json(directory / "provider-options.json", request_options)
-    require(not request_options or all(options == PROVIDER_OPTIONS for options in request_options),
+    require(all(options == expected for options in request_options),
             "daemon sent provider options that differ from the frozen settings")
-    return grade_attempt(case, variant, history, session, receipt, trace, directory)
 
 
-def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, record_upstream=False):
+def verify_loopback_responses(directory, count, model_id, solved):
+    with (directory / "provider-responses.jsonl").open(encoding="utf-8") as journal:
+        responses = read_response_journal(journal, count)
+    checked = 0
+    for response in responses:
+        if not response.body_complete or response.status is None or not 200 <= response.status < 300:
+            continue
+        identified = False
+        try:
+            for payload in completion_payloads(response):
+                if "model" in payload:
+                    require(payload["model"] == model_id, "loopback provider responded with a different model")
+                    identified = True
+        except ValueError:
+            # A later retry can complete the turn after an interrupted reply.
+            continue
+        checked += identified
+    save_json(directory / "provider-model.json", {"expected_model": model_id, "matching_responses": checked})
+    require(not solved or checked > 0, "no completed loopback response identified the admitted model")
+
+
+def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, record_upstream=False, loopback=None):
     attempt_id = f"{plan['pair_id']}-{target}"
     directory = output / "attempts" / attempt_id
     directory.mkdir(parents=True)
@@ -208,32 +254,43 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
     status, effects, redundant = "infrastructure", "unknown", None
     started = time.monotonic()
     try:
-        case = build_case(plan["task_id"], variant, workspace, directory)
+        builder = build_case if loopback is None else build_profile
+        case = builder(plan["task_id"], variant, workspace, directory)
         require(case.fixture_sha256 == plan["fixture_sha256"], "fixture changed after the plan was saved")
         launch = daemon.evidence()
         require(launch["binary_sha256"] == binary_sha256, "daemon binary changed after the plan was saved")
         with ExitStack() as stack:
-            fixture_evidence = directory / "scripted-upstream" if record_upstream else directory
-            trace = stack.enter_context(scripted_provider(case.prompt, case.history, case.steps, case.reply,
-                                                          fixture_evidence))
-            provider_url, provider_key = trace.base_url, FIXTURE_KEY
-            if record_upstream:
+            if loopback is None:
+                fixture_evidence = directory / "scripted-upstream" if record_upstream else directory
+                trace = stack.enter_context(scripted_provider(case.prompt, case.history, case.steps, case.reply,
+                                                               fixture_evidence))
+                provider_url = trace.base_url
+            else:
+                provider_url = loopback.url
+            provider_key = FIXTURE_KEY
+            if record_upstream or loopback is not None:
                 provider_key = secrets.token_urlsafe(32)
-                recorder = stack.enter_context(recording_provider(trace.base_url, directory, provider_key))
+                recorder = stack.enter_context(recording_provider(provider_url, directory, provider_key))
                 provider_url = recorder.base_url
-            settings = effective_settings(case, workspace, directory, provider_url, record_upstream)
+            settings = effective_settings(case, workspace, directory, provider_url, record_upstream, loopback)
             require(digest_settings(settings) == plan["settings_sha256"], "effective settings differ from the frozen pair")
             save_json(directory / "settings.json", settings)
             save_json(directory / "launch.json", {**launch, "target": target})
-            status, effects, redundant = execute_attempt(
-                case, variant, daemon, directory, trace, daemon_config(case, provider_url, provider_key),
+            history, session, admission = capture_attempt(
+                case, daemon, directory, daemon_config(case, provider_url, provider_key, loopback),
+                settings["admitted_model"],
             )
+        requests = read_provider_requests(directory / "provider-requests.jsonl")
+        verify_request_options(requests, settings["provider_request_options"], directory)
+        status, effects, redundant = grade_attempt(case, variant, history, session, admission, requests, trace, directory)
+        if loopback is not None:
+            verify_loopback_responses(directory, recorder.round_trips, loopback.model_id, status == "success")
     except TurnTimeout as error:
         status = "timeout"
         save_json(directory / "error.json", {"type": type(error).__name__, "message": str(error)})
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, IndexError,
             http.client.HTTPException, subprocess.SubprocessError) as error:
-        status, effects, redundant = "infrastructure", "unknown", None
+        status, redundant = "infrastructure", None
         save_json(directory / "error.json", {"type": type(error).__name__, "message": str(error)})
     outcome_path = directory / "task-outcome.json"
     if case is not None and not outcome_path.exists():
@@ -246,13 +303,13 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
     accounting = {**summarize_usage([]), "receipts": []}
     provider_round_trips = None
     arguments = retries = None
-    if trace is not None:
+    if trace is not None or recorder is not None:
         provider_round_trips = recorder.round_trips if recorder is not None else trace.round_trips
         try:
             with (directory / "provider-responses.jsonl").open(encoding="utf-8") as journal:
                 replay = read_usage_journal(journal, provider_round_trips)
             accounting = replay
-            if status == "success":
+            if status == "success" and trace is not None:
                 require(replay["coverage"]["provider_total"] == trace.replies,
                         "provider usage coverage differs from the number of dispatched scripted replies")
                 if recorder is not None:
@@ -263,8 +320,9 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
                 status, redundant = "infrastructure", None
             save_json(directory / "provider-replay-error.json", {"type": type(error).__name__, "message": str(error)})
         save_json(directory / "provider-summary.json", {
-            **accounting, "completed": trace.completed, "round_trips": provider_round_trips,
-            "replies": trace.replies, "retries": trace.retries, "errors": trace.errors,
+            **accounting, "round_trips": provider_round_trips,
+            **({"completed": trace.completed, "replies": trace.replies, "retries": trace.retries,
+                "errors": trace.errors} if trace is not None else {}),
             **({"recorder_errors": recorder.errors, "local_rejections": recorder.local_rejections}
                if recorder is not None else {}),
         })
@@ -272,7 +330,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
             quality = replay_tool_journals(directory, provider_round_trips)
             arguments, retries = quality["first_arguments"], quality["provider_retries"]
             save_json(directory / "tool-quality.json", quality)
-            if status == "success":
+            if status == "success" and trace is not None:
                 require(arguments == {"checked": len(case.steps), "valid": len(case.steps)},
                         "raw tool argument proof differs from the completed scripted tool plan")
         except (OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
@@ -282,10 +340,12 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
     record = {
         "attempt_id": attempt_id, "pair_id": plan["pair_id"], "sequence_in_pair": position, "target": target,
         "task_id": plan["task_id"], "variant": variant, "fixture_sha256": plan["fixture_sha256"],
-        "model_snapshot": SNAPSHOT, "settings_sha256": plan["settings_sha256"],
+        "model_snapshot": SNAPSHOT if loopback is None else loopback.model_id,
+        "settings_sha256": plan["settings_sha256"],
         "status": status, "solved": status == "success", "side_effects": effects,
         "usage": accounting["usage"],
-        "cost_usd": "0", "cost_source": "local-scripted-provider",
+        "cost_usd": "0" if loopback is None else None,
+        "cost_source": "local-scripted-provider" if loopback is None else None,
         "retries": retries,
         "provider_round_trips": provider_round_trips,
         "redundant_calls": redundant, "first_arguments": arguments,
@@ -296,16 +356,17 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
     return record
 
 
-def run_pairs(stock, candidate, provenance, args, output):
+def run_pairs(stock, candidate, provenance, args, output, loopback=None):
     names = args.task or CASE_NAMES
     require(len(set(names)) == len(names), "a task may only be selected once")
     daemons = {"stock": stock, "candidate": candidate}
     targets = {role: {"version": daemon.settings["version"], "binary_sha256": sha256(daemon.binary)}
                for role, daemon in daemons.items()}
-    plan = freeze_plan(output, names, args.variant, args.pairs, args.record_scripted_upstream)
+    plan = freeze_plan(output, names, args.variant, args.pairs, args.record_scripted_upstream, loopback)
     dataset = {
-        "schema_version": 1, "mode": "scripted-control", "variant": args.variant, "targets": targets,
-        "model_snapshot": SNAPSHOT, "plan": plan, "attempts": [],
+        "schema_version": 1, "mode": "scripted-control" if loopback is None else "synthetic-control",
+        "variant": args.variant, "targets": targets,
+        "model_snapshot": SNAPSHOT if loopback is None else loopback.model_id, "plan": plan, "attempts": [],
     }
     save_json(output / "plan.json", dataset)
     save_json(output / "oracle.json", provenance)
@@ -313,7 +374,7 @@ def run_pairs(stock, candidate, provenance, args, output):
         for item in plan:
             for position, target in enumerate(item["order"], 1):
                 attempt = run_attempt(daemons[target], target, item, args.variant, position, output,
-                                      targets[target]["binary_sha256"], args.record_scripted_upstream)
+                                      targets[target]["binary_sha256"], args.record_scripted_upstream, loopback)
                 dataset["attempts"].append(attempt)
                 journal.write(json.dumps(attempt, ensure_ascii=False, allow_nan=False) + "\n")
                 journal.flush()
@@ -342,15 +403,27 @@ def main():
     parser.add_argument("--pairs", type=int, default=1, help="fresh pairs per selected task")
     parser.add_argument("--record-scripted-upstream", action="store_true",
                         help="record the local scripted provider through an authenticated loopback relay")
+    parser.add_argument("--loopback-provider", help="URL of an independent local fixture, with a /v1 path")
+    parser.add_argument("--loopback-model", help="model ID for the independent local fixture")
     parser.add_argument("--require-all-solved", action="store_true", help="fail after writing results if any attempt failed")
     args = parser.parse_args()
     if (args.candidate is None) != (args.candidate_config is None):
         parser.error("--candidate and --candidate-config must be provided together")
     if args.pairs < 1:
         parser.error("--pairs must be positive")
+    if (args.loopback_provider is None) != (args.loopback_model is None):
+        parser.error("--loopback-provider and --loopback-model must be provided together")
+    if args.loopback_provider is not None and args.record_scripted_upstream:
+        parser.error("--loopback-provider uses its own relay and cannot record the scripted provider")
 
     signal.signal(signal.SIGTERM, stop)
     try:
+        loopback = None
+        if args.loopback_provider is not None:
+            loopback_port(args.loopback_provider)
+            model = args.loopback_model
+            require(model and model.strip() == model and model.isprintable(), "loopback model ID must be nonempty text")
+            loopback = LoopbackProvider(args.loopback_provider, model)
         oracle = json.loads((ROOT / "conformance/rewrite/oracles.json").read_bytes())[ORACLE]
         machine = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
         host = f"{platform.system().lower()}-{machine}"
@@ -365,13 +438,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix="opcode42-model-binaries-") as state:
             stock = select_daemon(args.archive, None, Path(state))
             candidate = select_daemon(args.candidate, args.candidate_config, Path(state)) if args.candidate else stock
-            report = run_pairs(stock, candidate, provenance, args, output)
+            report = run_pairs(stock, candidate, provenance, args, output, loopback)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
 
     print(output / "report.json")
     if args.require_all_solved and report["paired_outcomes"]["both_solved"] != report["pair_count"]:
-        raise SystemExit("one or more scripted attempts failed; see the saved report")
+        raise SystemExit("one or more benchmark attempts failed; see the saved report")
 
 
 if __name__ == "__main__":
