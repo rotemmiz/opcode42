@@ -51,6 +51,7 @@ data class AppState(
     val listedSessionIds: Set<String> = emptySet(),
     val sessionBrowseFilter: SessionBrowseFilter? = null,
     val sessionCursor: String? = null,
+    val sessionListWriteRevision: Long = 0L,
     val revertRevisions: Map<String, Long> = emptyMap(),
     val historyEpochs: Map<String, Long> = emptyMap(),
     val historyCursors: Map<String, String?> = emptyMap(),
