@@ -66,6 +66,7 @@ type scriptedHistoryPart struct {
 		Status string `json:"status"`
 		Input  struct {
 			Path string `json:"path"`
+			Text string `json:"text"`
 		} `json:"input"`
 		Content []struct {
 			Type string `json:"type"`
@@ -75,27 +76,35 @@ type scriptedHistoryPart struct {
 }
 
 func completeScriptedTurn(ctx context.Context, client pilotClient, id, text string, w scriptedTurnWorkload) error {
-	sessionPath := "/api/session/" + url.PathEscape(id)
-	var admitted pilotEnvelope[scriptedAdmission]
-	if _, err := client.call(ctx, http.MethodPost, sessionPath+"/prompt", map[string]string{"text": text}, &admitted, http.StatusOK); err != nil {
+	user, messages, err := fetchScriptedTurn(ctx, client, id, text)
+	if err != nil {
 		return err
 	}
-	user := admitted.Data
-	if user.ID == "" || user.SessionID != id || user.Type != "user" || user.Payload.Text != text {
-		return fmt.Errorf("session %q did not admit the scripted user message: %+v", id, user)
-	}
-	waitPath := "/api/experimental/session/" + url.PathEscape(id) + "/wait"
-	if _, err := client.call(ctx, http.MethodPost, waitPath, nil, nil, http.StatusNoContent); err != nil {
-		return err
-	}
-	var history pilotEnvelope[[]scriptedHistoryMessage]
-	if _, err := client.call(ctx, http.MethodGet, sessionPath+"/message", nil, &history, http.StatusOK); err != nil {
-		return err
-	}
-	if err := verifyScriptedHistory(history.Data, user.ID, text, client.dir, w); err != nil {
+	if err := verifyScriptedHistory(messages, user.ID, text, client.dir, w); err != nil {
 		return fmt.Errorf("session %q history: %w", id, err)
 	}
 	return nil
+}
+
+func fetchScriptedTurn(ctx context.Context, client pilotClient, id, text string) (scriptedAdmission, []scriptedHistoryMessage, error) {
+	sessionPath := "/api/session/" + url.PathEscape(id)
+	var admitted pilotEnvelope[scriptedAdmission]
+	if _, err := client.call(ctx, http.MethodPost, sessionPath+"/prompt", map[string]string{"text": text}, &admitted, http.StatusOK); err != nil {
+		return scriptedAdmission{}, nil, err
+	}
+	user := admitted.Data
+	if user.ID == "" || user.SessionID != id || user.Type != "user" || user.Payload.Text != text {
+		return user, nil, fmt.Errorf("session %q did not admit the scripted user message: %+v", id, user)
+	}
+	waitPath := "/api/experimental/session/" + url.PathEscape(id) + "/wait"
+	if _, err := client.call(ctx, http.MethodPost, waitPath, nil, nil, http.StatusNoContent); err != nil {
+		return user, nil, err
+	}
+	var history pilotEnvelope[[]scriptedHistoryMessage]
+	if _, err := client.call(ctx, http.MethodGet, sessionPath+"/message", nil, &history, http.StatusOK); err != nil {
+		return user, nil, err
+	}
+	return user, history.Data, nil
 }
 
 func verifyScriptedHistory(messages []scriptedHistoryMessage, userID, prompt, workspace string, w scriptedTurnWorkload) error {

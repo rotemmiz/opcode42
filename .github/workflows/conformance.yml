@@ -68,10 +68,25 @@ jobs:
           archive="$RUNNER_TEMP/opencode-restart-v2.tar.gz"
           curl --fail --location --silent --show-error --retry 3 --output "$archive" "$archive_url"
           python3 conformance/rewrite/capture_v2_crash_restart.py "$archive" "$RUNNER_TEMP/v2-restart"
+      - name: Prepare Bun for unchanged V2 plugin fixtures
+        run: |
+          npm install --prefix "$RUNNER_TEMP/opencode-v2-bun" --no-audit --no-fund bun@1.4.4
+          echo "$RUNNER_TEMP/opencode-v2-bun/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Verify pinned V2 plugins, MCP, and both PTY modes at 1, 5, and 20 locations
+        run: |
+          python3 bench/run_session_events_pilot.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            "$RUNNER_TEMP/v2-full-install" --full-install-components
       - name: Upload V2 restart evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: v2-crash-restart
           path: ${{ runner.temp }}/v2-restart/**/evidence.json
+          if-no-files-found: ignore
+      - name: Upload V2 full-install component evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-full-install-components
+          path: ${{ runner.temp }}/v2-full-install/
           if-no-files-found: ignore

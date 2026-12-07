@@ -19,8 +19,9 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 	"golang.org/x/sync/errgroup"
+
+	v2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 type soakWorkload struct {
@@ -62,11 +63,15 @@ type soakReport struct {
 	ActiveMS           float64                `json:"active_ms"`
 	HeldPTY            int                    `json:"held_pty_pid"`
 	Shutdown           measuredDaemonShutdown `json:"shutdown"`
-	ListenerClosed     bool                   `json:"listener_closed"`
-	ObservedTreeExited bool                   `json:"observed_tree_exited"`
-	Passed             bool                   `json:"passed"`
-	VerifiedHour       bool                   `json:"verified_hour"`
-	Error              string                 `json:"error,omitempty"`
+	processTeardown
+	Passed       bool   `json:"passed"`
+	VerifiedHour bool   `json:"verified_hour"`
+	Error        string `json:"error,omitempty"`
+}
+
+type processTeardown struct {
+	ListenerClosed     bool `json:"listener_closed"`
+	ObservedTreeExited bool `json:"observed_tree_exited"`
 }
 
 func TestV2LifecycleSoak(t *testing.T) {
@@ -83,7 +88,7 @@ func TestV2LifecycleSoak(t *testing.T) {
 	if err := json.Unmarshal(raw, &w); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.pilotWorkload.validate(); err != nil {
+	if err := w.validate(); err != nil {
 		t.Fatal(err)
 	}
 	if w.Epochs < 2 || w.Epochs > 120 || w.IdleSeconds < 1 || w.IdleSeconds > 60 || w.History != nil || w.Burst != nil {
@@ -140,7 +145,7 @@ func TestV2LifecycleSoak(t *testing.T) {
 	runErr = errors.Join(runErr, trace.Close())
 	if measured.client.base != "" {
 		recordSoakProcesses(observed, report.Warm, report.Recovery)
-		runErr = errors.Join(runErr, verifySoakTeardown(context.WithoutCancel(ctx), measured, &report, observed))
+		runErr = errors.Join(runErr, verifyMeasuredTeardown(context.WithoutCancel(ctx), measured, &report.processTeardown, observed))
 	}
 	runErr = errors.Join(runErr, ctx.Err())
 	wantJobs := w.Epochs * w.Jobs
@@ -330,7 +335,7 @@ func recordSoakProcesses(observed map[processIdentity]bool, phases ...phaseResul
 	}
 }
 
-func verifySoakTeardown(ctx context.Context, daemon measuredV2Run, report *soakReport, observed map[processIdentity]bool) error {
+func verifyMeasuredTeardown(ctx context.Context, daemon measuredV2Run, report *processTeardown, observed map[processIdentity]bool) error {
 	address, err := url.Parse(daemon.client.base)
 	if err != nil {
 		return err
