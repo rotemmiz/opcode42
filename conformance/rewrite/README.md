@@ -135,8 +135,13 @@ request. Use `--journey decisions` to answer a native two-part question and
 approve a separate, pending file-read permission with Allow once. The
 fixture checks both V2 reply requests, confirms the stored answer and
 cleared permission independently, and requires a fresh decision when
-the same file-read request repeats. Additional web and packaged desktop
-journeys have their own release gates.
+the same file-read request repeats. Use `--journey workspace` to review
+tracked and untracked Git changes and exercise the released browser's
+session-owned persistent terminal. It checks the scoped V2 diff and
+unchanged checkout, terminal snapshot, ticketed WebSocket, distinct shell
+output, and removal from the session and by ID after closing the tab. Terminal tickets,
+query values, and raw terminal output are omitted from the evidence.
+Additional web and packaged desktop journeys have their own release gates.
 
 ## Released Linux ARM64 desktop
 

@@ -25,6 +25,7 @@ from v2_daemon import ORACLE, select_daemon
 sys.path.insert(0, str(ROOT.parents[1] / "android" / "e2e"))
 from v2_fixture import request, server
 from released_web_decisions import seed_decisions, verify_decisions
+from released_web_workspace import seed_workspace, verify_workspace
 from v2_scripted_model import scripted_model
 
 PROJECT = "Released Web Fixture"
@@ -93,7 +94,7 @@ def main():
     parser.add_argument("output", type=Path, help="directory for browser evidence")
     parser.add_argument("--playwright", required=True, type=Path, help="path to playwright-core package directory")
     parser.add_argument("--browser", required=True, type=Path, help="path to a Chromium browser executable")
-    parser.add_argument("--journey", choices=("stream", "image", "decisions"), default="stream")
+    parser.add_argument("--journey", choices=("stream", "image", "decisions", "workspace"), default="stream")
     parser.add_argument("--candidate", type=Path, help="local V2 executable serving the unmodified web assets")
     parser.add_argument("--candidate-config", type=Path, help="launch settings for --candidate")
     args = parser.parse_args()
@@ -126,7 +127,7 @@ def main():
         image_digest = sha256(image) if image else None
         provider_log = output / "provider.log"
         model = stack.enter_context(scripted_model(state / "provider", provider_log, image_sha256=image_digest))
-        port, workspace, _ = stack.enter_context(server(
+        port, workspace, environment = stack.enter_context(server(
             daemon.binary, daemon.settings, state / "daemon", state / "daemon.log", PROJECT,
             model_config=model, password=password,
         ))
@@ -140,15 +141,19 @@ def main():
         if not pair["code"] or pair["expires_in"] <= 0:
             raise RuntimeError("The launched daemon did not issue a live pairing code")
         decisions = seed_decisions(port, workspace, password) if args.journey == "decisions" else None
+        review = seed_workspace(port, workspace, environment, password) if args.journey == "workspace" else None
         settings = {
             "origin": f"http://127.0.0.1:{port}", "referenceOrigin": f"http://127.0.0.1:{reference_port}",
             "pairingCode": pair["code"], "version": daemon.settings["version"], "project": PROJECT,
             "prompt": PROMPT, "reply": REPLY, "output": str(output), "playwright": str(playwright),
-            "browser": str(browser), "image": str(image) if image else None, "decisions": decisions,
+            "browser": str(browser), "image": str(image) if image else None, "decisions": decisions, "workspace": review,
         }
         report["browser"] = run_browser(state, settings)
         if decisions:
             report["decisions"] = verify_decisions(port, decisions, password)
+        elif review:
+            terminal_id = report["browser"]["terminal"].pop("id")
+            report["workspace"] = verify_workspace(port, workspace, environment, password, review, terminal_id)
         else:
             session = report["browser"].pop("session_id")
             report["history"] = verify_history(port, session, workspace, password, image_digest)
