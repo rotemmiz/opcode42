@@ -762,6 +762,22 @@ already running local fixture. Use a literal loopback address and an explicit
 port. Metered endpoints require an approved provider, model, and budget after
 Go V2 qualifies.
 
+For a loopback budget rehearsal, add `--loopback-budget policy.json
+--loopback-rate-card fictional-rates.json`. In the version 1 policy, set
+`rate_card_sha256` to the digest of the exact rate card bytes and `upstream` to
+the fixture URL. Set `ceiling_usd` to a decimal string and `max_input_tokens`,
+`max_output_tokens`, and `max_requests` to positive integers. Use an input
+bound of at least 32768 and an output bound of at least 4096 for this runner.
+
+Both slots share the same ceiling. Before forwarding a request, the relay
+reserves the declared input bound and the fixed output limit at the highest
+applicable bucket rates. Retries reserve separately. Interrupted or rejected
+upstream replies retain their reservations. Requests refused by the budget
+receive a local HTTP 402 and stay out of the upstream transcript. See
+`budget-decisions.jsonl` for durable decisions and `budget-summary.json` for
+reserved and remaining budget. The reservation uses a simulated input bound.
+Actual usage and USD cost still come from separate evidence.
+
 ## Replay provider cost from a frozen rate card
 
 Freeze the rate card's SHA-256 as `rate_card_sha256` in the unpriced paired

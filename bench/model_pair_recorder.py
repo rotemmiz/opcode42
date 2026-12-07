@@ -25,6 +25,7 @@ class RecorderTrace:
     base_url: str
     round_trips: int = 0
     local_rejections: int = 0
+    budget_denials: int = 0
     errors: list = field(default_factory=list)
 
 
@@ -68,7 +69,8 @@ def loopback_port(upstream_url):
 
 @contextmanager
 def recording_provider(upstream_url, evidence_dir, access_key, *, upstream_key=None,
-                       max_requests=MAX_REQUESTS, max_response_bytes=MAX_BODY_BYTES, timeout=RECORDER_TIMEOUT):
+                       max_requests=MAX_REQUESTS, max_response_bytes=MAX_BODY_BYTES, timeout=RECORDER_TIMEOUT,
+                       reserve=None):
     """Forward to one fixed loopback origin and save independent upstream receipts."""
     port = loopback_port(upstream_url)
     for key in (access_key,) if upstream_key is None else (access_key, upstream_key):
@@ -152,8 +154,18 @@ def recording_provider(upstream_url, evidence_dir, access_key, *, upstream_key=N
             except (OSError, ValueError):
                 self.reject(400)
                 return
-            trace.round_trips += 1
-            index = trace.round_trips
+            index = trace.round_trips + 1
+            if reserve is not None:
+                try:
+                    admitted = reserve(index, body)
+                except (OSError, RuntimeError, ValueError) as error:
+                    trace.errors.append(f"budget admission for request {index}: {type(error).__name__}")
+                    admitted = False
+                if not admitted:
+                    trace.budget_denials += 1
+                    self.reject(402)
+                    return
+            trace.round_trips = index
             append_record(requests, {"request": index, "body_base64": base64.b64encode(body).decode("ascii")})
             self.relay(index, body)
 

@@ -12,7 +12,9 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from run_paired_model_fixtures import LoopbackProvider, digest_settings, effective_settings, freeze_plan, verify_loopback_responses
+from run_paired_model_fixtures import (
+    LoopbackProvider, create_run_directory, digest_settings, effective_settings, freeze_plan, verify_loopback_responses,
+)
 from model_pair_cases import build_case, build_profile
 from model_pair_provider import (
     COMPLETIONS, INPUT_TOKENS, OUTPUT_TOKENS, InvalidRequest, MODEL_ID, ModelStep, call_id, scripted_provider, verify_stage,
@@ -99,6 +101,13 @@ class FrozenPlanTests(unittest.TestCase):
         for drift in (replace(provider, url="http://127.0.0.1:42005/v1"), replace(provider, model_id="wrong-model")):
             changed = effective_settings(profile, attempt / "workspace", attempt, "http://127.0.0.1:42004/v1", loopback=drift)
             self.assertNotEqual(digest_settings(changed), digest_settings(settings))
+
+    def test_budget_syncs_the_new_run_entry_and_created_ancestors(self):
+        output = self.root / "new" / "results"
+        with patch("run_paired_model_fixtures.sync_directory") as sync:
+            directory = create_run_directory(output, durable=True)
+        self.assertTrue(directory.is_dir())
+        self.assertEqual([call.args[0] for call in sync.call_args_list], [output, output.parent, self.root])
 
 
 class LoopbackEvidenceTests(unittest.TestCase):
