@@ -578,3 +578,42 @@ regressions with the same command as the other offline model graders.
 ```sh
 python3 -B -m unittest discover -s bench -p 'test_grade_model_*.py'
 ```
+
+## Offline bounded-repair grader
+
+The [bounded Python repair fixture](workloads/model-bounded-fix.v1.json)
+allows edits to one module. Each variant preserves its existing workspace
+tests. The grader checks the same public assertions and separate hidden
+cases against the edited function. It requires only the permitted content
+change, a successful V2 turn, and a nonempty final reply.
+
+Cache the official pinned Python image once. The runtime selects the Linux
+architecture from the grader machine and runs every case offline.
+
+```sh
+image=$(PYTHONPATH=bench python3 -B -c 'from model_repair_runtime import IMAGE; print(IMAGE)')
+platform=$(PYTHONPATH=bench python3 -B -c 'from model_repair_runtime import runtime_platform; print(runtime_platform())')
+docker pull --platform "$platform" "$image"
+
+attempt=$(mktemp -d)
+python3 -B bench/grade_model_bounded_fix.py prepare --variant pilot "$attempt/workspace" > "$attempt/prompt.txt"
+python3 -B bench/grade_model_bounded_fix.py grade --variant pilot "$attempt/workspace" --history "$attempt/history.json"
+```
+
+Keep the history outside the workspace and grade after the daemon and tools
+have stopped. The grader accepts the complete ascending V2 history for one
+fresh attempt. The permitted module and each argument list go to a separate
+container over standard input. Expected results stay in the grader. The
+container runs with a read-only filesystem, no network access or host mounts,
+and limits on execution time, output and resources. Candidate stdout goes to
+bounded diagnostics. The scoring reply is emitted after the function returns
+or raises. Candidate code and the adapter share the container's Python
+interpreter. The case checks evaluate the observable result and exit state.
+Missing Docker, a missing pinned image, or a runtime management failure is
+a grading infrastructure error. Timeouts, invalid replies and failed
+candidate processes count as failed cases.
+
+```sh
+python3 -B -m unittest discover -s bench -p 'test_grade_model_*.py'
+OPCODE42_REPAIR_DOCKER=1 python3 -B -m unittest discover -s bench -p test_grade_model_bounded_fix.py
+```
