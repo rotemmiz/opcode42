@@ -80,6 +80,26 @@ fixture checks that those messages stay on the same rows, and End returns to
 the latest reply. Use `--journey scroll-resize` to repeat the check after
 making the terminal taller while reading the first loaded rows.
 
+## Composer and terminal timing
+
+Use the pinned archive, a locally built `opcode-tui`, and fresh output
+directories. These pairs share the released daemon and paced model workload.
+The captures sample idle, streaming, and streaming with a terminal resize.
+
+```sh
+python3 tools/tui-shots/capture-native-v2-latency.py /path/to/archive /path/to/opcode-tui /path/to/opcode-first \
+  --pty-transport persistent --samples 10
+python3 tools/tui-shots/capture-native-v2-latency.py /path/to/archive /path/to/opcode-tui /path/to/released-first \
+  --pty-transport persistent --order released-first --samples 10
+```
+
+The default standard PTY lane measures Opcode. The persistent lane measures
+both clients over the same transport. Each result includes raw samples, terminal
+captures, workload and binary digests, and per-condition p50 and p95. Paint is
+observed in the host terminal stream. Each run is a small calibration sample.
+A failed journey makes the command exit nonzero. Its raw traces are retained
+for diagnosis and the summary includes completed journeys only.
+
 ## Native OpenTUI widget
 
 Run the widget fixture with Python, Pexpect, and the pinned release archive.

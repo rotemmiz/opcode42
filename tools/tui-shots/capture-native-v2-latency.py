@@ -189,17 +189,42 @@ def read_source_timestamp(path, marker):
     raise RuntimeError(f"missing PTY source write timestamp for {marker}")
 
 
-def pty_samples(term, port, directory, session, count, output, samples):
+def open_standard_pty(term, port, directory):
     term.send(b"\x18`")
     term.wait("standard native shell attached", lambda: "terminal ⌨" in term.screen and "connecting" not in term.screen)
     scope = urlencode({"location[directory]": str(directory)})
     [shell] = call(port, f"/api/pty?{scope}")["data"]
     if shell["status"] != "running":
         raise RuntimeError("PTY is not running")
-    route = f"/api/pty/{shell['id']}?{scope}"
-    source = directory / "latency-pty.py"
-    trigger = directory / "latency-pty.trigger"
-    clock_trace = directory / "latency-pty-clock.jsonl"
+    return f"/api/pty/{shell['id']}?{scope}"
+
+
+def open_persistent_pty(target, term, port, directory, session):
+    if target == "released":
+        # The stock TUI registers its binding after checking terminal support.
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            term.read()
+        term.send(b"\x18")
+        time.sleep(0.08)
+        term.send(b"t")
+        shown = "fixture>"
+    else:
+        term.send(b"/persistent-terminal\r")
+        shown = "persistent terminal · controller"
+    term.wait("persistent terminal attached", lambda: shown in term.screen)
+    [shell] = call(port, f"/api/experimental/session/{session}/terminal")["data"]
+    if shell["status"] != "running" or shell["sessionID"] != session or shell["cwd"] != str(directory):
+        raise RuntimeError("Persistent PTY is not running in the selected session workspace")
+    return f"/api/experimental/persistent-pty/{shell['id']}"
+
+
+def pty_samples(target, term, port, directory, session, count, output, samples, transport):
+    route = (open_persistent_pty(target, term, port, directory, session) if transport == "persistent"
+             else open_standard_pty(term, port, directory))
+    source = directory / f"latency-{target}-pty.py"
+    trigger = directory / f"latency-{target}-pty.trigger"
+    clock_trace = directory / f"latency-{target}-pty-clock.jsonl"
     source.write_text(PTY_HELPER)
     os.mkfifo(trigger)
     trigger_fd = os.open(trigger, os.O_RDWR | os.O_NONBLOCK)
@@ -215,7 +240,7 @@ def pty_samples(term, port, directory, session, count, output, samples):
             if not measurement["trigger_start_ns"] <= timestamp["write_start_ns"] <= measurement["observed_chunk_ns"]:
                 raise RuntimeError(f"invalid common-clock PTY observation: {timestamp}, {measurement}")
             record(output, samples, {
-                "target": "opcode", "metric": "pty_output_to_paint", "mode": mode, "index": i,
+                "target": target, "metric": "pty_output_to_paint", "transport": transport, "mode": mode, "index": i,
                 "latency_ms": (measurement["observed_chunk_ns"] - timestamp["write_start_ns"]) / 1e6,
                 **measurement, **timestamp,
             })
@@ -232,7 +257,8 @@ def pty_samples(term, port, directory, session, count, output, samples):
         os.write(trigger_fd, b"stop\n")
         os.close(trigger_fd)
         if clock_trace.is_file():
-            (output / "pty-source.jsonl").write_bytes(clock_trace.read_bytes())
+            trace_output = term.output if transport == "persistent" else output
+            (trace_output / "pty-source.jsonl").write_bytes(clock_trace.read_bytes())
         call(port, route, "DELETE", wanted=204)
 
 
@@ -262,6 +288,10 @@ def main():
     parser.add_argument("opcode_tui", type=Path)
     parser.add_argument("output", type=Path, help="new evidence directory")
     parser.add_argument("--samples", type=int, default=8, help="samples per metric and condition")
+    parser.add_argument("--pty-transport", choices=("standard", "persistent"), default="standard",
+                        help="measure Opcode standard PTY or compare persistent PTY in both clients")
+    parser.add_argument("--order", choices=("opcode-first", "released-first"), default="opcode-first",
+                        help="client order for matched conditions")
     args = parser.parse_args()
     if not 1 <= args.samples <= 10:
         parser.error("sample count must be between 1 and 10")
@@ -282,13 +312,15 @@ def main():
         "python": platform.python_version(), "pexpect": pexpect.__version__,
         "archive_sha256": load.sha256(args.archive), "opcode_tui_sha256": load.sha256(opcode),
         "samples_per_condition": args.samples, "scripted_chunk_delays_ms": CHUNK_DELAYS_MS,
-        "resize_dimensions_rows_cols": RESIZE_SIZES, "errors": {},
+        "resize_dimensions_rows_cols": RESIZE_SIZES, "pty_transport": args.pty_transport,
+        "client_order": args.order, "errors": {},
         "limitations": [
             "Paint is the first decoded screen containing the marker. The end timestamp is the read of its completing tty chunk, before decoding. No physical display or compositor was measured.",
             "Input time starts just before a pexpect tty write with no artificial delay. PTY time starts just before the producer's os.write on the same host. Driver scheduling, chunk coalescing, loopback, emulator and fixture effects remain.",
             "The resize sample fires right after changing the tty size. It includes overlap with resize processing, not the duration of an isolated resize storm.",
             "Each target ran once in fixed sequence. Small within-run samples are descriptive, not independent estimates or gate evidence.",
-            "Stock and Opcode composer journeys share the same server and paced output. Stock embedded terminal timing is omitted. Its persistent terminal uses a different transport from the measured Opcode standard shell.",
+            "Composer and PTY journeys share the same released server and paced output.",
+            "The standard PTY lane measures Opcode. The persistent PTY lane measures both clients using the same transport.",
         ],
     }
 
@@ -316,27 +348,35 @@ def main():
         with v2_scripted_model.scripted_model(state / "provider", output / "provider.log", chunk_delays_ms=CHUNK_DELAYS_MS) as config:
             with load.server(binary, oracle["capture"], state / "daemon", output / "daemon.log",
                              "TUI local latency pilot", model_config=config, prepare=prepare) as (port, directory, _):
-                for target, executable, is_pty in (
-                    ("opcode", opcode, False), ("opcode", opcode, True), ("released", binary, False),
-                ):
-                    name = "opcode-pty" if is_pty else target + "-composer"
-                    title, session = "Latency " + name, "ses_" + name.replace("-", "_")
+                journeys = [("opcode", opcode, False), ("opcode", opcode, True), ("released", binary, False)]
+                if args.pty_transport == "persistent":
+                    journeys.append(("released", binary, True))
+                if args.order == "released-first":
+                    journeys.sort(key=lambda journey: journey[0] != "released")
+                for target, executable, is_pty in journeys:
+                    surface = "pty" if is_pty else "composer"
+                    name = f"{target}-{surface}"
+                    title, session = f"Latency {target} {surface}", "ses_" + name.replace("-", "_")
                     load.create_session(port, directory, session, title)
+                    journey_samples = []
                     try:
                         with terminal(output / name, directory, executable, decoder, port, session,
                                       target == "released", config) as term:
                             term.wait("session title rendered", lambda: title in term.screen)
                             if is_pty:
-                                pty_samples(term, port, directory, session, args.samples, output, samples)
+                                pty_samples(target, term, port, directory, session, args.samples,
+                                            output, journey_samples, args.pty_transport)
                             else:
-                                composer_samples(target, term, port, session, args.samples, output, samples)
+                                composer_samples(target, term, port, session, args.samples, output, journey_samples)
                     except (RuntimeError, pexpect.ExceptionPexpect) as error:
                         report["errors"][name] = str(error)
+                    else:
+                        samples.extend(journey_samples)
                     finally:
                         report["summary"] = summarize(samples)
                         (output / "latency.json").write_text(json.dumps(report, indent=2) + "\n")
     print(output)
-    if any(key.startswith("opcode-") for key in report["errors"]):
+    if report["errors"]:
         raise SystemExit(1)
 
 
