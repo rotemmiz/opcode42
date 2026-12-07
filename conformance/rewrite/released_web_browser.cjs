@@ -13,7 +13,8 @@ function shape(request) {
   return new URL(request.url()).pathname
     .replace(/\/session\/ses_[^/]+/, "/session/:id")
     .replace(/\/form\/frm_[^/]+/, "/form/:id")
-    .replace(/\/permission\/per_[^/]+/, "/permission/:id");
+    .replace(/\/permission\/per_[^/]+/, "/permission/:id")
+    .replace(/\/persistent-pty\/pty_[^/]+/, "/persistent-pty/:id");
 }
 
 async function requireReleasedAsset(referenceOrigin, response, referencePath) {
@@ -93,21 +94,22 @@ async function exerciseTurn(page, settings) {
   };
 }
 
+async function openSession(page, settings, session) {
+  const server = Buffer.from(settings.origin).toString("base64url");
+  const document = await page.goto(`${settings.origin}/server/${server}/session/${session.session}`);
+  await page.getByRole("heading", { name: session.title, exact: true }).waitFor();
+  const asset = await requireReleasedAsset(settings.referenceOrigin, document, "/");
+  return { ...asset, path: "/server/:origin/session/:id" };
+}
+
 async function exerciseDecisions(page, settings) {
   const { question, permission } = settings.decisions;
-  const server = Buffer.from(settings.origin).toString("base64url");
-  const openSession = async session => {
-    const document = await page.goto(`${settings.origin}/server/${server}/session/${session.session}`);
-    await page.getByRole("heading", { name: session.title, exact: true }).waitFor();
-    const asset = await requireReleasedAsset(settings.referenceOrigin, document, "/");
-    return { ...asset, path: "/server/:origin/session/:id" };
-  };
   const mutation = requestPath => page.waitForResponse(response =>
     new URL(response.url()).pathname === requestPath && response.request().method() === "POST"
   );
   const main = page.getByRole("main");
 
-  const questionAsset = await openSession(question);
+  const questionAsset = await openSession(page, settings, question);
   await main.getByRole("option", { name: question.answer.q0, exact: true }).click();
   await main.getByRole("button", { name: "Question 2", exact: true }).click();
   for (const name of question.answer.q1) {
@@ -122,7 +124,7 @@ async function exerciseDecisions(page, settings) {
   assert.deepEqual(form.request().postDataJSON(), { answer: question.answer });
   await main.getByRole("button", { name: "Question 2", exact: true }).waitFor({ state: "hidden" });
 
-  const permissionAsset = await openSession(permission);
+  const permissionAsset = await openSession(page, settings, permission);
   await main.getByText(permission.resource, { exact: true }).waitFor();
   const allow = main.getByRole("button", { name: "Allow once", exact: true });
   await allow.waitFor();
@@ -139,6 +141,102 @@ async function exerciseDecisions(page, settings) {
       screenshot: "question.png" },
     permission: { reply_status: approval.status(), decision: "once", deep_route_asset: permissionAsset,
       screenshot: "permission.png" },
+  };
+}
+
+async function exerciseWorkspace(page, settings) {
+  const workspace = settings.workspace;
+  const workingDiff = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/vcs/diff" && url.searchParams.get("mode") === "working"
+      && url.searchParams.get("untracked") === "folders";
+  });
+  const deepRouteAsset = await openSession(page, settings, workspace);
+  await page.getByRole("button", { name: "Toggle review", exact: true }).click();
+  const review = page.getByRole("complementary", { name: "Review and files" });
+  await review.getByRole("button", { name: /Review 2 files changed/ }).click();
+  const diff = await workingDiff;
+  assert.equal(diff.status(), 200);
+  assert.equal(new URL(diff.url()).searchParams.get("location[directory]"), workspace.directory);
+  await review.getByText(workspace.original, { exact: true }).first().waitFor();
+  await review.getByText(workspace.updated, { exact: true }).first().waitFor();
+  await page.screenshot({ path: path.join(settings.output, "tracked-diff.png") });
+  await review.getByRole("treeitem", { name: workspace.untracked, exact: true }).click();
+  await review.getByText(workspace.added, { exact: true }).first().waitFor();
+  await page.screenshot({ path: path.join(settings.output, "untracked-diff.png") });
+
+  const sessionTerminal = `/api/experimental/session/${workspace.session}/terminal`;
+  const sockets = [];
+  const terminalResponses = [];
+  let outputTail = "";
+  page.on("response", response => {
+    if (new URL(response.url()).pathname.startsWith("/api/experimental/persistent-pty/")) {
+      terminalResponses.push(response);
+    }
+  });
+  page.on("websocket", socket => {
+    const address = new URL(socket.url());
+    if (!address.pathname.startsWith("/api/experimental/persistent-pty/")) return;
+    sockets.push(address);
+    socket.on("framereceived", frame => {
+      outputTail = (outputTail + frame.payload.toString()).slice(-16384);
+    });
+  });
+  await review.getByRole("button", { name: "Add tab", exact: true }).click();
+  const [created] = await Promise.all([
+    page.waitForResponse(response =>
+      new URL(response.url()).pathname === sessionTerminal && response.request().method() === "POST"
+    ),
+    review.getByRole("button", { name: /^Terminal/ }).click(),
+  ]);
+  assert.equal(created.status(), 200);
+  const pty = (await created.json()).data;
+  assert.equal(pty.sessionID, workspace.session);
+  assert.equal(pty.cwd, workspace.directory);
+  assert.equal(pty.status, "running");
+  const ptyPath = "/api/experimental/persistent-pty/" + pty.id;
+  const input = review.locator('[data-component="terminal"] textarea');
+  await input.waitFor({ state: "attached" });
+  const waitForOutput = async (predicate, message) => {
+    const deadline = Date.now() + 12000;
+    while (!predicate(outputTail) && Date.now() < deadline) await page.waitForTimeout(40);
+    assert(predicate(outputTail), message);
+  };
+  await waitForOutput(output => output.length > 0, "The released browser did not receive initial terminal output");
+  await input.focus();
+  const expectedOutput = "BROWSER_NATIVE_OUT";
+  await page.keyboard.type("printf 'BROWSER_%s_OUT\\n' 'NATIVE'");
+  await page.keyboard.press("Enter");
+  await waitForOutput(output => output.includes(expectedOutput),
+    "Released browser persistent terminal did not receive shell output");
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].pathname, ptyPath + "/connect");
+  assert.equal(sockets[0].searchParams.get("input_protocol"), "1");
+  const terminalResponse = suffix => terminalResponses.find(response => new URL(response.url()).pathname === ptyPath + suffix);
+  const snapshot = terminalResponse("/snapshot");
+  const ticket = terminalResponse("/connect-token");
+  assert.equal(snapshot?.status(), 200);
+  assert.equal(ticket?.status(), 200);
+  assert.equal(ticket.request().method(), "POST");
+  assert.equal(await ticket.request().headerValue("x-opencode-ticket"), "1");
+  const issued = (await ticket.json()).data.ticket;
+  assert(typeof issued === "string" && issued.length > 0 && sockets[0].searchParams.get("ticket") === issued,
+    "The persistent terminal WebSocket did not use the issued ticket");
+  await page.screenshot({ path: path.join(settings.output, "terminal.png") });
+  const [removed] = await Promise.all([
+    page.waitForResponse(response =>
+      new URL(response.url()).pathname === ptyPath && response.request().method() === "DELETE"
+    ),
+    review.getByRole("tablist").getByRole("button", { name: "Close tab" }).last().click(),
+  ]);
+  assert.equal(removed.status(), 204);
+  await review.getByRole("tab", { name: "Terminal 1", exact: true }).waitFor({ state: "hidden" });
+  return {
+    working_diff_status: diff.status(), deep_route_asset: deepRouteAsset,
+    terminal: { id: pty.id, created: created.status(), snapshot: snapshot.status(), ticket: ticket.status(),
+      output: expectedOutput, removed: removed.status(), ticketed_websocket: true,
+      input_protocol: 1, screenshot: "terminal.png" },
+    screenshots: ["tracked-diff.png", "untracked-diff.png"],
   };
 }
 
@@ -184,7 +282,10 @@ async function exercise(page, context, settings) {
   await picker.getByRole("group", { name: "Recent" }).getByRole("button", { name: new RegExp(settings.project) }).click();
   await picker.getByRole("button", { name: "Select folder", exact: true }).click();
   await picker.waitFor({ state: "hidden" });
-  const journey = settings.decisions ? await exerciseDecisions(page, settings) : await exerciseTurn(page, settings);
+  let journey;
+  if (settings.decisions) journey = await exerciseDecisions(page, settings);
+  else if (settings.workspace) journey = await exerciseWorkspace(page, settings);
+  else journey = await exerciseTurn(page, settings);
   const assets = new Map([[homeAsset.path, homeAsset]]);
   for (const pending of assetResponses) {
     const { asset, error } = await pending;
