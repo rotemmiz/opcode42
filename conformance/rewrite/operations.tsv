@@ -64,14 +64,14 @@ v2.4.5	experimental.mcp.connect	POST	/api/experimental/mcp/{server}/connect	Tool
 v2.4.5	experimental.mcp.disconnect	POST	/api/experimental/mcp/{server}/disconnect	Tools	experimental	204,400,401,404			v2-listener-pending
 v2.4.5	experimental.media.get	GET	/api/experimental/media/{hash}	Extended services	experimental	200,400,401,404			v2-listener-pending
 v2.4.5	experimental.migration.v1.status	GET	/api/experimental/migration/v1	Storage	experimental	200,400,401			v2-listener-pending
-v2.4.5	experimental.persistentPty.handoff	POST	/api/experimental/persistent-pty/handoff	Terminal	experimental	200,400,401,503			v2-listener-pending
-v2.4.5	experimental.persistentPty.shutdown	POST	/api/experimental/persistent-pty/shutdown	Terminal	experimental	204,400,401,503			v2-listener-pending
-v2.4.5	experimental.persistentPty.remove	DELETE	/api/experimental/persistent-pty/{ptyID}	Terminal	experimental	204,400,401,404,503			v2-listener-pending
-v2.4.5	experimental.persistentPty.get	GET	/api/experimental/persistent-pty/{ptyID}	Terminal	experimental	200,400,401,404,503			v2-listener-pending
+v2.4.5	experimental.persistentPty.handoff	POST	/api/experimental/persistent-pty/handoff	Terminal	experimental	200,400,401,503		fixtures/v2-persistent-restart-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.persistentPty.shutdown	POST	/api/experimental/persistent-pty/shutdown	Terminal	experimental	204,400,401,503		fixtures/v2-persistent-restart-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.persistentPty.remove	DELETE	/api/experimental/persistent-pty/{ptyID}	Terminal	experimental	204,400,401,404,503		fixtures/v2-persistent-restart-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.persistentPty.get	GET	/api/experimental/persistent-pty/{ptyID}	Terminal	experimental	200,400,401,404,503		fixtures/v2-persistent-restart-v2.4.5.json	v2-listener-pending
 v2.4.5	experimental.persistentPty.update	PUT	/api/experimental/persistent-pty/{ptyID}	Terminal	experimental	200,400,401,404,501,503			v2-listener-pending
-v2.4.5	experimental.persistentPty.connect	GET	/api/experimental/persistent-pty/{ptyID}/connect	Terminal	experimental	200,400,401,403,404,503			v2-listener-pending
-v2.4.5	experimental.persistentPty.connectToken	POST	/api/experimental/persistent-pty/{ptyID}/connect-token	Terminal	experimental	200,400,401,403,404,503			v2-listener-pending
-v2.4.5	experimental.persistentPty.snapshot	GET	/api/experimental/persistent-pty/{ptyID}/snapshot	Terminal	experimental	200,400,401,404,503			v2-listener-pending
+v2.4.5	experimental.persistentPty.connect	GET	/api/experimental/persistent-pty/{ptyID}/connect	Terminal	experimental	200,400,401,403,404,503		fixtures/v2-persistent-restart-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.persistentPty.connectToken	POST	/api/experimental/persistent-pty/{ptyID}/connect-token	Terminal	experimental	200,400,401,403,404,503		fixtures/v2-persistent-restart-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.persistentPty.snapshot	GET	/api/experimental/persistent-pty/{ptyID}/snapshot	Terminal	experimental	200,400,401,404,503		fixtures/v2-persistent-restart-v2.4.5.json	v2-listener-pending
 v2.4.5	experimental.push.get	GET	/api/experimental/push	Extended services	experimental	200,400,401			v2-listener-pending
 v2.4.5	experimental.push.device.remove	DELETE	/api/experimental/push/device/{deviceID}	Extended services	experimental	204,400,401			v2-listener-pending
 v2.4.5	experimental.push.device.update	PATCH	/api/experimental/push/device/{deviceID}	Extended services	experimental	200,400,401,404			v2-listener-pending
@@ -89,8 +89,8 @@ v2.4.5	experimental.session.instructions.entry.remove	DELETE	/api/experimental/s
 v2.4.5	experimental.session.instructions.entry.put	PUT	/api/experimental/session/{sessionID}/instructions/entries/{key}	Sessions	experimental	204,400,401,404,413			v2-listener-pending
 v2.4.5	experimental.session.log	GET	/api/experimental/session/{sessionID}/log	Sessions	experimental	200,400,401,404			v2-listener-pending
 v2.4.5	experimental.session.skill	POST	/api/experimental/session/{sessionID}/skill	Sessions	experimental	204,400,401,404,409,502			v2-listener-pending
-v2.4.5	experimental.persistentPty.list	GET	/api/experimental/session/{sessionID}/terminal	Terminal	experimental	200,400,401,503			v2-listener-pending
-v2.4.5	experimental.persistentPty.create	POST	/api/experimental/session/{sessionID}/terminal	Terminal	experimental	200,400,401,503			v2-listener-pending
+v2.4.5	experimental.persistentPty.list	GET	/api/experimental/session/{sessionID}/terminal	Terminal	experimental	200,400,401,503		fixtures/v2-persistent-restart-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.persistentPty.create	POST	/api/experimental/session/{sessionID}/terminal	Terminal	experimental	200,400,401,503		fixtures/v2-persistent-restart-v2.4.5.json	v2-listener-pending
 v2.4.5	experimental.persistentPty.read	GET	/api/experimental/session/{sessionID}/terminal/read	Terminal	experimental	200,400,401,503			v2-listener-pending
 v2.4.5	experimental.session.wait	POST	/api/experimental/session/{sessionID}/wait	Sessions	experimental	204,400,401,404,503			v2-listener-pending
 v2.4.5	experimental.skill.file	GET	/api/experimental/skill/{skillID}/file/*	Tools	experimental	200,400,401,404,502			v2-listener-pending
@@ -106,7 +106,7 @@ v2.4.5	form.list	GET	/api/form	Sessions	standard	200,400,401,404		fixtures/andro
 v2.4.5	fs.find	GET	/api/fs/find	Workspace	standard	200,400,401,404,503			v2-listener-pending
 v2.4.5	fs.list	GET	/api/fs/list	Workspace	standard	200,400,401,404,503			v2-listener-pending
 v2.4.5	fs.read	GET	/api/fs/read/*	Workspace	standard	200,400,401,404,503			v2-listener-pending
-v2.4.5	server.info	GET	/api/info	Core	standard	200,400,401		fixtures/v2-crash-restart-v2.4.5.json,fixtures/v2.4.5.json	v2-listener-pending
+v2.4.5	server.info	GET	/api/info	Core	standard	200,400,401		fixtures/v2-crash-restart-v2.4.5.json,fixtures/v2-persistent-restart-v2.4.5.json,fixtures/v2.4.5.json	v2-listener-pending
 v2.4.5	integration.list	GET	/api/integration	Providers	standard	200,400,401,404			v2-listener-pending
 v2.4.5	integration.get	GET	/api/integration/{integrationID}	Providers	standard	200,400,401,404			v2-listener-pending
 v2.4.5	integration.command.connect	POST	/api/integration/{integrationID}/connect/command	Providers	standard	200,400,401,404			v2-listener-pending
@@ -147,7 +147,7 @@ v2.4.5	pty.connect.token	POST	/api/pty/{ptyID}/connect-token	Terminal	standard	2
 v2.4.5	reference.list	GET	/api/reference	Workspace	standard	200,400,401,404			v2-listener-pending
 v2.4.5	rpc.call	POST	/api/rpc/{rpcID}/{method}	Plugins	standard	200,400,401,404,500			v2-listener-pending
 v2.4.5	session.list	GET	/api/session	Sessions	standard	200,400,401		fixtures/v2.4.5.json	v2-listener-pending
-v2.4.5	session.create	POST	/api/session	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json,fixtures/v2-crash-restart-v2.4.5.json,fixtures/v2.4.5.json	v2-listener-pending
+v2.4.5	session.create	POST	/api/session	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json,fixtures/v2-crash-restart-v2.4.5.json,fixtures/v2-persistent-restart-v2.4.5.json,fixtures/v2.4.5.json	v2-listener-pending
 v2.4.5	session.active	GET	/api/session/active	Sessions	standard	200,400,401		fixtures/v2-crash-restart-v2.4.5.json	v2-listener-pending
 v2.4.5	session.remove	DELETE	/api/session/{sessionID}	Sessions	standard	204,400,401,404			v2-listener-pending
 v2.4.5	session.get	GET	/api/session/{sessionID}	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json,fixtures/v2-crash-restart-v2.4.5.json	v2-listener-pending

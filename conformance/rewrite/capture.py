@@ -53,7 +53,7 @@ def install_binary(archive, metadata, directory):
     return binary
 
 
-def probe(port, method, path, user, body=None, stream=False, *, host="127.0.0.1", password=PASSWORD):
+def probe(port, method, path, user, body=None, stream=False, *, host="127.0.0.1", password=PASSWORD, extra_headers=None):
     conn = http.client.HTTPConnection(host, port, timeout=8)
     headers = {"Accept": "text/event-stream" if stream else "application/json"}
     if user is not None:
@@ -61,6 +61,8 @@ def probe(port, method, path, user, body=None, stream=False, *, host="127.0.0.1"
         headers["Authorization"] = f"Basic {credentials}"
     if body is not None:
         headers["Content-Type"] = "application/json"
+    if extra_headers:
+        headers.update(extra_headers)
     try:
         conn.request(method, path, json.dumps(body) if body is not None else None, headers)
         response = conn.getresponse()
