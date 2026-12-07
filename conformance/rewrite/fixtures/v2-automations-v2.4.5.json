@@ -1,0 +1,647 @@
+{
+  "oracle": "v2.4.5",
+  "probes": [
+    {
+      "phase": "initial",
+      "case": "session-operator",
+      "operation_id": "session.create",
+      "method": "POST",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "session-other",
+      "operation_id": "session.create",
+      "method": "POST",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "session-deny",
+      "operation_id": "session.create",
+      "method": "POST",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "unattended-deny",
+      "operation_id": "experimental.automation.create",
+      "method": "POST",
+      "status": 403,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "ForbiddenError",
+        "message": "Permission denied: shell"
+      }
+    },
+    {
+      "phase": "initial",
+      "case": "session-ask",
+      "operation_id": "session.create",
+      "method": "POST",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "unattended-ask",
+      "operation_id": "experimental.automation.create",
+      "method": "POST",
+      "status": 403,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "ForbiddenError",
+        "message": "Permission shell needs approval, and nobody is present to give it"
+      }
+    },
+    {
+      "phase": "initial",
+      "case": "missing-auth",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 401,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "UnauthorizedError",
+        "message": "Authentication required"
+      }
+    },
+    {
+      "phase": "initial",
+      "case": "create-manual",
+      "operation_id": "experimental.automation.create",
+      "method": "POST",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "create-outside",
+      "operation_id": "experimental.automation.create",
+      "method": "POST",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "own-session",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "own-directory",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "other-directory",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "filters-intersect",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "all-enabled",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "pause",
+      "operation_id": "experimental.automation.pause",
+      "method": "POST",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "paused-run",
+      "operation_id": "experimental.automation.run",
+      "method": "POST",
+      "status": 400,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "InvalidRequestError",
+        "message": "Resume the automation before running it",
+        "kind": "automation"
+      }
+    },
+    {
+      "phase": "initial",
+      "case": "resume",
+      "operation_id": "experimental.automation.resume",
+      "method": "POST",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "run-now",
+      "operation_id": "experimental.automation.run",
+      "method": "POST",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "manual-result",
+      "operation_id": "experimental.automation.get",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "initial",
+      "case": "create-timed",
+      "operation_id": "experimental.automation.create",
+      "method": "POST",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "reopened",
+      "case": "manual-after-restart",
+      "operation_id": "experimental.automation.get",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "reopened",
+      "case": "outside-after-restart",
+      "operation_id": "experimental.automation.get",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "reopened",
+      "case": "scheduled-result",
+      "operation_id": "experimental.automation.get",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "reopened",
+      "case": "own-durable-timers",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "reopened",
+      "case": "other-durable-timer",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "omit-disabled-workspace",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "disabled-list-directory",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 403,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "ForbiddenError",
+        "message": "Automations are disabled. Set automations to true in config to enable them."
+      }
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "disabled-list-sessionID",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 403,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "ForbiddenError",
+        "message": "Automations are disabled. Set automations to true in config to enable them."
+      }
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "disabled-create",
+      "operation_id": "experimental.automation.create",
+      "method": "POST",
+      "status": 403,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "ForbiddenError",
+        "message": "Automations are disabled. Set automations to true in config to enable them."
+      }
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "disabled-get",
+      "operation_id": "experimental.automation.get",
+      "method": "GET",
+      "status": 403,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "ForbiddenError",
+        "message": "Automations are disabled. Set automations to true in config to enable them."
+      }
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "disabled-pause",
+      "operation_id": "experimental.automation.pause",
+      "method": "POST",
+      "status": 403,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "ForbiddenError",
+        "message": "Automations are disabled. Set automations to true in config to enable them."
+      }
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "disabled-resume",
+      "operation_id": "experimental.automation.resume",
+      "method": "POST",
+      "status": 403,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "ForbiddenError",
+        "message": "Automations are disabled. Set automations to true in config to enable them."
+      }
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "disabled-run",
+      "operation_id": "experimental.automation.run",
+      "method": "POST",
+      "status": 403,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "ForbiddenError",
+        "message": "Automations are disabled. Set automations to true in config to enable them."
+      }
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "disabled-delete",
+      "operation_id": "experimental.automation.delete",
+      "method": "DELETE",
+      "status": 403,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "ForbiddenError",
+        "message": "Automations are disabled. Set automations to true in config to enable them."
+      }
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "scheduled-after-second-restart",
+      "operation_id": "experimental.automation.get",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "delete-timed",
+      "operation_id": "experimental.automation.delete",
+      "method": "DELETE",
+      "status": 204,
+      "media_type": null
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "deleted-timed",
+      "operation_id": "experimental.automation.get",
+      "method": "GET",
+      "status": 404,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "AutomationNotFoundError",
+        "automationID": "<automation:timed>",
+        "message": "Automation not found: <automation:timed>"
+      }
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "delete-manual",
+      "operation_id": "experimental.automation.delete",
+      "method": "DELETE",
+      "status": 204,
+      "media_type": null
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "deleted-manual",
+      "operation_id": "experimental.automation.get",
+      "method": "GET",
+      "status": 404,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "AutomationNotFoundError",
+        "automationID": "<automation:manual>",
+        "message": "Automation not found: <automation:manual>"
+      }
+    },
+    {
+      "phase": "secondary-disabled",
+      "case": "primary-empty-after-delete",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "deleted-reopened",
+      "case": "deleted-after-restart-timed",
+      "operation_id": "experimental.automation.get",
+      "method": "GET",
+      "status": 404,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "AutomationNotFoundError",
+        "automationID": "<automation:timed>",
+        "message": "Automation not found: <automation:timed>"
+      }
+    },
+    {
+      "phase": "deleted-reopened",
+      "case": "deleted-after-restart-manual",
+      "operation_id": "experimental.automation.get",
+      "method": "GET",
+      "status": 404,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "AutomationNotFoundError",
+        "automationID": "<automation:manual>",
+        "message": "Automation not found: <automation:manual>"
+      }
+    },
+    {
+      "phase": "deleted-reopened",
+      "case": "primary-empty-after-restart",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "deleted-reopened",
+      "case": "all-empty-after-restart",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 200,
+      "media_type": "application/json"
+    },
+    {
+      "phase": "deleted-reopened",
+      "case": "disabled-after-restart",
+      "operation_id": "experimental.automation.list",
+      "method": "GET",
+      "status": 403,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "ForbiddenError",
+        "message": "Automations are disabled. Set automations to true in config to enable them."
+      }
+    }
+  ],
+  "rows": {
+    "manual_created": {
+      "id": "<automation:manual>",
+      "name": "Manual repeating automation",
+      "projectID": "<project:primary>",
+      "sessionID": "<session:operator>",
+      "directory": "<workspace:primary>",
+      "trigger": {
+        "type": "every",
+        "every": "1 hour",
+        "tz": "UTC"
+      },
+      "tz": "UTC",
+      "action": {
+        "type": "shell",
+        "command": "i=0; while [ ! -f manual.release ]; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.05; done; printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
+      },
+      "status": "active",
+      "nextDueAt": "<next-due>",
+      "runCount": 0,
+      "time": {
+        "created": "<created>",
+        "updated": "<updated>"
+      }
+    },
+    "manual_paused": {
+      "id": "<automation:manual>",
+      "name": "Manual repeating automation",
+      "projectID": "<project:primary>",
+      "sessionID": "<session:operator>",
+      "directory": "<workspace:primary>",
+      "trigger": {
+        "type": "every",
+        "every": "1 hour",
+        "tz": "UTC"
+      },
+      "tz": "UTC",
+      "action": {
+        "type": "shell",
+        "command": "i=0; while [ ! -f manual.release ]; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.05; done; printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
+      },
+      "status": "paused",
+      "nextDueAt": "<next-due>",
+      "runCount": 0,
+      "time": {
+        "created": "<created>",
+        "updated": "<updated>"
+      }
+    },
+    "manual_resumed": {
+      "id": "<automation:manual>",
+      "name": "Manual repeating automation",
+      "projectID": "<project:primary>",
+      "sessionID": "<session:operator>",
+      "directory": "<workspace:primary>",
+      "trigger": {
+        "type": "every",
+        "every": "1 hour",
+        "tz": "UTC"
+      },
+      "tz": "UTC",
+      "action": {
+        "type": "shell",
+        "command": "i=0; while [ ! -f manual.release ]; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.05; done; printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
+      },
+      "status": "active",
+      "nextDueAt": "<next-due>",
+      "runCount": 0,
+      "time": {
+        "created": "<created>",
+        "updated": "<updated>"
+      }
+    },
+    "manual_admitted": {
+      "id": "<automation:manual>",
+      "name": "Manual repeating automation",
+      "projectID": "<project:primary>",
+      "sessionID": "<session:operator>",
+      "directory": "<workspace:primary>",
+      "trigger": {
+        "type": "every",
+        "every": "1 hour",
+        "tz": "UTC"
+      },
+      "tz": "UTC",
+      "action": {
+        "type": "shell",
+        "command": "i=0; while [ ! -f manual.release ]; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.05; done; printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
+      },
+      "status": "active",
+      "nextDueAt": "<next-due>",
+      "runCount": 1,
+      "lastRunAt": "<last-run>",
+      "time": {
+        "created": "<created>",
+        "updated": "<updated>"
+      }
+    },
+    "manual_fired": {
+      "id": "<automation:manual>",
+      "name": "Manual repeating automation",
+      "projectID": "<project:primary>",
+      "sessionID": "<session:operator>",
+      "directory": "<workspace:primary>",
+      "trigger": {
+        "type": "every",
+        "every": "1 hour",
+        "tz": "UTC"
+      },
+      "tz": "UTC",
+      "action": {
+        "type": "shell",
+        "command": "i=0; while [ ! -f manual.release ]; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.05; done; printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
+      },
+      "status": "active",
+      "nextDueAt": "<next-due>",
+      "runCount": 1,
+      "lastRunAt": "<last-run>",
+      "lastOutcome": "fired",
+      "lastOutput": "Exit code: 0\nopcode42-manual-fixture\n",
+      "time": {
+        "created": "<created>",
+        "updated": "<updated>"
+      }
+    },
+    "outside_created": {
+      "id": "<automation:outside>",
+      "name": "Other project's timer",
+      "projectID": "<project:secondary>",
+      "sessionID": "<session:other>",
+      "directory": "<workspace:secondary>",
+      "trigger": {
+        "type": "every",
+        "every": "1 hour",
+        "tz": "UTC"
+      },
+      "tz": "UTC",
+      "action": {
+        "type": "shell",
+        "command": "printf '%s\\n' 'must-stay-idle' >> 'other.txt'; printf '%s\\n' 'must-stay-idle'"
+      },
+      "status": "active",
+      "nextDueAt": "<next-due>",
+      "runCount": 0,
+      "time": {
+        "created": "<created>",
+        "updated": "<updated>"
+      }
+    },
+    "timed_pending": {
+      "id": "<automation:timed>",
+      "name": "One-shot timer due during restart",
+      "projectID": "<project:primary>",
+      "sessionID": "<session:operator>",
+      "directory": "<workspace:primary>",
+      "trigger": {
+        "type": "at",
+        "at": "<scheduled-at>",
+        "tz": "UTC"
+      },
+      "tz": "UTC",
+      "action": {
+        "type": "shell",
+        "command": "printf '%s\\n' 'opcode42-overdue-fixture' >> 'timed.txt'; printf '%s\\n' 'opcode42-overdue-fixture'"
+      },
+      "status": "active",
+      "nextDueAt": "<next-due>",
+      "runCount": 0,
+      "time": {
+        "created": "<created>",
+        "updated": "<updated>"
+      }
+    },
+    "timed_fired": {
+      "id": "<automation:timed>",
+      "name": "One-shot timer due during restart",
+      "projectID": "<project:primary>",
+      "sessionID": "<session:operator>",
+      "directory": "<workspace:primary>",
+      "trigger": {
+        "type": "at",
+        "at": "<scheduled-at>",
+        "tz": "UTC"
+      },
+      "tz": "UTC",
+      "action": {
+        "type": "shell",
+        "command": "printf '%s\\n' 'opcode42-overdue-fixture' >> 'timed.txt'; printf '%s\\n' 'opcode42-overdue-fixture'"
+      },
+      "status": "done",
+      "runCount": 1,
+      "lastRunAt": "<last-run>",
+      "lastOutcome": "fired",
+      "lastOutput": "Exit code: 0\nopcode42-overdue-fixture\n",
+      "time": {
+        "created": "<created>",
+        "updated": "<updated>"
+      }
+    },
+    "final_primary_ids": []
+  },
+  "contract": {
+    "session_and_directory_filters_intersect": true,
+    "unattended_deny_and_ask_created_no_marker": true,
+    "manual_run_kept_timer_due_and_wrote_once": true,
+    "overdue_one_shot_ran_once_after_clean_restart": true,
+    "disabled_directory_blocks_all_management_and_omits_rows": true,
+    "completed_outcome_and_deletion_persisted": true
+  }
+}

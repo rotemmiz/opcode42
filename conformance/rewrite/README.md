@@ -122,6 +122,36 @@ Handoff and WebSocket tickets stay out of it. Use the same
 as the other live fixtures. Use `--record` with the pinned release to save a
 fresh normalized contract for review.
 
+## Unattended automations across restart
+
+The [pinned automation contract](fixtures/v2-automations-v2.4.5.json) covers
+seven experimental routes for creating, listing, getting, pausing, resuming,
+running, and deleting automations. The runner uses two disposable Git workspaces
+and a private listener.
+
+```sh
+python3 conformance/rewrite/capture_v2_automations.py /path/to/opencode-2.4.5-archive /path/to/stock-evidence
+python3 conformance/rewrite/capture_v2_automations.py /path/to/daemon /path/to/candidate-evidence \
+  --candidate-config /path/to/daemon.json
+```
+
+Use the [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
+for the candidate. The fixture checks Basic authentication and verifies that
+shell permission rules set to `deny` or `ask` prevent unattended side effects.
+A shell barrier separates manual run admission from completion. The allowed
+run writes its marker exactly once and keeps its original timer due time.
+The runner stops the daemon cleanly before a one-shot timer is due, waits for
+the due time to pass, and verifies the replacement runs it exactly once. The
+fixture checks persisted outcomes across restart, intersecting session and
+directory filters, and the effect of setting `automations: false` in one
+workspace. After deleting the completed jobs, it restarts again and checks
+that the deleted rows remain absent, the secondary workspace stays disabled,
+and each marker still appears exactly once.
+
+The runner writes sanitized `evidence.json` for each run and compares the
+normalized result with the pinned contract by default. Add `--record` to the
+stock command to save a fresh normalized observation for fixture review.
+
 ## Released CLI journeys
 
 Use the pinned OpenCode 2.4.5 archive for the client. The runner starts an
