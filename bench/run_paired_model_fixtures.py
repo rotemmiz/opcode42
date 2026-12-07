@@ -4,6 +4,7 @@
 import argparse
 from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 import http.client
 import json
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
@@ -31,6 +33,7 @@ from model_pair_recorder import RECORDER_TIMEOUT, loopback_port, recording_provi
 from model_pair_session import MODEL, SessionAPI, TurnTimeout, admit_turn, collect_history, open_session, require, wait_for_turn
 from model_provider_usage import completion_payloads, read_response_journal, read_usage_journal, summarize_usage
 from model_repair_runtime import IMAGE as REPAIR_IMAGE, runtime_platform
+from model_run_budget import BudgetPolicy, RunBudget, parse_budget
 from model_tool_quality import replay_tool_journals
 from report_v2_model_evaluation import generate_report
 from restart_process_fixture import available_port, isolated_environment, restart_server
@@ -42,6 +45,7 @@ WORKSPACE = "workspace"
 FIXTURE_ORIGIN = "http://127.0.0.1:<port>/v1"
 FIXTURE_KEY = "loopback-fixture"
 OUTPUT_LIMIT = 4096
+CONTEXT_LIMIT = 32768
 PROVIDER_OPTIONS = {"model": MODEL_ID, "stream": True, "stream_options": {"include_usage": True},
                     "max_completion_tokens": OUTPUT_LIMIT}
 
@@ -50,6 +54,7 @@ PROVIDER_OPTIONS = {"model": MODEL_ID, "stream": True, "stream_options": {"inclu
 class LoopbackProvider:
     url: str
     model_id: str
+    budget_policy: Optional[BudgetPolicy] = None
 
     @property
     def admitted_model(self):
@@ -85,7 +90,7 @@ def daemon_config(case, provider_url, provider_key=FIXTURE_KEY, loopback=None):
             "settings": {"baseURL": provider_url, "apiKey": provider_key},
             "models": {model_id: {"name": "Scripted" if loopback is None else model_id, "capabilities": {
                 "tools": True, "input": ["text"], "output": ["text"],
-            }, "limit": {"context": 32768, "output": OUTPUT_LIMIT}}},
+            }, "limit": {"context": CONTEXT_LIMIT, "output": OUTPUT_LIMIT}}},
         }},
     }
     if case.mcp_config:
@@ -114,6 +119,8 @@ def effective_settings(case, workspace, evidence, provider_url, record_upstream=
                                           "request_body_limit": MAX_BODY_BYTES, "response_body_limit": MAX_BODY_BYTES}
     if loopback is not None:
         settings["provider_transport"]["upstream"] = loopback.url
+        if loopback.budget_policy is not None:
+            settings["dispatch_budget"] = loopback.budget_policy.evidence()
     if case.mcp_config:
         settings["mcp_script_sha256"] = sha256(ROOT / "bench/fixtures/full-install/mcp_echo.py")
     if case.name == "fix":
@@ -245,7 +252,8 @@ def verify_loopback_responses(directory, count, model_id, solved):
     require(not solved or checked > 0, "no completed loopback response identified the admitted model")
 
 
-def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, record_upstream=False, loopback=None):
+def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, record_upstream=False, loopback=None,
+                budget=None):
     attempt_id = f"{plan['pair_id']}-{target}"
     directory = output / "attempts" / attempt_id
     directory.mkdir(parents=True)
@@ -272,7 +280,8 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
             provider_key = FIXTURE_KEY
             if record_upstream or loopback is not None:
                 provider_key = secrets.token_urlsafe(32)
-                recorder = stack.enter_context(recording_provider(provider_url, directory, provider_key))
+                reserve = partial(budget.reserve, attempt_id) if budget is not None else None
+                recorder = stack.enter_context(recording_provider(provider_url, directory, provider_key, reserve=reserve))
                 provider_url = recorder.base_url
             settings = effective_settings(case, workspace, directory, provider_url, record_upstream, loopback)
             require(digest_settings(settings) == plan["settings_sha256"], "effective settings differ from the frozen pair")
@@ -327,6 +336,7 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
                 "errors": trace.errors} if trace is not None else {}),
             **({"recorder_errors": recorder.errors, "local_rejections": recorder.local_rejections}
                if recorder is not None else {}),
+            **({"budget_denials": recorder.budget_denials} if budget is not None and recorder is not None else {}),
         })
         try:
             quality = replay_tool_journals(directory, provider_round_trips)
@@ -353,6 +363,8 @@ def run_attempt(daemon, target, plan, variant, position, output, binary_sha256, 
         "redundant_calls": redundant, "first_arguments": arguments,
         "elapsed_seconds": time.monotonic() - started,
     }
+    if budget is not None:
+        record["budget_denials"] = recorder.budget_denials if recorder is not None else 0
     save_json(directory / "attempt.json", record)
     print(f"{attempt_id}: {status}", flush=True)
     return record
@@ -370,16 +382,26 @@ def run_pairs(stock, candidate, provenance, args, output, loopback=None):
         "variant": args.variant, "targets": targets,
         "model_snapshot": SNAPSHOT if loopback is None else loopback.model_id, "plan": plan, "attempts": [],
     }
+    policy = loopback.budget_policy if loopback is not None else None
+    if policy is not None:
+        dataset["dispatch_budget"] = policy.evidence()
     save_json(output / "plan.json", dataset)
     save_json(output / "oracle.json", provenance)
-    with (output / "attempts.jsonl").open("w", encoding="utf-8") as journal:
-        for item in plan:
-            for position, target in enumerate(item["order"], 1):
-                attempt = run_attempt(daemons[target], target, item, args.variant, position, output,
-                                      targets[target]["binary_sha256"], args.record_scripted_upstream, loopback)
-                dataset["attempts"].append(attempt)
-                journal.write(json.dumps(attempt, ensure_ascii=False, allow_nan=False) + "\n")
-                journal.flush()
+    with ExitStack() as stack:
+        journal = stack.enter_context((output / "attempts.jsonl").open("w", encoding="utf-8"))
+        budget = stack.enter_context(RunBudget(policy, output / "budget-decisions.jsonl")) if policy is not None else None
+        try:
+            for item in plan:
+                for position, target in enumerate(item["order"], 1):
+                    attempt = run_attempt(daemons[target], target, item, args.variant, position, output,
+                                          targets[target]["binary_sha256"], args.record_scripted_upstream, loopback,
+                                          budget)
+                    dataset["attempts"].append(attempt)
+                    journal.write(json.dumps(attempt, ensure_ascii=False, allow_nan=False) + "\n")
+                    journal.flush()
+        finally:
+            if budget is not None:
+                save_json(output / "budget-summary.json", budget.summary())
     for target, daemon in daemons.items():
         require(sha256(daemon.binary) == targets[target]["binary_sha256"], f"{target} daemon binary changed during the run")
     ledger = json_bytes(dataset)
@@ -407,6 +429,8 @@ def main():
                         help="record the local scripted provider through an authenticated loopback relay")
     parser.add_argument("--loopback-provider", help="URL of an independent local fixture, with a /v1 path")
     parser.add_argument("--loopback-model", help="model ID for the independent local fixture")
+    parser.add_argument("--loopback-budget", type=Path, help="simulated run-wide reservation policy JSON")
+    parser.add_argument("--loopback-rate-card", type=Path, help="fictional rate card pinned by the budget policy")
     parser.add_argument("--require-all-solved", action="store_true", help="fail after writing results if any attempt failed")
     args = parser.parse_args()
     if (args.candidate is None) != (args.candidate_config is None):
@@ -417,6 +441,10 @@ def main():
         parser.error("--loopback-provider and --loopback-model must be provided together")
     if args.loopback_provider is not None and args.record_scripted_upstream:
         parser.error("--loopback-provider uses its own relay and cannot record the scripted provider")
+    if (args.loopback_budget is None) != (args.loopback_rate_card is None):
+        parser.error("--loopback-budget and --loopback-rate-card must be provided together")
+    if args.loopback_budget is not None and args.loopback_provider is None:
+        parser.error("--loopback-budget requires an independent local fixture")
 
     signal.signal(signal.SIGTERM, stop)
     try:
@@ -425,7 +453,13 @@ def main():
             loopback_port(args.loopback_provider)
             model = args.loopback_model
             require(model and model.strip() == model and model.isprintable(), "loopback model ID must be nonempty text")
-            loopback = LoopbackProvider(args.loopback_provider, model)
+            policy = None
+            if args.loopback_budget is not None:
+                policy = parse_budget(args.loopback_budget.read_bytes(), args.loopback_rate_card.read_bytes(),
+                                      args.loopback_provider, {**PROVIDER_OPTIONS, "model": model})
+                require(policy.max_input_tokens >= CONTEXT_LIMIT,
+                        "budget input bound is below the configured loopback model context limit")
+            loopback = LoopbackProvider(args.loopback_provider, model, policy)
         oracle = json.loads((ROOT / "conformance/rewrite/oracles.json").read_bytes())[ORACLE]
         machine = {"aarch64": "arm64", "x86_64": "x64"}.get(platform.machine(), platform.machine())
         host = f"{platform.system().lower()}-{machine}"
