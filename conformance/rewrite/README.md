@@ -101,3 +101,33 @@ The released `opencode acp` command launches its own private server. Its
 reference lane checks JSON-RPC initialization, session creation, a scripted
 prompt, reply chunks, usage and EOF shutdown on that released backend. Use
 `--journey acp` to run this reference separately.
+
+## Released web browser
+
+The browser fixture opens the V2 server's own web origin using a fresh Chromium
+profile. It redeems a pairing link, opens the test Git project, types a Unicode
+prompt, observes a partial and complete scripted reply, and reloads the direct
+session URL. A separate authenticated HTTP read verifies the durable turn.
+
+Use Node.js 20 or newer, Playwright Core 1.59.1, and a local Chrome or Chromium
+executable. The driver intercepts direct page requests and WebSocket
+connections outside the fixture origin.
+
+```sh
+npm install --prefix /path/to/browser-tools --ignore-scripts playwright-core@1.59.1
+python3 conformance/rewrite/capture_released_web.py /path/to/archive /path/to/stock-evidence \
+  --playwright /path/to/browser-tools/node_modules/playwright-core --browser /path/to/chromium
+python3 conformance/rewrite/capture_released_web.py /path/to/archive /path/to/candidate-evidence \
+  --playwright /path/to/browser-tools/node_modules/playwright-core --browser /path/to/chromium \
+  --candidate /path/to/daemon --candidate-config /path/to/daemon.json
+```
+
+Use the pinned release archive in both lanes and the shared launch settings for
+the candidate, bound to `127.0.0.1`. The selected daemon serves the UI, including
+the deep session route. The fixture compares the root, deep route, and all observed bundled
+assets with the pinned release running separately in the candidate lane. The
+evidence includes asset digests, observed API statuses, and a transcript
+screenshot. Pairing credentials, browser profiles, and daemon logs are
+disposable. This journey covers browser pairing, project selection, and a
+streamed prompt. Additional web and packaged desktop journeys have their own
+release gates.

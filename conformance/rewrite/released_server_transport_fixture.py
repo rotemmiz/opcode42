@@ -191,7 +191,7 @@ def verify_service(process, reader, released_binary, workspace, environment, pri
     }
 
 
-def transport_arguments(base, mode):
+def loopback_arguments(base, *, required_host=None):
     if any(arg == "--" or arg.partition("=")[0] in ("--stdio", "--service") for arg in base):
         raise ValueError("transport launch arguments must omit the mode and positional argument separator")
     ports = [i for i, arg in enumerate(base) if arg == "--port" or arg.startswith("--port=")]
@@ -211,10 +211,17 @@ def transport_arguments(base, mode):
             loopback = False
         if not loopback:
             raise ValueError("transport launch requires one loopback --hostname")
+        if required_host is not None and hosts[0] != required_host:
+            raise ValueError(f"this fixture requires --hostname {required_host}")
     arguments = list(base)
-    arguments[ports[0] + 1] = "0"
     if not hosts:
-        arguments.extend(["--hostname", "127.0.0.1"])
+        arguments.extend(["--hostname", required_host or "127.0.0.1"])
+    return arguments
+
+
+def transport_arguments(base, mode):
+    arguments = loopback_arguments(base)
+    arguments[arguments.index("--port") + 1] = "0"
     return [*arguments, f"--{mode}"]
 
 
