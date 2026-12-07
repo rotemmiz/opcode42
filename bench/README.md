@@ -496,3 +496,34 @@ workspace edits, changed history and staging changes fail the attempt.
 ```sh
 python3 -B -m unittest discover -s bench -p 'test_grade_model_*.py'
 ```
+
+## Offline missing-file recovery grader
+
+The [recovery fixture](workloads/model-recover-file.v1.json) asks the model
+to try a stale path with the read tool and recover the exact value using
+local clues. The variants use different missing paths, replacements, clues,
+and decoys. The first tool must record the missing-file error. The route to
+the subsequent successful tool result can vary.
+
+Use a fresh workspace and session for one attempt. Save the complete V2
+message response from that turn in ascending order after it becomes idle.
+Keep the history file outside the workspace. A full response can include
+opaque cursors. If the response is paginated, collect all rows for the turn
+in order in the data array before grading.
+
+```sh
+attempt=$(mktemp -d)
+python3 -B bench/grade_model_recovery.py prepare --variant pilot "$attempt/workspace" > "$attempt/prompt.txt"
+python3 -B bench/grade_model_recovery.py grade --variant pilot "$attempt/workspace" --history "$attempt/history.json"
+```
+
+Grade after the daemon and tools have stopped. Omit the history argument if
+no transcript was captured. The grader checks the admitted prompt, the final
+answer and outcome, the typed read error, the replacement value arriving in
+a successful tool result, and the final workspace. The limit of six covers
+durable tool calls including failures. Provider-side attempts rejected before
+persistence still need separate accounting in the paired runner.
+
+```sh
+python3 -B -m unittest discover -s bench -p 'test_grade_model_*.py'
+```
