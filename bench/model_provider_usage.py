@@ -1,6 +1,9 @@
 """Interpret captured OpenAI-compatible Chat Completions response bodies."""
 
+from __future__ import annotations
+
 import base64
+from dataclasses import dataclass
 import json
 import re
 
@@ -22,8 +25,8 @@ def invalid_number(_):
     raise ValueError("nonfinite JSON number")
 
 
-def parse_json(value):
-    return json.loads(value, object_pairs_hook=unique_object, parse_constant=invalid_number)
+def parse_json(value, *, parse_float=float):
+    return json.loads(value, object_pairs_hook=unique_object, parse_constant=invalid_number, parse_float=parse_float)
 
 
 def optional_count(obj, key):
@@ -169,8 +172,17 @@ def response_record(request, status, content_type, body, body_complete):
     }
 
 
-def read_usage_journal(lines, expected_count):
-    """Recompute accounting from saved bytes and require one ordered receipt per request."""
+@dataclass(frozen=True)
+class ResponseReceipt:
+    status: int | None
+    content_type: str | None
+    body: bytes
+    body_complete: bool
+    downstream_complete: bool | None
+
+
+def read_response_journal(lines, expected_count):
+    """Require one ordered receipt per request before interpreting saved bytes."""
     receipts = []
     for index, line in enumerate(lines, 1):
         record = parse_json(line)
@@ -179,11 +191,20 @@ def read_usage_journal(lines, expected_count):
         status = record["status"]
         content_type = record["content_type"]
         complete = record["body_complete"]
+        downstream = record.get("downstream_complete", record.get("dispatched"))
         if ((status is not None and (type(status) is not int or not 100 <= status <= 599))
-                or (content_type is not None and not isinstance(content_type, str)) or type(complete) is not bool):
+                or (content_type is not None and not isinstance(content_type, str)) or type(complete) is not bool
+                or (downstream is not None and type(downstream) is not bool)):
             raise ValueError("invalid provider response journal metadata")
         body = base64.b64decode(record["body_base64"], validate=True)
-        receipts.append(inspect_chat_response(status, content_type, body, complete))
+        receipts.append(ResponseReceipt(status, content_type, body, complete, downstream))
     if len(receipts) != expected_count:
         raise ValueError("provider response journal is missing request receipts or contains extra receipts")
+    return receipts
+
+
+def read_usage_journal(lines, expected_count):
+    """Recompute usage accounting from the saved response bodies."""
+    receipts = [inspect_chat_response(row.status, row.content_type, row.body, row.body_complete)
+                for row in read_response_journal(lines, expected_count)]
     return {**summarize_usage(receipts), "receipts": receipts}

@@ -30,15 +30,21 @@ def read_jsonl(path):
     return [parse_json(line) for line in path.read_bytes().splitlines() if line.strip()] if path.exists() else []
 
 
-def read_provider_requests(path):
-    requests = read_jsonl(path)
+def read_provider_request_bodies(path):
+    lines = [line for line in path.read_bytes().splitlines() if line.strip()] if path.exists() else []
+    requests = [parse_json(line) for line in lines]
     if not all(isinstance(row, dict) for row in requests):
         raise ValueError("provider request journal must contain objects")
     if requests and "body_base64" in requests[0]:
         if any(type(row.get("request")) is not int or row["request"] != index
                for index, row in enumerate(requests, 1)):
             raise ValueError("provider request journal has an unexpected request index")
-        requests = [parse_json(base64.b64decode(row["body_base64"], validate=True)) for row in requests]
+        return [base64.b64decode(row["body_base64"], validate=True) for row in requests]
+    return lines
+
+
+def read_provider_requests(path):
+    requests = [parse_json(body) for body in read_provider_request_bodies(path)]
     if not all(isinstance(row, dict) for row in requests):
         raise ValueError("provider request journal must contain objects")
     return requests
