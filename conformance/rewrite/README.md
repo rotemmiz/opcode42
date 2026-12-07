@@ -23,7 +23,7 @@ behavior remain pending until the native listener has route and live evidence.
 | --- | --- | --- |
 | Core | Bootstrap, authentication, pairing, and discovery | Verify authenticated and unauthenticated startup, HTTP and TLS, origin checks, service discovery, actual credential scope, and configuration precedence. Compare macOS and Linux process and connection cleanup. |
 | Core | Event delivery and recovery | Compare ordering and relevant filters for committed events. Exercise a live subscriber alongside a slow reader, overflow, disconnect, and authoritative list and history reconciliation. |
-| Sessions and storage | Durable admissions and state migration | Compare admission and retry identities, surviving work, and event order through interruption and restart. Verify imported session and attachment identities, migration resume and conflicts, and old-binary rollback using a copied database. [Migration baseline](MIGRATION_BASELINE.md) |
+| Sessions and storage | Durable admissions and state migration | Compare admission and retry identities, surviving work, and event order through interruption and restart. Verify imported session and attachment identities, migration resume and conflicts, and old-binary rollback using a copied database. [Crash and restart](#crash-and-restart) · [Migration baseline](MIGRATION_BASELINE.md) |
 | Workspace | Location and Git behavior | Exercise paths with spaces and Unicode, file and project scope, agent-driven changes, worktrees, symlinks, and diff and staged revert. |
 | Terminal | Normal and persistent PTY | Compare connection tokens, binary frames, input, resize, exit, disconnection, replay cursors, terminal identity, and controller takeover. |
 | Providers and tools | Prompt and tool execution | Compare scripted request shapes, streamed text and reasoning, tool calls and results, subagents, permissions and forms, retries, model selection, and media. Verify external integrations using equivalent fixture accounts where required. |
@@ -63,6 +63,35 @@ python3 conformance/rewrite/capture_event_filters.py /path/to/daemon /path/to/ca
 Use the [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
 for the candidate. Add `--record` on the pinned archive run to write a fresh
 observation for fixture review.
+
+## Crash and restart
+
+The [pinned restart contract](fixtures/v2-crash-restart-v2.4.5.json) records
+what survives a daemon crash and how clients can recover. The runner starts
+the existing scripted provider behind a loopback barrier. It completes one
+turn, holds a second after the first text delta, and admits a third into
+the inbox with execution disabled. It then sends SIGKILL to the isolated
+daemon and reopens the same state and workspace on the same port.
+
+```sh
+python3 conformance/rewrite/capture_v2_crash_restart.py /path/to/opencode-2.4.5-archive /path/to/stock-evidence
+python3 conformance/rewrite/capture_v2_crash_restart.py /path/to/opencode-2.4.5-archive /path/to/go-evidence \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json
+```
+
+Use the [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
+for the candidate. Both modes check process identity, Basic authentication,
+the exact committed transcript prefix, and the pending admission receipt.
+The runner sends the prior JSON event ID as a `Last-Event-ID` probe
+and verifies a fresh stream with advancing durable session sequences.
+A same-ID prompt retry preserves the
+pending receipt. An explicit inbox update wakes it, marks the interrupted
+step aborted, and delivers the queued prompt once. A second reopen verifies
+that the recovered transcript remains unchanged. The observer also requires
+exactly one provider request for each of the three prompts.
+
+The runner keeps wire events, histories and provider-call markers in
+`evidence.json`. It uses temporary daemon data and a private test repository.
 
 ## Released CLI journeys
 

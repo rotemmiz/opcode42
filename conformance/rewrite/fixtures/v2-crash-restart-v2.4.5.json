@@ -1,0 +1,183 @@
+{
+  "oracle": "v2.4.5",
+  "http": [
+    {
+      "operation_id": "server.info",
+      "method": "GET",
+      "path": "/api/info",
+      "status": 200
+    },
+    {
+      "operation_id": "server.info",
+      "method": "GET",
+      "path": "/api/info",
+      "status": 401
+    },
+    {
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event",
+      "status": 200
+    },
+    {
+      "operation_id": "session.create",
+      "method": "POST",
+      "path": "/api/session",
+      "status": 200
+    },
+    {
+      "operation_id": "session.prompt",
+      "method": "POST",
+      "path": "/api/session/ses_crash_restart_fixture/prompt",
+      "status": 200
+    },
+    {
+      "operation_id": "session.get",
+      "method": "GET",
+      "path": "/api/session/ses_crash_restart_fixture",
+      "status": 200
+    },
+    {
+      "operation_id": "session.message.list",
+      "method": "GET",
+      "path": "/api/session/ses_crash_restart_fixture/message?order=asc",
+      "status": 200
+    },
+    {
+      "operation_id": "session.inbox.list",
+      "method": "GET",
+      "path": "/api/session/ses_crash_restart_fixture/inbox",
+      "status": 200
+    },
+    {
+      "operation_id": "session.active",
+      "method": "GET",
+      "path": "/api/session/active",
+      "status": 200
+    },
+    {
+      "operation_id": "session.update",
+      "method": "PATCH",
+      "path": "/api/session/ses_crash_restart_fixture",
+      "status": 204
+    },
+    {
+      "operation_id": "session.inbox.update",
+      "method": "PATCH",
+      "path": "/api/session/ses_crash_restart_fixture/inbox/msg_restart_queued",
+      "status": 204
+    }
+  ],
+  "contract": {
+    "before_crash_history": [
+      {
+        "type": "user",
+        "id": "msg_restart_completed",
+        "text": "Restart completed fixture λ"
+      },
+      {
+        "type": "assistant",
+        "text": "scripted turn complete",
+        "finish": "stop"
+      },
+      {
+        "type": "idle",
+        "outcome": "succeeded"
+      },
+      {
+        "type": "user",
+        "id": "msg_restart_interrupted",
+        "text": "Restart interrupted fixture λ"
+      },
+      {
+        "type": "assistant",
+        "text": "scripted ",
+        "finish": null
+      }
+    ],
+    "passive_reopen_history": [
+      {
+        "type": "user",
+        "id": "msg_restart_completed",
+        "text": "Restart completed fixture λ"
+      },
+      {
+        "type": "assistant",
+        "text": "scripted turn complete",
+        "finish": "stop"
+      },
+      {
+        "type": "idle",
+        "outcome": "succeeded"
+      },
+      {
+        "type": "user",
+        "id": "msg_restart_interrupted",
+        "text": "Restart interrupted fixture λ"
+      },
+      {
+        "type": "assistant",
+        "text": "",
+        "finish": null
+      }
+    ],
+    "passive_reopen_active": null,
+    "recovered_history": [
+      {
+        "type": "user",
+        "id": "msg_restart_completed",
+        "text": "Restart completed fixture λ"
+      },
+      {
+        "type": "assistant",
+        "text": "scripted turn complete",
+        "finish": "stop"
+      },
+      {
+        "type": "idle",
+        "outcome": "succeeded"
+      },
+      {
+        "type": "user",
+        "id": "msg_restart_interrupted",
+        "text": "Restart interrupted fixture λ"
+      },
+      {
+        "type": "assistant",
+        "text": "",
+        "finish": "error"
+      },
+      {
+        "type": "user",
+        "id": "msg_restart_queued",
+        "text": "Restart queued fixture λ"
+      },
+      {
+        "type": "assistant",
+        "text": "scripted turn complete",
+        "finish": "stop"
+      },
+      {
+        "type": "idle",
+        "outcome": "succeeded"
+      }
+    ],
+    "recovery_events": [
+      "session.inbox.delivery.changed",
+      "session.execution.started",
+      "session.step.failed",
+      "session.inbox.delivered",
+      "session.execution.succeeded"
+    ],
+    "interrupted_step_error": "aborted",
+    "provider_calls": [
+      "Restart completed fixture λ",
+      "Restart interrupted fixture λ",
+      "Restart queued fixture λ"
+    ],
+    "queued_receipt_survived": true,
+    "fresh_stream_after_crash": true,
+    "durable_events_advance_after_restart": true,
+    "recovered_history_survived_second_restart": true
+  }
+}
