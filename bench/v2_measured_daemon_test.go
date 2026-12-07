@@ -22,6 +22,14 @@ type measuredV2Run struct {
 	sampler    treeSampler
 	readyMS    float64
 	accounting processAccounting
+	shutdown   measuredDaemonShutdown
+}
+
+type measuredDaemonShutdown struct {
+	ExitCode      int    `json:"exit_code"`
+	Signal        string `json:"exit_signal,omitempty"`
+	TermSent      bool   `json:"term_sent"`
+	ForcedCleanup bool   `json:"forced_cleanup"`
 }
 
 func (launch pilotLaunch) validate() error {
@@ -71,6 +79,7 @@ func runMeasuredV2Daemon(
 		"XDG_CONFIG_HOME=" + filepath.Join(state, "config"), "XDG_DATA_HOME=" + filepath.Join(state, "data"),
 		"XDG_CACHE_HOME=" + filepath.Join(state, "cache"), "XDG_STATE_HOME=" + filepath.Join(state, "state"),
 		"OPENCODE_DISABLE_AUTOUPDATE=true", "OPENCODE_DISABLE_MODELS_FETCH=true", "OPENCODE_DISABLE_ADS=true",
+		"GIT_CONFIG_NOSYSTEM=1",
 	}
 	if prepare != nil {
 		temp := filepath.Join(state, "tmp")
@@ -106,7 +115,11 @@ func runMeasuredV2Daemon(
 		return run, err
 	}
 	if cgroup != nil {
-		defer func() { runErr = errors.Join(runErr, cgroup.close()) }()
+		defer func() {
+			processes, err := cgroup.processIDs()
+			run.shutdown.ForcedCleanup = run.shutdown.ForcedCleanup || len(processes) > 0
+			runErr = errors.Join(runErr, err, cgroup.close())
+		}()
 	}
 	exited := make(chan struct{})
 	go func() {
@@ -115,14 +128,26 @@ func runMeasuredV2Daemon(
 	}()
 	pid := cmd.Process.Pid
 	defer func() {
-		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		select {
+		case <-exited:
+		default:
+			run.shutdown.TermSent = syscall.Kill(-pid, syscall.SIGTERM) == nil
+		}
 		select {
 		case <-exited:
 		case <-time.After(3 * time.Second):
+			run.shutdown.ForcedCleanup = true
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 			<-exited
 		}
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		run.shutdown.ExitCode = cmd.ProcessState.ExitCode()
+		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			run.shutdown.Signal = status.Signal().String()
+		}
+		if syscall.Kill(-pid, 0) == nil {
+			run.shutdown.ForcedCleanup = true
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
 	}()
 	transport := &http.Transport{MaxIdleConns: 128, MaxIdleConnsPerHost: 64}
 	defer transport.CloseIdleConnections()
