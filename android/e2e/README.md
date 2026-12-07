@@ -139,8 +139,11 @@ The runner verifies package, version and signature before install. It records
 the APK and daemon digests, the verified server build screen, and test output
 for Basic authentication, project selection, session pagination, and history
 pagination. Keep the three Opcode42 packages absent on the emulator before the
-test. The runner removes the packages it installs. Run the [physical-device
-journeys](physical-v2.md) separately.
+test. The runner removes the packages it installs. For a fixture built without
+Firebase settings, add `--verify-push-disabled` to check the unavailable state
+and the server's empty device list. Use the [signed physical Firebase
+journey](physical-v2.md#firebase-delivery) with a configured release APK and
+a dedicated handset.
 
 ## Historical V1 fixture suite
 

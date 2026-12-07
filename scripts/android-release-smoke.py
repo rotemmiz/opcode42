@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production signed APK from a separate driver on a clean emulator."""
+"""Exercise the production signed APK with a separate driver on a dedicated test device."""
 
 import argparse
 from contextlib import contextmanager, suppress
@@ -22,9 +22,16 @@ PACKAGE = "dev.opcode42.app"
 DRIVER = PACKAGE + ".e2e"
 TEST_PACKAGE = DRIVER + ".test"
 CLASS = DRIVER + ".SignedReleaseV2Probe"
+READ_METHOD = "signedReleaseConnectsAndPagesHistory"
+FIREBASE_METHOD = "signedReleaseVerifiesFirebaseDelivery"
 RUNNER = TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner"
 APKS = ROOT / "android/app/build/outputs/apk"
 PROOF_MARKER = "Signed release authenticated and paginated its V2 session and history"
+PUSH_DISABLED_MARKER = "Signed release verified unavailable Firebase notification settings"
+FIREBASE_MARKER = "Signed release verified live Firebase registration, tap, silent clear, and revoke"
+READ_VERIFIED = ["authenticated V2 build", "primary project", "session pagination", "history pagination"]
+FIREBASE_VERIFIED = ["authenticated V2 build", "native Android registration", "background Firebase delivery",
+                     "notification tap opens the session", "silent clear", "native revocation"]
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
@@ -59,10 +66,10 @@ def installed_packages(adb):
 def installed_fixture(adb, args):
     users = adb("shell", "pm list users").stdout
     if re.findall(rb"UserInfo\{(\d+):", users) != [b"0"]:
-        raise RuntimeError("Use a disposable emulator with only its default Android user")
+        raise RuntimeError("Use a dedicated test device with only its default Android user")
     packages = ((PACKAGE, args.apk), (DRIVER, args.driver), (TEST_PACKAGE, args.test_apk))
     if {package for package, _ in packages} & installed_packages(adb):
-        raise RuntimeError("The emulator already has Opcode42 or its smoke driver installed. Use a fresh test emulator")
+        raise RuntimeError("The device already has Opcode42 or its smoke driver installed. Use a fresh test device")
     attempted = []
     try:
         for package, path in packages:
@@ -80,11 +87,11 @@ def installed_fixture(adb, args):
 
 
 @contextmanager
-def read_fixture(archive):
+def release_fixture(archive, profile):
     with tempfile.TemporaryDirectory(prefix="opcode42-android-release-smoke-") as temp:
         state = Path(temp)
         with (state / "fixture.log").open("wb") as log, subprocess.Popen(
-            [sys.executable, ROOT / "android/e2e/v2_fixture.py", archive, state, "--profile", "read"],
+            [sys.executable, ROOT / "android/e2e/v2_fixture.py", archive, state, "--profile", profile],
             stdout=log, stderr=log, start_new_session=True,
         ) as process:
             try:
@@ -92,7 +99,7 @@ def read_fixture(archive):
                 deadline = time.monotonic() + 40
                 while not ready.is_file():
                     if process.poll() is not None or time.monotonic() >= deadline:
-                        raise RuntimeError("Pinned OpenCode read fixture failed to become ready")
+                        raise RuntimeError(f"Pinned OpenCode {profile} fixture failed to become ready")
                     time.sleep(.1)
                 port, _, password = ready.read_text().splitlines()
                 yield port, password, json.loads((state / "v2-fixture.json").read_bytes())
@@ -109,28 +116,63 @@ def read_fixture(archive):
                     process.wait(timeout=5)
 
 
-def exercise(adb, port, password, output):
+@contextmanager
+def fixture_endpoint(adb, port, physical_push):
+    if not physical_push:
+        yield f"http://10.0.2.2:{int(port)}"
+        return
+    mapped = adb("reverse", "tcp:0", f"tcp:{int(port)}").stdout.decode().strip()
+    if not mapped.isascii() or not mapped.isdecimal() or not 0 < int(mapped) < 65536:
+        raise RuntimeError("ADB did not assign a valid reverse port")
+    try:
+        yield f"http://127.0.0.1:{mapped}"
+    finally:
+        adb("reverse", "--remove", f"tcp:{mapped}")
+
+
+def exercise(adb, url, password, output, physical_push, verify_push_disabled, fixture):
     driver_home = adb("shell", f"run-as {DRIVER} pwd").stdout.decode().strip()
     if not re.fullmatch(r"/data/(?:user/0|data)/dev\.opcode42\.app\.e2e", driver_home):
-        raise RuntimeError("The emulator did not resolve the separate debug driver data directory")
+        raise RuntimeError("The device did not resolve the separate debug driver data directory")
     filename = f"release-v2-{secrets.token_hex(6)}.png"
+    method = FIREBASE_METHOD if physical_push else READ_METHOD
+    markers = [FIREBASE_MARKER if physical_push else PROOF_MARKER]
     args = [
-        "am", "instrument", "-w", "-r", "-e", "class", CLASS,
-        "-e", "releaseUrl", f"http://10.0.2.2:{int(port)}",
-        "-e", "releasePassword", password, "-e", "releaseEvidencePath", f"{driver_home}/files/{filename}", RUNNER,
+        "am", "instrument", "-w", "-r", "-e", "class", f"{CLASS}#{method}", "-e", "releaseUrl", url,
+        "-e", "releasePassword", password, "-e", "releaseEvidencePath", f"{driver_home}/files/{filename}",
     ]
+    if physical_push:
+        push = fixture["firebase"]
+        args.extend(("-e", "firebaseSessionId", push["session_id"], "-e", "firebaseSessionTitle", push["session_title"]))
+    if verify_push_disabled:
+        args.extend(("-e", "verifyPushDisabled", "true"))
+        markers.append(PUSH_DISABLED_MARKER)
+    args.append(RUNNER)
     try:
-        result = adb("shell", shlex.join(args), timeout=175, check=False)
+        result = adb("shell", shlex.join(args), timeout=330 if physical_push else 175, check=False)
     except subprocess.TimeoutExpired:
         raise RuntimeError("Signed release instrumentation timed out") from None
     trace = result.stdout.decode(errors="replace").replace(password, "<fixture-password>")
     (output / "instrumentation.log").write_text(trace)
-    if result.returncode != 0 or "OK (1 test)" not in trace or PROOF_MARKER not in trace:
+    if result.returncode != 0 or "OK (1 test)" not in trace or not all(marker in trace for marker in markers):
         raise RuntimeError("Signed release V2 smoke failed. See instrumentation.log")
     screenshot = adb("exec-out", "run-as", DRIVER, "cat", f"files/{filename}").stdout
     if not screenshot.startswith(PNG_MAGIC):
         raise RuntimeError("Missing signed release verified-server screenshot")
     (output / "verified-build.png").write_bytes(screenshot)
+
+
+def verify_device(adb, serial, physical_push):
+    emulator_serial = serial.startswith("emulator-")
+    qemu = adb("shell", "getprop ro.kernel.qemu").stdout.strip() == b"1"
+    if physical_push:
+        if emulator_serial or qemu:
+            raise RuntimeError("The Firebase delivery journey requires a dedicated physical Android handset")
+        play = adb("shell", "pm path --user 0 com.google.android.gms", check=False)
+        if play.returncode != 0 or not play.stdout.startswith(b"package:"):
+            raise RuntimeError("The Firebase delivery journey requires Google Play Services on the handset")
+    elif not (emulator_serial and qemu):
+        raise RuntimeError("Use a disposable Android emulator for the signed release smoke")
 
 
 def stop(signum, _frame):
@@ -142,11 +184,16 @@ def main():
     parser.add_argument("apk", type=Path, help="signed production APK")
     parser.add_argument("archive", type=Path, help="checksum-pinned OpenCode 2.4.5 archive")
     parser.add_argument("output", type=Path, help="new directory for smoke evidence")
-    parser.add_argument("--serial", required=True, help="clean emulator ADB serial")
+    parser.add_argument("--serial", required=True, help="ADB serial for the dedicated test device")
     parser.add_argument("--version-name", required=True)
     parser.add_argument("--version-code", required=True, type=int)
     parser.add_argument("--driver", type=Path, default=APKS / "debug/app-debug.apk")
     parser.add_argument("--test-apk", type=Path, default=APKS / "androidTest/debug/app-debug-androidTest.apk")
+    push_mode = parser.add_mutually_exclusive_group()
+    push_mode.add_argument("--physical-push", action="store_true",
+                           help="verify real Firebase delivery on a dedicated handset")
+    push_mode.add_argument("--verify-push-disabled", action="store_true",
+                           help="also verify the unavailable state on a release built without Firebase settings")
     args = parser.parse_args()
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk or not shutil.which("adb"):
@@ -158,24 +205,26 @@ def main():
         return run("adb", "-s", args.serial, *command, **options)
 
     try:
-        if not args.serial.startswith("emulator-") or adb("shell", "getprop ro.kernel.qemu").stdout.strip() != b"1":
-            raise RuntimeError("Use a disposable Android emulator for the signed release smoke")
+        verify_device(adb, args.serial, args.physical_push)
         signatures = verify_apks(args, tools / "aapt", tools / "apksigner")
         args.output.mkdir(parents=True)
         (args.output / "signature.txt").write_bytes(signatures)
-        with read_fixture(args.archive) as (port, password, fixture), installed_fixture(adb, args):
-            exercise(adb, port, password, args.output)
+        profile = "firebase" if args.physical_push else "read"
+        with release_fixture(args.archive, profile) as (port, password, fixture), installed_fixture(adb, args):
+            with fixture_endpoint(adb, port, args.physical_push) as url:
+                exercise(adb, url, password, args.output, args.physical_push, args.verify_push_disabled, fixture)
         evidence = {
             "apk_sha256": hashlib.sha256(args.apk.read_bytes()).hexdigest(),
             "application_id": PACKAGE, "version_name": args.version_name, "version_code": args.version_code,
             "device_fingerprint": adb("shell", "getprop ro.build.fingerprint").stdout.decode().strip(),
             "oracle": fixture["oracle"], "daemon": fixture["daemon"], "daemon_sha256": fixture["binary_sha256"],
-            "verified": ["authenticated V2 build", "primary project", "session pagination", "history pagination"],
+            "verified": (FIREBASE_VERIFIED if args.physical_push else
+                         READ_VERIFIED + (["Firebase unavailable"] if args.verify_push_disabled else [])),
         }
         report = args.output / "evidence.json"
         report.write_text(json.dumps(evidence, indent=2) + "\n")
         print(report)
-    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
         parser.exit(1, f"{error}\n")
 
 
