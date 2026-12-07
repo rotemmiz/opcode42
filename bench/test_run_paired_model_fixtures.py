@@ -12,12 +12,13 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from run_paired_model_fixtures import digest_settings, effective_settings, freeze_plan
-from model_pair_cases import build_case
+from run_paired_model_fixtures import LoopbackProvider, digest_settings, effective_settings, freeze_plan, verify_loopback_responses
+from model_pair_cases import build_case, build_profile
 from model_pair_provider import (
     COMPLETIONS, INPUT_TOKENS, OUTPUT_TOKENS, InvalidRequest, MODEL_ID, ModelStep, call_id, scripted_provider, verify_stage,
 )
 from model_pair_session import PAGE_SIZE, TurnTimeout, collect_history, wait_for_turn
+from model_pair_recorder import loopback_port
 from model_provider_usage import read_usage_journal, response_record
 
 
@@ -79,6 +80,73 @@ class FrozenPlanTests(unittest.TestCase):
         })
         plan = freeze_plan(self.root, ("read",), "pilot", 1, True)
         self.assertEqual(plan[0]["settings_sha256"], digest_settings(relay))
+
+    def test_neutral_plan_binds_model_and_upstream_without_script_fields(self):
+        provider = LoopbackProvider("http://127.0.0.1:42003/v1", "neutral-fixture")
+        plan = freeze_plan(self.root, ("recovery",), "pilot", 1, loopback=provider)
+        settings = json.loads((self.root / "planned-settings" / "recovery.json").read_bytes())
+        self.assertNotIn("tool_steps", settings)
+        self.assertNotIn("scripted_usage_per_response", settings)
+        self.assertEqual(settings["provider_transport"]["upstream"], provider.url)
+        self.assertEqual(settings["admitted_model"]["id"], provider.model_id)
+        self.assertEqual(settings["provider_request_options"]["model"], provider.model_id)
+        self.assertEqual(plan[0]["settings_sha256"], digest_settings(settings))
+        attempt = self.root / "attempt"
+        profile = build_profile("recovery", "pilot", attempt / "workspace", attempt)
+        attempt_settings = effective_settings(profile, attempt / "workspace", attempt,
+                                              "http://127.0.0.1:42004/v1", loopback=provider)
+        self.assertEqual(digest_settings(attempt_settings), digest_settings(settings))
+        for drift in (replace(provider, url="http://127.0.0.1:42005/v1"), replace(provider, model_id="wrong-model")):
+            changed = effective_settings(profile, attempt / "workspace", attempt, "http://127.0.0.1:42004/v1", loopback=drift)
+            self.assertNotEqual(digest_settings(changed), digest_settings(settings))
+
+
+class LoopbackEvidenceTests(unittest.TestCase):
+    def test_upstream_must_be_an_explicit_local_origin(self):
+        self.assertEqual(loopback_port("http://127.0.0.1:42001/v1"), 42001)
+        for url in ("http://localhost:42001/v1", "https://example.test/v1", "http://127.0.0.1:42001/v1?x=1",
+                    "http://user@127.0.0.1:42001/v1", "http://127.0.0.1:42001/v1\n"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                loopback_port(url)
+
+    def test_loopback_model_confirmation_retains_http_failure_and_rejects_other_models(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            journal = directory / "provider-responses.jsonl"
+            retry = response_record(1, 429, "application/json", b"{}", True)
+            model_id = "neutral-fixture"
+            body = json.dumps({"object": "chat.completion", "choices": [], "model": model_id}).encode()
+            accepted = response_record(2, 200, "application/json", body, True)
+            journal.write_text("\n".join(map(json.dumps, (retry, accepted))) + "\n", encoding="utf-8")
+            verify_loopback_responses(directory, 2, model_id, True)
+            proof = json.loads((directory / "provider-model.json").read_bytes())
+            self.assertEqual(proof, {"expected_model": model_id, "matching_responses": 1})
+            with self.assertRaisesRegex(RuntimeError, "different model"):
+                verify_loopback_responses(directory, 2, "different-fixture", True)
+            missing_model = b'{"object":"chat.completion","choices":[]}'
+            journal.write_text(json.dumps(response_record(1, 200, "application/json", missing_model, True)) + "\n",
+                               encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "omitted the admitted model"):
+                verify_loopback_responses(directory, 1, model_id, True)
+
+    def test_interrupted_reply_cannot_hide_a_conflicting_model(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            journal = directory / "provider-responses.jsonl"
+            accepted_body = b'{"object":"chat.completion","choices":[],"model":"neutral-fixture"}'
+            accepted = response_record(1, 200, "application/json", accepted_body, True)
+            for reported_model in ("neutral-fixture", "different-fixture"):
+                with self.subTest(model=reported_model):
+                    chunk = {"object": "chat.completion.chunk", "choices": [], "model": reported_model}
+                    partial = response_record(2, 200, "text/event-stream", f"data: {json.dumps(chunk)}\n\n".encode(), False)
+                    journal.write_text("\n".join(map(json.dumps, (accepted, partial))) + "\n", encoding="utf-8")
+                    if reported_model == "neutral-fixture":
+                        verify_loopback_responses(directory, 2, "neutral-fixture", True)
+                        proof = json.loads((directory / "provider-model.json").read_bytes())
+                        self.assertEqual(proof["matching_responses"], 1)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "different model"):
+                            verify_loopback_responses(directory, 2, "neutral-fixture", True)
 
 
 class FakeSessionAPI:

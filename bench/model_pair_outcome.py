@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 
-from model_pair_cases import CASE_NAMES, build_case
+from model_pair_cases import CASE_NAMES, build_profile
 from model_pair_workspace import audit_workspace
 from model_provider_usage import parse_json
 from model_v2_history import observe_turn, read_rows, same_path
@@ -96,7 +96,7 @@ def replay_attempt(directory):
     name, variant = attempt["task_id"], attempt["variant"]
     if name not in CASE_NAMES or variant not in ("pilot", "held-out"):
         raise ValueError("unsupported task or variant in attempt evidence")
-    case = build_case(name, variant, directory / "workspace", directory)
+    case = build_profile(name, variant, directory / "workspace", directory)
     if attempt["fixture_sha256"] != case.fixture_sha256:
         raise ValueError("attempt fixture digest differs from the checked-out fixture")
     session = read_optional_json(directory / "session.json")

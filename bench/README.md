@@ -739,6 +739,29 @@ python3 -B -m unittest discover -s bench -p 'test_model_pair_workspace.py'
 python3 -B -m unittest discover -s bench -p 'test_model_tool_*.py'
 ```
 
+### Independent loopback model control
+
+Use the same paired runner with a second local Chat Completions fixture when
+the provider chooses its own tool sequence. The runner freezes the task
+profile, explicit model ID, provider settings, and the loopback origin.
+It grades the admitted V2 turn and workspace with the fixture grader and
+records the provider requests and replies through the authenticated relay.
+Ledger mode is `synthetic-control` and USD costs are unknown until there is
+separate cost evidence.
+
+```sh
+python3 -B bench/run_neutral_model_control.py /path/to/archive /path/to/output
+python3 -B bench/run_paired_model_fixtures.py /path/to/archive /path/to/output \
+  --loopback-provider http://127.0.0.1:42001/v1 --loopback-model fixture-model \
+  --task recovery --require-all-solved
+```
+
+The first command starts an independent local fixture that uses search to
+recover from a stale file path in both task variants. The second accepts an
+already running local fixture. Use a literal loopback address and an explicit
+port. Metered endpoints require an approved provider, model, and budget after
+Go V2 qualifies.
+
 ## Replay provider cost from a frozen rate card
 
 Freeze the rate card's SHA-256 as `rate_card_sha256` in the unpriced paired

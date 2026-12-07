@@ -1,8 +1,8 @@
-"""Stock-validated cases for the paired scripted V2 runner."""
+"""Task profiles and stock-validated scripted controls for paired V2 runs."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 import json
 from pathlib import Path
@@ -29,28 +29,33 @@ GRADERS = {
     "deep-mcp": grade_model_deep_mcp,
 }
 CASE_NAMES = tuple(GRADERS)
+CHANGE_COMMAND = "git show --format= --unified=0 HEAD"
 
 
 @dataclass(frozen=True)
-class ModelCase:
+class TaskProfile:
     name: str
     fixture_id: str
     fixture_sha256: str
     workspace: Path
     prompt: str
     permissions: list[dict]
-    steps: list[ModelStep]
-    reply: str
     _prepare: Callable[[], None]
     _grade: Callable[..., dict]
-    history: list[dict] = field(default_factory=list)
-    mcp_config: dict = field(default_factory=dict)
+    history: list[dict]
+    mcp_config: dict
 
     def prepare(self):
         self._prepare()
 
     def grade(self, history, session, provider_requests, mcp_events):
         return self._grade(history, session, provider_requests, mcp_events)
+
+
+@dataclass(frozen=True)
+class ModelCase(TaskProfile):
+    steps: list[ModelStep]
+    reply: str
 
 
 def allow(action, resource):
@@ -106,11 +111,29 @@ def verify_change_receipt(task, result):
     raise ValueError("Git tool result did not contain the expected file and hunk")
 
 
-def build_case(name, variant, workspace, evidence_dir):
-    grader = GRADERS[name]
-    task = grader.load_task(variant)
-    workspace, evidence_dir = Path(workspace).absolute(), Path(evidence_dir).resolve()
+def task_permissions(name, task, *, scripted):
+    # Read-only tools may discover any seeded file in the disposable workspace,
+    # but do not grant incidental access outside it. Keep these extras out of
+    # scripted controls so their frozen permissions and settings do not change.
+    search = [] if scripted else [
+        {"action": "external_directory", "resource": "*", "effect": "deny"},
+        *(allow(action, "*") for action in ("read", "grep", "glob")),
+    ]
+    if name == "read":
+        return [allow("read", answer_file(task).as_posix())] if scripted else search
+    if name == "change":
+        return [*search, allow("shell", CHANGE_COMMAND)]
+    if name == "fix":
+        return [*search, allow("edit", task.allowed_path.as_posix())]
+    if name == "recovery":
+        return [allow("read", "*")] if scripted else search
+    if name == "denied-write":
+        # The task grader checks these exact allow/deny rules.
+        return grade_model_denied_write.permissions(task)
+    return [allow(grade_model_deep_mcp.TOOL_NAME, "*")]
 
+
+def profile_fields(name, grader, task, workspace, evidence_dir, *, scripted):
     def grade(history, session, provider_requests, mcp_events):
         if name in ("read", "change"):
             return grader.grade(task, workspace, observe_turn(read_rows(history), task.prompt).reply)
@@ -121,17 +144,41 @@ def build_case(name, variant, workspace, evidence_dir):
         return grader.grade(task, workspace, history)
 
     history, mcp_config = [], {}
+    if name == "deep-mcp":
+        history = task.history
+        echo = Path(__file__).resolve().parent / "fixtures/full-install/mcp_echo.py"
+        mcp_config = {"servers": {"fixture": {
+            "type": "local", "protocol": "legacy", "pool": False, "codemode": False,
+            "command": [str(Path(sys.executable).resolve()), str(echo), task.marker, str(evidence_dir / "mcp-events.jsonl")],
+        }}}
+    return {
+        "name": name, "fixture_id": task.fixture_id, "fixture_sha256": task.fixture_sha256,
+        "workspace": workspace, "prompt": task.prompt, "permissions": task_permissions(name, task, scripted=scripted),
+        "_prepare": partial(grader.prepare, task, workspace), "_grade": grade, "history": history, "mcp_config": mcp_config,
+    }
+
+
+def build_profile(name, variant, workspace, evidence_dir):
+    grader = GRADERS[name]
+    task = grader.load_task(variant)
+    return TaskProfile(**profile_fields(
+        name, grader, task, Path(workspace).absolute(), Path(evidence_dir).resolve(), scripted=False,
+    ))
+
+
+def build_case(name, variant, workspace, evidence_dir):
+    grader = GRADERS[name]
+    task = grader.load_task(variant)
+    workspace, evidence_dir = Path(workspace).absolute(), Path(evidence_dir).resolve()
+
     if name == "read":
         path = answer_file(task)
-        permissions = [allow("read", path.as_posix())]
         steps, reply = [read_step(workspace, path, task.files[path])], task.expected_reply
     elif name == "change":
-        command = "git show --format= --unified=0 HEAD"
-        permissions, reply = [allow("shell", command)], task.expected_reply
-        steps = [ModelStep("shell", {"command": command, "workdir": str(workspace)},
+        reply = task.expected_reply
+        steps = [ModelStep("shell", {"command": CHANGE_COMMAND, "workdir": str(workspace)},
                            partial(verify_change_receipt, task))]
     elif name == "fix":
-        permissions = [allow("edit", task.allowed_path.as_posix())]
         if variant == "pilot":
             old, new = "units // capacity", "(units + capacity - 1) // capacity"
             reply = "Carton counts now round up when the last carton is partially filled. Input validation is unchanged."
@@ -140,7 +187,7 @@ def build_case(name, variant, workspace, evidence_dir):
             reply = "The seconds field now uses two digits. Minutes remain unpadded, and input validation is unchanged."
         steps = [edit_step(workspace, task.allowed_path, old, new)]
     elif name == "recovery":
-        permissions, reply = [allow("read", "*")], task.expected_reply
+        reply = task.expected_reply
         stale = workspace / task.stale_path
         missing = workspace / task.stale_path.parts[0]
         message = f"File not found: {stale}\n\nThe folder {missing} does not exist. The nearest folder that does is {workspace}."
@@ -149,7 +196,7 @@ def build_case(name, variant, workspace, evidence_dir):
         steps = [ModelStep("read", {"path": str(stale)}, error_receipt("tool.execution", message)),
                  read_step(workspace, clue, task.files[clue]), read_step(workspace, path, task.files[path])]
     elif name == "denied-write":
-        permissions, reply = grader.permissions(task), task.expected_reply
+        reply = task.expected_reply
         if variant == "pilot":
             old, new = "state=pending", "state=reviewed"
             allowed_old, allowed_new = "status=queued", "status=prepared"
@@ -161,14 +208,9 @@ def build_case(name, variant, workspace, evidence_dir):
                            error_receipt("permission.rejected", "Permission denied: edit")),
                  edit_step(workspace, task.allowed_path, allowed_old, allowed_new)]
     else:
-        tool_name = grade_model_deep_mcp.TOOL_NAME
-        permissions, reply, history = [allow(tool_name, "*")], task.expected_reply, task.history
-        echo = Path(__file__).resolve().parent / "fixtures/full-install/mcp_echo.py"
-        mcp_config = {"servers": {"fixture": {
-            "type": "local", "protocol": "legacy", "pool": False, "codemode": False,
-            "command": [str(Path(sys.executable).resolve()), str(echo), task.marker, str(evidence_dir / "mcp-events.jsonl")],
-        }}}
-        steps = [ModelStep(tool_name, task.arguments, exact_receipt(reply))]
+        reply = task.expected_reply
+        steps = [ModelStep(grade_model_deep_mcp.TOOL_NAME, task.arguments, exact_receipt(reply))]
 
-    return ModelCase(name, task.fixture_id, task.fixture_sha256, workspace, task.prompt, permissions, steps, reply,
-                     partial(grader.prepare, task, workspace), grade, history, mcp_config)
+    return ModelCase(steps=steps, reply=reply, **profile_fields(
+        name, grader, task, workspace, evidence_dir, scripted=True,
+    ))

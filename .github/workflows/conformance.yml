@@ -122,6 +122,34 @@ jobs:
             ${{ runner.temp }}/v2-model-pairs/**/provider-replay-error.json
             ${{ runner.temp }}/v2-model-pairs/**/error.json
           if-no-files-found: ignore
+      - name: Verify independent loopback model with pinned OpenCode V2
+        run: |
+          python3 -B bench/run_neutral_model_control.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            "$RUNNER_TEMP/v2-neutral-model-pairs"
+      - name: Upload independent loopback model evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-neutral-model-pairs
+          path: |
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/plan.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/runner.log
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/source-requests.jsonl
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/evaluation.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/report.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/attempt.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/admission.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/session.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/history.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/task-outcome.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/replayed-task-outcome.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/tool-quality.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/provider-model.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/provider-requests.jsonl
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/provider-responses.jsonl
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/settings.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/error.json
+          if-no-files-found: ignore
       - name: Upload V2 restart evidence
         if: always()
         uses: actions/upload-artifact@v4
