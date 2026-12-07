@@ -22,8 +22,10 @@ REPO = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO / "conformance" / "rewrite"))
 from capture import PASSWORD, install_binary, probe, sha256
-from capture_tui_bootstrap import ORACLE, ROOT, normalize, seed_transcript, server, scripted_model
-from terminal_daemon import select_daemon
+from capture_tui_bootstrap import (
+    ORACLE, ROOT, normalize, seed_transcript, server, scripted_model, terminal_badge, terminal_evidence,
+)
+from v2_daemon import select_daemon
 from v2_scripted_model import WORKLOAD
 
 WIDTHS = [(24, 80), (40, 100), (45, 140)]
@@ -393,6 +395,7 @@ def main():
             daemon = select_daemon(args.archive, args.candidate_config, state)
         except (ValueError, OSError) as error:
             parser.error(str(error))
+        badge = terminal_badge(daemon.settings)
         executable, decoder = state / "opcode-tui", state / "terminal-screen"
         subprocess.run(["go", "build", "-o", executable, "./cmd/opcode-tui"], cwd=REPO, check=True)
         subprocess.run(["go", "build", "-o", decoder, "./tools/tui-shots/terminal-screen"], cwd=REPO, check=True)
@@ -408,9 +411,9 @@ def main():
                                 workload_file=workload) as model:
                 with server(daemon.binary, daemon.settings, state / "daemon", output / "opencode.log",
                             "TUI scroll fixture", model_config=model) as (port, directory, _):
-                    record = daemon.evidence(executable)
+                    record = terminal_evidence(daemon, executable)
                     record["scroll"] = prove_scroll_anchor(
-                        output / "scroll", directory, executable, decoder, port, daemon.badge, first, last,
+                        output / "scroll", directory, executable, decoder, port, badge, first, last,
                         resize=args.journey == "scroll-resize",
                     )
                     (output / "evidence.json").write_text(json.dumps(record, indent=2) + "\n")
@@ -420,7 +423,7 @@ def main():
         with scripted_model(state / "provider", output / "provider.log", chunk_delays_ms=DELAYS) as model:
             with server(daemon.binary, daemon.settings, state / "daemon", output / "opencode.log",
                         "TUI load fixture", model_config=model, prepare=prepare) as (port, directory, _):
-                record = daemon.evidence(executable)
+                record = terminal_evidence(daemon, executable)
 
                 def save_evidence():
                     evidence = normalize(record, {str(directory): "/fixture/TUI load"})
@@ -429,13 +432,13 @@ def main():
                 if proxy_fixture is not None:
                     with proxy_fixture.event_proxy(port, PASSWORD, output / "event-proxy.jsonl") as proxy:
                         record["stream"] = prove_stream(
-                            output / "stream", directory, executable, decoder, port, proxy, proxy_fixture, daemon.badge,
+                            output / "stream", directory, executable, decoder, port, proxy, proxy_fixture, badge,
                         )
-                    record["interrupt"] = prove_interrupt(output / "interrupt", directory, executable, decoder, port, daemon.badge)
-                    record["shell_ack"] = prove_shell_ack(output / "shell-ack", directory, executable, decoder, port, proxy_fixture, daemon.badge)
+                    record["interrupt"] = prove_interrupt(output / "interrupt", directory, executable, decoder, port, badge)
+                    record["shell_ack"] = prove_shell_ack(output / "shell-ack", directory, executable, decoder, port, proxy_fixture, badge)
                     save_evidence()
                 if args.journey != "stream":
-                    record["shell"] = prove_shell(output / "shell", directory, executable, decoder, port, daemon.badge)
+                    record["shell"] = prove_shell(output / "shell", directory, executable, decoder, port, badge)
                     save_evidence()
     print(output)
 

@@ -13,11 +13,11 @@ from urllib.parse import quote_plus, urlencode
 
 sys.dont_write_bytecode = True
 from capture import PASSWORD, ROOT, install_binary, probe, sha256
+from v2_daemon import ORACLE
 sys.path.insert(0, str(ROOT.parents[1] / "android" / "e2e"))
 from v2_fixture import seed_decisions, server
 from v2_scripted_model import scripted_model
 
-ORACLE = "v2.4.5"
 SOURCE = "ses_tui_source"
 RECENT = "ses_tui_recent"
 CHILD = "ses_tui_child"
@@ -28,6 +28,14 @@ DIRECTORY = WORKSPACE + "/nested scope + λ"
 TOKENS = {"input": 12, "output": 4, "reasoning": 1, "cache": {"read": 0, "write": 0}}
 MODEL = {"providerID": "fixture", "id": "tui-bootstrap", "variant": "fixture-variant"}
 TEXTS = ["First fixture prompt", "First fixture reply", "Second fixture prompt", "Second fixture reply"]
+
+
+def terminal_badge(settings):
+    return f"V2 · {settings['version']}"
+
+
+def terminal_evidence(daemon, executable):
+    return {**daemon.evidence(), "executable_sha256": sha256(executable)}
 
 
 def seed_transcript(project_id, directory):

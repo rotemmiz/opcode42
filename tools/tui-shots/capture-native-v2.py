@@ -17,8 +17,10 @@ REPO = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO / "conformance" / "rewrite"))
 from capture import PASSWORD, probe
-from capture_tui_bootstrap import ROOT, seed_decisions, seed_transcript, server, scripted_model
-from terminal_daemon import select_daemon, terminal_badge
+from capture_tui_bootstrap import (
+    ROOT, seed_decisions, seed_transcript, server, scripted_model, terminal_badge, terminal_evidence,
+)
+from v2_daemon import select_daemon
 from v2_fixture import initialize_workspace
 from v2_workspace_fixture import start_workspace_fixture
 
@@ -470,7 +472,7 @@ def main():
             result.update(workspace_switch(output, root, executable, daemon.binary, daemon.settings))
         if not options.only_workspace_picker:
             result.update(prompt_controls(output, root, executable, daemon.binary, daemon.settings))
-        (output / "evidence.json").write_text(json.dumps({**daemon.evidence(executable), **result}, indent=2) + "\n")
+        (output / "evidence.json").write_text(json.dumps({**terminal_evidence(daemon, executable), **result}, indent=2) + "\n")
     print(output)
 
 
