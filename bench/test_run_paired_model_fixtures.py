@@ -66,6 +66,19 @@ class FrozenPlanTests(unittest.TestCase):
                     self.assertNotEqual(matched, digest_settings(settings))
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_frozen_settings_distinguish_relay_from_direct_mode(self):
+        reference = self.root / "read"
+        workspace = reference / "workspace"
+        case = build_case("read", "pilot", workspace, reference)
+        direct = effective_settings(case, workspace, reference, "http://127.0.0.1:42003/v1")
+        relay = effective_settings(case, workspace, reference, "http://127.0.0.1:42004/v1", True)
+        self.assertNotEqual(digest_settings(relay), digest_settings(direct))
+        self.assertEqual(relay["daemon_config"]["providers"]["fixture"]["settings"], {
+            "baseURL": "<loopback-provider>", "apiKey": "<per-attempt-key>",
+        })
+        plan = freeze_plan(self.root, ("read",), "pilot", 1, True)
+        self.assertEqual(plan[0]["settings_sha256"], digest_settings(relay))
+
 
 class FakeSessionAPI:
     def __init__(self, *pages):
