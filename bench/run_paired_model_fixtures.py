@@ -33,7 +33,7 @@ from model_pair_recorder import RECORDER_TIMEOUT, loopback_port, recording_provi
 from model_pair_session import MODEL, SessionAPI, TurnTimeout, admit_turn, collect_history, open_session, require, wait_for_turn
 from model_provider_usage import completion_payloads, read_response_journal, read_usage_journal, summarize_usage
 from model_repair_runtime import IMAGE as REPAIR_IMAGE, runtime_platform
-from model_run_budget import BudgetPolicy, RunBudget, parse_budget
+from model_run_budget import BudgetPolicy, RunBudget, parse_budget, sync_directory
 from model_tool_quality import replay_tool_journals
 from report_v2_model_evaluation import generate_report
 from restart_process_fixture import available_port, isolated_environment, restart_server
@@ -67,6 +67,25 @@ def json_bytes(value):
 
 def save_json(path, value):
     path.write_bytes(json_bytes(value))
+
+
+def create_run_directory(output, *, durable=False):
+    output = output.resolve()
+    missing = []
+    if durable:
+        for parent in (output, *output.parents):
+            if parent.exists():
+                break
+            missing.append(parent)
+    output.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="v2-model-pairs-", dir=output))
+    if durable:
+        # Flush the run directory's entry and every ancestor created here
+        # before a budget reservation can authorize an upstream request.
+        sync_directory(output)
+        for parent in missing:
+            sync_directory(parent.parent)
+    return directory
 
 
 def normalized(data, replacements):
@@ -468,8 +487,7 @@ def main():
                 "reference requires a checksum-pinned OpenCode 2.4.5 archive for this host")
         provenance = {"tag": oracle["tag"], "commit": oracle["commit"], "platform": host,
                       "schema_sha256": oracle["openapi"]["sha256"], "archive_sha256": archive_digest}
-        args.output.mkdir(parents=True, exist_ok=True)
-        output = Path(tempfile.mkdtemp(prefix="v2-model-pairs-", dir=args.output.resolve()))
+        output = create_run_directory(args.output, durable=loopback is not None and loopback.budget_policy is not None)
         print(output, flush=True)
         with tempfile.TemporaryDirectory(prefix="opcode42-model-binaries-") as state:
             stock = select_daemon(args.archive, None, Path(state))

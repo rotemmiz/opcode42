@@ -34,6 +34,14 @@ def utc_now():
     return datetime.now(timezone.utc)
 
 
+def sync_directory(path):
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def positive_count(value):
     return count(value) and value > 0
 
@@ -201,11 +209,7 @@ class RunBudget:
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
                 # Persist the new directory entry as well as subsequent records.
-                directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(directory)
-                finally:
-                    os.close(directory)
+                sync_directory(self.path.parent)
                 self._journal = os.fdopen(fd, "wb", buffering=0)
             except OSError:
                 self._failed = True
