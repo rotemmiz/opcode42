@@ -279,9 +279,13 @@ def prove_scroll_anchor(output, directory, executable, decoder, port, badge, fir
                       lambda: at_start() and len(positions(term.screen)) > old_count)
             assert session in request(port, "/api/session/active")["data"]
         else:
-            term.send(b"\x1b[<64;14;9M" * 6)
-            term.wait("earlier history visible away from the tail",
-                      lambda: positions(term.screen) and first not in term.screen)
+            for gesture in range(6):
+                previous = positions(term.screen)
+                term.send(b"\x1b[<64;14;9M")
+                term.wait(f"wheel gesture {gesture + 1} moved the transcript",
+                          lambda: positions(term.screen) and positions(term.screen) != previous)
+            assert first not in term.screen
+            assert session in request(port, "/api/session/active")["data"]
         before = positions(term.screen)
         term.capture("scroll-before-growth")
         term.wait("long reply stored", lambda: request(port, path)["data"].get("outcome") == "succeeded")
