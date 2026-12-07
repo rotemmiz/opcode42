@@ -294,3 +294,31 @@ The socket observations use macOS ARM64 loopback and `FIONREAD`. Repeat the
 behavioral checks on a delegated Linux host before choosing Linux buffer
 settings, workload size, or paired measurement conditions. This probe
 produces overflow and recovery evidence without a performance threshold.
+
+## V2 scripted turn pilot
+
+Run the streamed-text workload on the pinned release and a local V2 candidate
+with identical prompt, provider and response inputs. Omit the two candidate
+options to collect fresh stock runs. The [launch JSON](../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
+sets the candidate's arguments, expected build and password variable.
+
+```sh
+python3 bench/run_v2_scripted_turn.py /path/to/archive /path/to/output \
+  --candidate /path/to/daemon --candidate-config /path/to/daemon.json --pairs 2
+python3 bench/run_v2_scripted_turn.py /path/to/archive /path/to/read-output \
+  --candidate /path/to/daemon --candidate-config /path/to/daemon.json --pairs 2 \
+  --workload bench/workloads/read-marker.v1.json
+```
+
+Each fresh process gets one warm-up turn, a sampled idle interval and the
+requested measured turns. Pair order alternates. The streamed-text workload
+paces provider output. The file-read workload issues a real read and verifies
+the path, durable result, model follow-up and final reply. A measured completion
+includes prompt admission, waiting and history verification.
+
+Reports record pinned and candidate digests, the workload hash, host metadata,
+verified turns, latency and process-tree samples. Request traces use the synthetic
+fixture workspace. The [shared process accounting](#daemon-process-accounting)
+excludes the benchmark driver and loopback provider. Connect the candidate to
+the loopback provider settings in `OPENCODE_CONFIG_CONTENT`. Use
+`--cgroup-parent` for a delegated Linux cgroup v2.
