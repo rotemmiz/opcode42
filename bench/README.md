@@ -617,3 +617,47 @@ candidate processes count as failed cases.
 python3 -B -m unittest discover -s bench -p 'test_grade_model_*.py'
 OPCODE42_REPAIR_DOCKER=1 python3 -B -m unittest discover -s bench -p test_grade_model_bounded_fix.py
 ```
+
+## Paired model evaluation report
+
+Record one evaluation ledger per pilot or held-out phase. Save the ordered
+pair plan before running the attempts. Each pair binds the task fixture and
+matched settings by SHA-256. The settings digest covers the provider options,
+permissions, and budget. Record the pinned model snapshot and both daemon
+versions and binary digests. The first target alternates across pairs. Save
+every scheduled outcome and use the same pair IDs and order in the report.
+
+```sh
+python3 -B bench/report_v2_model_evaluation.py /path/to/evaluation.json > /path/to/report.json
+```
+
+The [synthetic example](fixtures/model-evaluation/synthetic-paired-accounting.v1.json)
+contains a ledger in its dataset field and independently computed results.
+Use the embedded ledger as reporter input. The reporter checks that each
+planned pair has exactly two matching attempts and that repeated cases keep
+the same fixture and settings. Attempt status distinguishes a solved task,
+a failure, a timeout, and an infrastructure failure. Mark side effects as
+clean, prohibited, or unknown. A solved attempt requires verified clean
+side effects.
+
+Populate the five disjoint token buckets from the provider trace. An
+authoritative provider total may be known with some buckets missing, while
+a complete bucket breakdown can supply a missing total. Use null for
+unknown counts and preserve explicit zeros. Record USD cost as a plain decimal
+string with its provenance, or use null for both. Report round trips,
+retries, redundant calls, and checked and valid first arguments separately.
+
+Every scheduled attempt contributes to spend. Descriptive success rates also
+use all scheduled attempts as the denominator, including infrastructure
+outcomes. The paired outcome counts identify infrastructure failures
+separately. A per-solved ratio uses total spend divided by solved attempts.
+It stays null when a contribution is unknown or the target solved no
+attempts. The report retains observed subtotals and their coverage, along
+with the ordered outcomes for paired analysis and the input digest. The
+caller captures the actual daemon and provider evidence bound by the ledger.
+The planned confidence bound and success-rate margin belong to the later
+held-out evaluation.
+
+```sh
+python3 -B -m unittest discover -s bench -p test_report_v2_model_evaluation.py
+```

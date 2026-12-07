@@ -39,6 +39,9 @@ jobs:
       - name: Test offline model grading
         run: python3 -B -m unittest discover -s bench -p 'test_grade_model_*.py'
 
+      - name: Test paired model accounting
+        run: python3 -B -m unittest discover -s bench -p test_report_v2_model_evaluation.py
+
       - name: Cache the pinned Python repair image
         run: |
           image=$(PYTHONPATH=bench python3 -B -c 'from model_repair_runtime import IMAGE; print(IMAGE)')
