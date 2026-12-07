@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 import json
 from pathlib import Path
 
@@ -174,10 +174,13 @@ def replay_tool_quality(requests, response_lines, expected_count, *, request_bod
 
 
 def replay_tool_journals(directory, expected_count):
-    bodies = read_provider_request_bodies(directory / "provider-requests.jsonl")
-    requests = [parse_json(body, parse_float=Decimal) for body in bodies]
-    with (directory / "provider-responses.jsonl").open(encoding="utf-8") as response_lines:
-        return replay_tool_quality(requests, response_lines, expected_count, request_bodies=bodies)
+    try:
+        bodies = read_provider_request_bodies(directory / "provider-requests.jsonl")
+        requests = [parse_json(body, parse_float=Decimal) for body in bodies]
+        with (directory / "provider-responses.jsonl").open(encoding="utf-8") as response_lines:
+            return replay_tool_quality(requests, response_lines, expected_count, request_bodies=bodies)
+    except (DecimalException, RecursionError) as error:
+        raise ValueError("provider tool journal exceeds supported numeric or nesting limits") from error
 
 
 def replay_attempt(directory):

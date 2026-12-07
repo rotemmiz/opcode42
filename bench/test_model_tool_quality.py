@@ -1,6 +1,7 @@
 import base64
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
@@ -189,6 +190,15 @@ class ToolQualityReplayTests(unittest.TestCase):
         success = receipt(2, stream_call("call_success"))
         self.assertEqual(replay_raw([first, first], [failure, success])["observed_retries"], 1)
         self.assertEqual(replay_raw([first, reformatted], [failure, success])["observed_retries"], 0)
+
+    def test_unrepresentable_journals_fail_with_a_handled_validation_error(self):
+        depth = sys.getrecursionlimit() + 10
+        bodies = (b'{"value":1e999999999999999999999999999999999999}',
+                  b'{"value":' + b"[" * depth + b"0" + b"]" * depth + b"}")
+        for body in bodies:
+            with self.subTest(size=len(body)):
+                with self.assertRaisesRegex(ValueError, "numeric or nesting limits"):
+                    replay_raw([body], [receipt(1, stream_text())])
 
     def test_historical_request_calls_are_not_new_provider_outputs(self):
         posted = request(messages=[
