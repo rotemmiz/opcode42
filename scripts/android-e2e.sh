@@ -17,7 +17,7 @@ case "${1:-}" in
         test_class=DaemonSmokeTest
         : "${ANDROID_E2E_PORT:?Set ANDROID_E2E_PORT to the port of a disposable local daemon}"
         ;;
-    v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-events|v2-events-tool|v2-usability|v2-media-active-fold)
+    v2|v2-write|v2-stream|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-events|v2-events-tool|v2-usability|v2-media-active-fold|v2-discovery)
         mode=v2
         test_class=OpenCodeV2SmokeTest
         case "$1" in
@@ -34,6 +34,7 @@ case "${1:-}" in
             v2-pty) test_class=OpenCodeV2TerminalTest ;;
             v2-persistent-pty) test_class=OpenCodeV2PersistentTerminalTest ;;
             v2-push) test_class=OpenCodeV2PushTest; fixture_profile=push ;;
+            v2-discovery) test_class=OpenCodeV2DiscoveryTest; fixture_profile=lan ;;
         esac
         v2_candidate_config="${ANDROID_E2E_V2_CANDIDATE_CONFIG:-}"
         if [[ -n "${ANDROID_E2E_V2_CANDIDATE:-}" || -n "$v2_candidate_config" ]]; then
@@ -47,12 +48,22 @@ case "${1:-}" in
             v2_daemon="${ANDROID_E2E_V2_ORACLE:?Set ANDROID_E2E_V2_ORACLE to the pinned OpenCode 2.4.5 release archive or binary}"
         fi
         ;;
-    *) echo "Usage: $0 {v2|v2-write|v2-stream|v2-events|v2-events-tool|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-usability|v2-media-active-fold|mock|live} [test_method]" >&2; exit 2 ;;
+    *) echo "Usage: $0 {v2|v2-write|v2-stream|v2-events|v2-events-tool|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-usability|v2-media-active-fold|v2-discovery|mock|live} [test_method]" >&2; exit 2 ;;
 esac
 
 if [[ "$("${device[@]}" get-state)" != device ]]; then
     echo "Open an Android emulator or connect a device and set ANDROID_SERIAL if needed." >&2
     exit 1
+fi
+
+if [[ "$fixture_profile" == lan ]]; then
+    api_level="$("${device[@]}" shell getprop ro.build.version.sdk | tr -d '\r')"
+    if [[ ! "${ANDROID_SERIAL:-}" =~ ^emulator-[0-9]+$ ||
+          "$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" != 1 ||
+          ! "$api_level" =~ ^[0-9]+$ || "$api_level" -lt 34 ]]; then
+        echo "Select a dedicated local Android API 34 or newer emulator with ANDROID_SERIAL for the discovery journey." >&2
+        exit 1
+    fi
 fi
 
 talkback_mode=
@@ -213,6 +224,7 @@ if [[ "$mode" == mock ]]; then
     password=fixture
 elif [[ "$mode" == v2 ]]; then
     fixture_command=(python3 "$ROOT/android/e2e/v2_fixture.py" "$v2_daemon" "$results" --profile "$fixture_profile")
+    if [[ "$fixture_profile" == lan ]]; then fixture_command+=(--lan-address 127.0.0.1); fi
     if [[ -n "$v2_candidate_config" ]]; then fixture_command+=(--candidate-config "$v2_candidate_config"); fi
     "${fixture_command[@]}" >"$results/backend.log" 2>&1 &
     fixture_pid=$!
@@ -376,6 +388,7 @@ run_instrumentation() {
 
 connection_args="-e username $(shell_arg "$username") -e password $(shell_arg "$password")"
 if [[ "$mode" == v2 ]]; then connection_args+=" -e serverVersion $(shell_arg "$server_version")"; fi
+if [[ "$fixture_profile" == lan ]]; then connection_args+=" -e nativeDiscovery true"; fi
 if [[ -n "$second_url" ]]; then connection_args+=" -e secondUrl $(shell_arg "$second_url")"; fi
 if [[ "$test_class" == OpenCodeV2PushTest ]]; then
     push_fixture="$(python3 - "$ROOT/conformance/rewrite/fixtures/android-push-v2.4.5.json" <<'PYDATA'

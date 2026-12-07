@@ -56,6 +56,15 @@ Use `scripts/android-e2e.sh v2-push` with the same environment to verify Android
 
 Use the [physical-device runbook](physical-v2.md) for LAN discovery, live dictation, spoken TalkBack and native Firebase delivery.
 
+On a dedicated Android API 34 or newer emulator, run `scripts/android-e2e.sh v2-discovery`
+with its `ANDROID_SERIAL` and the pinned release archive or a V2 candidate.
+Both supported DNS-SD service types advertise one guest endpoint. The test
+verifies the connection row stays visible after the first advertisement is
+withdrawn and disappears after the last one is gone. It then reconnects
+through the discovered guest address and verifies wrong and correct passwords,
+the seeded session, and the server version. Use the physical runbook to verify
+discovery across devices on a test Wi-Fi network.
+
 The API 35 Android E2E workflow gates the V2 connection, read, session-management, and streaming journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
 
 ## Run the V2 journeys against a local candidate
