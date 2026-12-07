@@ -661,3 +661,37 @@ held-out evaluation.
 ```sh
 python3 -B -m unittest discover -s bench -p test_report_v2_model_evaluation.py
 ```
+
+## Paired scripted model fixture runner
+
+This runner connects all six model graders, the private V2 launch harness,
+and the paired report to a loopback scripted provider. Cache the pinned
+Python repair image using the command above before running all six tasks.
+Each attempt launches a fresh daemon and isolated workspace. The default
+runs one pilot pair per task with stock OpenCode 2.4.5 in both slots. A local
+candidate uses the [shared launch JSON](../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate).
+
+```sh
+python3 -B bench/run_paired_model_fixtures.py /path/to/archive /path/to/output --require-all-solved
+python3 -B bench/run_paired_model_fixtures.py /path/to/archive /path/to/output \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --variant held-out --pairs 3
+```
+
+Use repeated task options to select specific cases. The runner freezes the
+plan before any attempt, alternates the first target, and verifies the
+authenticated build, model selection, session rules, admitted prompt, and
+observed provider request options. It saves the complete paged history,
+provider requests and dispatched response frames, grader outputs, and a
+journal of every attempt. The paired ledger and report include failure and
+timeout outcomes. The require-all-solved flag controls the exit status after
+saving the complete report.
+
+The provider scripts every tool argument and answer. Token counts are
+scripted usage and spend is zero for the local provider. These results test
+execution, evidence and grading across the full path. Real-model runs need a
+provider capture path and approved settings and budget.
+
+```sh
+python3 -B -m unittest discover -s bench -p test_run_paired_model_fixtures.py
+```

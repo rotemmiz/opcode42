@@ -84,6 +84,27 @@ jobs:
         run: |
           python3 bench/run_session_events_pilot.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
             "$RUNNER_TEMP/v2-full-install" --full-install-components
+      - name: Verify paired model fixtures with pinned OpenCode V2
+        run: |
+          image=$(PYTHONPATH=bench python3 -B -c 'from model_repair_runtime import IMAGE; print(IMAGE)')
+          platform=$(PYTHONPATH=bench python3 -B -c 'from model_repair_runtime import runtime_platform; print(runtime_platform())')
+          docker pull --platform "$platform" "$image"
+          python3 -B bench/run_paired_model_fixtures.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            "$RUNNER_TEMP/v2-model-pairs" --require-all-solved
+      - name: Upload paired model fixture results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-model-pairs
+          path: |
+            ${{ runner.temp }}/v2-model-pairs/**/oracle.json
+            ${{ runner.temp }}/v2-model-pairs/**/plan.json
+            ${{ runner.temp }}/v2-model-pairs/**/attempts.jsonl
+            ${{ runner.temp }}/v2-model-pairs/**/evaluation.json
+            ${{ runner.temp }}/v2-model-pairs/**/report.json
+            ${{ runner.temp }}/v2-model-pairs/**/grade.json
+            ${{ runner.temp }}/v2-model-pairs/**/error.json
+          if-no-files-found: ignore
       - name: Upload V2 restart evidence
         if: always()
         uses: actions/upload-artifact@v4

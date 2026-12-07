@@ -1,0 +1,172 @@
+from copy import deepcopy
+from dataclasses import replace
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+from run_paired_model_fixtures import digest_settings, effective_settings, freeze_plan
+from model_pair_cases import build_case
+from model_pair_provider import InvalidRequest, MODEL_ID, ModelStep, call_id, verify_stage
+from model_pair_session import PAGE_SIZE, collect_history
+
+
+class FrozenPlanTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+
+    def test_task_major_repeats_alternate_targets_and_bind_settings(self):
+        tasks = ("read", "deep-mcp")
+        plan = freeze_plan(self.root, tasks, "pilot", 3)
+        self.assertEqual([entry["pair_id"] for entry in plan], [
+            "read-01", "read-02", "read-03", "deep-mcp-01", "deep-mcp-02", "deep-mcp-03",
+        ])
+        self.assertEqual([entry["task_id"] for entry in plan], ["read"] * 3 + ["deep-mcp"] * 3)
+        self.assertEqual([entry["order"] for entry in plan], [["stock", "candidate"], ["candidate", "stock"]] * 3)
+
+        settings_dir = self.root / "planned-settings"
+        self.assertEqual(sorted(file.name for file in settings_dir.iterdir()), ["deep-mcp.json", "read.json"])
+        for task in tasks:
+            with self.subTest(task=task):
+                placeholder = settings_dir / task
+                self.assertFalse(placeholder.exists())
+                self.assertFalse((placeholder / "workspace").exists())
+                settings = json.loads((settings_dir / f"{task}.json").read_bytes())
+                matching = [entry for entry in plan if entry["task_id"] == task]
+                self.assertEqual({entry["settings_sha256"] for entry in matching}, {digest_settings(settings)})
+                self.assertEqual(len({entry["fixture_sha256"] for entry in matching}), 1)
+
+    def test_settings_digest_ignores_paths_and_ports_but_binds_rules_and_arguments(self):
+        for name in ("read", "change", "deep-mcp"):
+            with self.subTest(name=name):
+                evidence_a, evidence_b = self.root / "stock", self.root / "candidate"
+                workspace_a, workspace_b = evidence_a / "workspace", evidence_b / "workspace"
+                origin_a, origin_b = "http://127.0.0.1:42001/v1", "http://127.0.0.1:42002/v1"
+                stock = build_case(name, "pilot", workspace_a, evidence_a)
+                candidate = build_case(name, "pilot", workspace_b, evidence_b)
+                matched = digest_settings(effective_settings(stock, workspace_a, evidence_a, origin_a))
+                self.assertEqual(matched, digest_settings(effective_settings(candidate, workspace_b, evidence_b, origin_b)))
+
+                changed_policy = replace(candidate, permissions=[{**candidate.permissions[0], "effect": "deny"}])
+                changed_step = replace(candidate.steps[0], arguments={**candidate.steps[0].arguments, "extra": True})
+                changed_args = replace(candidate, steps=[changed_step, *candidate.steps[1:]])
+                for changed in (changed_policy, changed_args):
+                    settings = effective_settings(changed, workspace_b, evidence_b, origin_b)
+                    self.assertNotEqual(matched, digest_settings(settings))
+        self.assertEqual(list(self.root.iterdir()), [])
+
+
+class FakeSessionAPI:
+    def __init__(self, *pages):
+        self.pages = list(pages)
+        self.paths = []
+
+    def call(self, method, path):
+        if method != "GET" or not self.pages:
+            raise AssertionError(f"unexpected history request: {method} {path}")
+        self.paths.append(path)
+        return self.pages.pop(0)
+
+
+def rows(start, size):
+    return [{"id": f"msg_{number}"} for number in range(start, start + size)]
+
+
+class HistoryPaginationTests(unittest.TestCase):
+    route = "/api/session/ses_fixture"
+
+    def test_opaque_continuations_keep_limit_until_empty_boundary(self):
+        cursor = "opaque+/= λ"
+        first = {"data": rows(0, PAGE_SIZE), "cursor": {"next": cursor}}
+        short = {"data": rows(PAGE_SIZE, 2), "cursor": {"next": "next-after-short"}}
+        last = {"data": rows(PAGE_SIZE + 2, 1), "cursor": {"next": "last-boundary"}}
+        empty = {"data": [], "cursor": {"next": "unused"}}
+        api = FakeSessionAPI(first, short, last, empty)
+        history, pages = collect_history(api, self.route)
+        self.assertEqual(history, {"data": first["data"] + short["data"] + last["data"]})
+        self.assertEqual(pages, [first, short, last, empty])
+        self.assertEqual(len(api.paths), 4)
+        self.assertTrue(all(urlsplit(url).path == f"{self.route}/message" for url in api.paths))
+        self.assertEqual(parse_qs(urlsplit(api.paths[0]).query), {"order": ["asc"], "limit": [str(PAGE_SIZE)]})
+        self.assertEqual(parse_qs(urlsplit(api.paths[1]).query), {"cursor": [cursor], "limit": [str(PAGE_SIZE)]})
+        self.assertEqual(parse_qs(urlsplit(api.paths[2]).query),
+                         {"cursor": ["next-after-short"], "limit": [str(PAGE_SIZE)]})
+
+    def test_empty_first_page_or_missing_cursor_finishes(self):
+        for page in ({"data": [], "cursor": {"next": "opaque-boundary"}}, {"data": rows(0, 2)}):
+            with self.subTest(page=page):
+                api = FakeSessionAPI(page)
+                self.assertEqual(collect_history(api, self.route), ({"data": page["data"]}, [page]))
+                self.assertEqual(len(api.paths), 1)
+
+    def test_repeated_rows_and_repeated_cursors_are_rejected(self):
+        first = {"data": rows(0, PAGE_SIZE), "cursor": {"next": "first-cursor"}}
+        duplicate = {"data": rows(PAGE_SIZE - 1, 1)}
+        with self.assertRaisesRegex(RuntimeError, "repeated history message IDs"):
+            collect_history(FakeSessionAPI(first, duplicate), self.route)
+
+        repeated_cursor = {"data": rows(PAGE_SIZE, PAGE_SIZE), "cursor": {"next": "first-cursor"}}
+        with self.assertRaisesRegex(RuntimeError, "repeated a history cursor"):
+            collect_history(FakeSessionAPI(first, repeated_cursor), self.route)
+
+
+class ProviderStageTests(unittest.TestCase):
+    def setUp(self):
+        self.prefix = [("user", "Read the fixture"), ("assistant", "Ready"), ("user", "Begin")]
+        self.steps = [ModelStep("read", {"path": path}, self.verify_receipt(receipt))
+                      for path, receipt in (("a.txt", "first"), ("b.txt", "second"))]
+        self.initial = {
+            "model": MODEL_ID, "stream": True,
+            "messages": [{"role": "system", "content": "Fixture"}]
+            + [{"role": role, "content": text} for role, text in self.prefix],
+            "tools": [{"type": "function", "function": {"name": "read", "parameters": {
+                "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],
+                "additionalProperties": False,
+            }}}],
+        }
+        self.continuation = deepcopy(self.initial)
+        for index, (step, contents) in enumerate(zip(self.steps, ("first", "second"))):
+            identifier = call_id(index)
+            self.continuation["messages"].extend([
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": identifier, "type": "function", "function": {
+                        "name": step.name, "arguments": json.dumps(step.arguments),
+                    }},
+                ]},
+                {"role": "tool", "tool_call_id": identifier, "content": [{"type": "text", "text": contents}]},
+            ])
+
+    @staticmethod
+    def verify_receipt(expected):
+        def verify(actual):
+            if actual != expected:
+                raise ValueError("tampered tool receipt")
+        return verify
+
+    def test_initial_and_verified_continuation_stages(self):
+        self.assertEqual(verify_stage(self.initial, self.prefix, self.steps, 0), 0)
+        self.assertEqual(verify_stage(self.continuation, self.prefix, self.steps, 2), 2)
+        self.assertEqual(verify_stage(self.initial, self.prefix, self.steps, 2), 0)
+
+    def test_rejects_tampered_tool_text_and_reordered_tool_result(self):
+        tampered = deepcopy(self.continuation)
+        tampered["messages"][-1]["content"][0]["text"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "tampered tool receipt"):
+            verify_stage(tampered, self.prefix, self.steps, 2)
+
+        messages = self.continuation["messages"]
+        messages[-3], messages[-1] = messages[-1], messages[-3]
+        with self.assertRaisesRegex(InvalidRequest, "tool result ID or order"):
+            verify_stage(self.continuation, self.prefix, self.steps, 2)
+
+    def test_rejects_incompatible_advertised_tool_schema(self):
+        self.initial["tools"][0]["function"]["parameters"]["properties"]["path"]["type"] = "integer"
+        with self.assertRaisesRegex(InvalidRequest, "advertised type"):
+            verify_stage(self.initial, self.prefix, self.steps, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
