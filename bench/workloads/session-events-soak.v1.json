@@ -1,0 +1,12 @@
+{
+  "id": "session-events-soak-v1",
+  "subscribers": [1, 50],
+  "seed_sessions": 24,
+  "page_size": 12,
+  "jobs": 60,
+  "interval_ms": 1000,
+  "event_drain_ms": 5000,
+  "sample_every_ms": 2000,
+  "epochs": 60,
+  "idle_seconds": 10
+}

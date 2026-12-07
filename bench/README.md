@@ -336,6 +336,43 @@ behavioral checks on a delegated Linux host before choosing Linux buffer
 settings, workload size, or paired measurement conditions. This probe
 produces overflow and recovery evidence without a performance threshold.
 
+## V2 lifecycle soak
+
+Run the pinned release and the Go V2 candidate in separate invocations on
+the same host. Both use Git, Bun 1.4.4 and the same unchanged OpenCode worktree
+plugin pinned to the existing probe lockfile. The candidate launch config
+should bind to `127.0.0.1` and leave its production plugin runtime enabled.
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/stock-soak --soak
+python3 bench/run_session_events_pilot.py /path/to/opcoded /path/to/go-soak --soak \
+  --candidate-config /path/to/daemon.json
+```
+
+The [soak manifest](workloads/session-events-soak.v1.json) schedules 60
+minutes of create, list, page, rename and delete jobs in one daemon process.
+Fifty subscribers verify each minute of CRUD and reconnect for the next
+minute. One additional subscriber stays connected throughout and compares
+event IDs with the recurring cohort. Each minute activates a new Git checkout
+through the plugin, completes a real ticketed shell in that checkout, and
+verifies that removal restores the worktree list. A second shell stays open
+across all epochs and must answer a fresh input in each.
+
+`epochs.jsonl` records finished epochs, subscriber handshakes, arrival lag,
+the CRUD sampling interval and raw process-tree readings. `report.json`
+records the pinned inputs, observed duration, warm and recovery resources,
+daemon exit status, listener closure and whether observed processes exited.
+On Linux use a delegated `--cgroup-parent` for full CPU attribution. Keep the
+host, runtime setup and workload fixed when comparing recovery or memory
+drift. The worktree check covers checkout and inventory removal. Location
+eviction, daemon goroutines and the persistent-terminal full-install workload
+require their own evidence.
+
+Use a shorter copy of the manifest through `--workload` to test the harness.
+Only an uninterrupted successful run with at least 60 scheduled and observed
+active minutes reports `verified_hour`. SIGINT or SIGTERM stops the fixture
+and leaves the completed epoch trace and a failure report.
+
 ## V2 scripted turn pilot
 
 Run the streamed-text workload on the pinned release and a local V2 candidate

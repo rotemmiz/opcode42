@@ -388,8 +388,7 @@ func pilotSleepUntil(ctx context.Context, target time.Time) error {
 	}
 }
 
-func driveSessionEvents(ctx context.Context, client pilotClient, sampler treeSampler, run *pilotRun, w pilotWorkload) error {
-	origin := time.Now()
+func driveSessionEvents(ctx context.Context, client pilotClient, sampler treeSampler, run *pilotRun, w pilotWorkload, firstJob int, origin time.Time) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var readers sync.WaitGroup
 	defer readers.Wait()
@@ -429,7 +428,7 @@ func driveSessionEvents(ctx context.Context, client pilotClient, sampler treeSam
 				break
 			}
 			job := &run.Jobs[i]
-			job.ID, job.ScheduledMS = fmt.Sprintf("ses_pilot_job_%04d", i), milliseconds(arrival.Sub(origin))
+			job.ID, job.ScheduledMS = fmt.Sprintf("ses_pilot_job_%04d", firstJob+i), milliseconds(arrival.Sub(origin))
 			jobs.Go(func() {
 				if err := client.runJob(ctx, origin, job, w); err != nil {
 					job.Error = err.Error()
@@ -517,18 +516,11 @@ func driveMeasuredSessionEvents(ctx context.Context, client pilotClient, sampler
 			run.History.Seeds = append(run.History.Seeds, corpus.seed)
 		}
 	} else {
-		for i := range w.SeedSessions {
-			id, title := pilotSeed(i)
-			var session pilotEnvelope[pilotSession]
-			if _, err := client.call(ctx, http.MethodPost, "/api/session", client.sessionBody(id, title), &session, 200); err != nil {
-				return fmt.Errorf("seed %s: %w", id, err)
-			}
-			if session.Data != (pilotSession{id, title}) {
-				return fmt.Errorf("unexpected seed %+v", session.Data)
-			}
+		if err := seedPilotSessions(ctx, client, w.SeedSessions); err != nil {
+			return err
 		}
 	}
-	if err := driveSessionEvents(ctx, client, sampler, run, w); err != nil {
+	if err := driveSessionEvents(ctx, client, sampler, run, w, 0, time.Now()); err != nil {
 		return err
 	}
 	if w.History != nil {
@@ -546,6 +538,20 @@ func driveMeasuredSessionEvents(ctx context.Context, client pilotClient, sampler
 		err = drivePilotBurst(ctx, client, sampler, *w.Burst, run.Burst, time.Duration(w.SampleMS)*time.Millisecond)
 	}
 	return err
+}
+
+func seedPilotSessions(ctx context.Context, client pilotClient, count int) error {
+	for i := range count {
+		id, title := pilotSeed(i)
+		var session pilotEnvelope[pilotSession]
+		if _, err := client.call(ctx, http.MethodPost, "/api/session", client.sessionBody(id, title), &session, 200); err != nil {
+			return fmt.Errorf("seed %s: %w", id, err)
+		}
+		if session.Data != (pilotSession{id, title}) {
+			return fmt.Errorf("unexpected seed %+v", session.Data)
+		}
+	}
+	return nil
 }
 
 func TestV2SessionEventsPilot(t *testing.T) {
