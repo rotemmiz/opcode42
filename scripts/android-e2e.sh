@@ -51,6 +51,17 @@ case "${1:-}" in
     *) echo "Usage: $0 {v2|v2-write|v2-stream|v2-events|v2-events-tool|v2-catalog|v2-decisions|v2-workspace|v2-pty|v2-persistent-pty|v2-push|v2-media|v2-usability|v2-media-active-fold|v2-discovery|mock|live} [test_method]" >&2; exit 2 ;;
 esac
 
+lan_address="${ANDROID_E2E_LAN_ADDRESS:-}"
+discovery_method=
+if [[ -n "$lan_address" && "$fixture_profile" != lan ]]; then
+    echo "ANDROID_E2E_LAN_ADDRESS is only used by v2-discovery." >&2
+    exit 2
+fi
+if [[ "$fixture_profile" == lan && -z "${ANDROID_SERIAL:-}" ]]; then
+    echo "Set ANDROID_SERIAL to the dedicated test device for v2-discovery." >&2
+    exit 2
+fi
+
 if [[ "$("${device[@]}" get-state)" != device ]]; then
     echo "Open an Android emulator or connect a device and set ANDROID_SERIAL if needed." >&2
     exit 1
@@ -58,11 +69,40 @@ fi
 
 if [[ "$fixture_profile" == lan ]]; then
     api_level="$("${device[@]}" shell getprop ro.build.version.sdk | tr -d '\r')"
-    if [[ ! "${ANDROID_SERIAL:-}" =~ ^emulator-[0-9]+$ ||
-          "$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" != 1 ||
-          ! "$api_level" =~ ^[0-9]+$ || "$api_level" -lt 34 ]]; then
+    qemu="$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')"
+    if [[ ! "$api_level" =~ ^[0-9]+$ ]]; then
+        echo "Could not read the selected device's Android API level." >&2
+        exit 2
+    fi
+    if [[ -n "$lan_address" ]]; then
+        if [[ "$ANDROID_SERIAL" =~ ^emulator-[0-9]+$ || "$qemu" == 1 ]]; then
+            echo "Select a dedicated physical handset for the Wi-Fi discovery journey." >&2
+            exit 2
+        fi
+        if ! command -v dns-sd >/dev/null; then
+            echo "The Wi-Fi discovery journey needs the host dns-sd proxy registration command." >&2
+            exit 2
+        fi
+        if ! lan_address="$(PYTHONPATH="$ROOT/android/e2e" python3 -B -c \
+            'from sys import argv; from v2_fixture import lan_address; print(lan_address(argv[1]))' "$lan_address")" ||
+            [[ "$lan_address" == 127.0.0.1 ]]; then
+            echo "Set ANDROID_E2E_LAN_ADDRESS to the host's private IPv4 address on the test Wi-Fi." >&2
+            exit 2
+        fi
+        discovery_method=discoversOnWifiAndConnectsToTheAdvertisedEndpoint
+        if [[ -n "${2:-}" && "$2" != "$discovery_method" ]]; then
+            echo "The Wi-Fi discovery journey runs $discovery_method." >&2
+            exit 2
+        fi
+    elif [[ ! "$ANDROID_SERIAL" =~ ^emulator-[0-9]+$ || "$qemu" != 1 || "$api_level" -lt 34 ]]; then
         echo "Select a dedicated local Android API 34 or newer emulator with ANDROID_SERIAL for the discovery journey." >&2
         exit 1
+    else
+        discovery_method=discoversBothServiceTypesAndConnectsToTheAdvertisedEndpoint
+        if [[ -n "${2:-}" && "$2" != "$discovery_method" ]]; then
+            echo "The emulator discovery journey runs $discovery_method." >&2
+            exit 2
+        fi
     fi
 fi
 
@@ -153,6 +193,7 @@ restore_usability_settings() {
 }
 
 fixture_pid=
+advertiser_pid=
 device_port=
 second_device_port=
 recorder_bridge_pid=
@@ -176,7 +217,7 @@ cleanup() {
         fi
         wait "$recorder_bridge_pid" 2>/dev/null || true
         if ! "${device[@]}" pull "$recording_path" "$results/screen.mp4"; then
-            echo "Could not save the emulator recording. See $results/recorder.log." >&2
+            echo "Could not save the device recording. See $results/recorder.log." >&2
         fi
         "${device[@]}" shell rm -f "$recording_path" >/dev/null 2>&1 || true
     fi
@@ -186,9 +227,16 @@ cleanup() {
     if [[ -n "$second_device_port" ]]; then
         "${device[@]}" reverse --remove "tcp:$second_device_port" >/dev/null 2>&1 || true
     fi
+    if [[ -n "$advertiser_pid" ]]; then
+        kill "$advertiser_pid" 2>/dev/null || true
+        wait "$advertiser_pid" 2>/dev/null || true
+    fi
     if [[ -n "$fixture_pid" ]]; then
         kill "$fixture_pid" 2>/dev/null || true
         wait "$fixture_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$lan_address" ]]; then
+        rm -f "$results/connections"
     fi
     exit "$status"
 }
@@ -224,7 +272,7 @@ if [[ "$mode" == mock ]]; then
     password=fixture
 elif [[ "$mode" == v2 ]]; then
     fixture_command=(python3 "$ROOT/android/e2e/v2_fixture.py" "$v2_daemon" "$results" --profile "$fixture_profile")
-    if [[ "$fixture_profile" == lan ]]; then fixture_command+=(--lan-address 127.0.0.1); fi
+    if [[ "$fixture_profile" == lan ]]; then fixture_command+=(--lan-address "${lan_address:-127.0.0.1}"); fi
     if [[ -n "$v2_candidate_config" ]]; then fixture_command+=(--candidate-config "$v2_candidate_config"); fi
     "${fixture_command[@]}" >"$results/backend.log" 2>&1 &
     fixture_pid=$!
@@ -260,7 +308,19 @@ reverse_port() {
 }
 
 second_url=
-if [[ "$mode" == v2 && "${ANDROID_E2E_ADB_REVERSE:-0}" != 1 &&
+if [[ -n "$lan_address" ]]; then
+    base_url="http://$lan_address:$host_port"
+    lan_details="$(python3 - "$results/v2-fixture.json" <<'PYDATA'
+import json
+import sys
+from pathlib import Path
+
+lan = json.loads(Path(sys.argv[1]).read_bytes())["lan"]
+print(lan["service_name"], lan["service_type"], lan["session_id"], sep="\t")
+PYDATA
+)"
+    IFS=$'\t' read -r lan_service_name lan_service_type lan_session_id <<< "$lan_details"
+elif [[ "$mode" == v2 && "${ANDROID_E2E_ADB_REVERSE:-0}" != 1 &&
       "$("${device[@]}" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
     # The Android emulator exposes the host's loopback through this address.
     base_url="http://10.0.2.2:$host_port"
@@ -295,7 +355,8 @@ if [[ "${ANDROID_E2E_RECORD:-0}" == 1 ]]; then
 fi
 
 selector="$TEST_NAMESPACE.$test_class"
-if [[ -n "${2:-}" ]]; then selector="$selector#$2"; fi
+method="${discovery_method:-${2:-}}"
+if [[ -n "$method" ]]; then selector="$selector#$method"; fi
 # adb passes a single command line to Android's shell. Quote each value for that shell.
 shell_arg() {
     local escaped
@@ -388,7 +449,32 @@ run_instrumentation() {
 
 connection_args="-e username $(shell_arg "$username") -e password $(shell_arg "$password")"
 if [[ "$mode" == v2 ]]; then connection_args+=" -e serverVersion $(shell_arg "$server_version")"; fi
-if [[ "$fixture_profile" == lan ]]; then connection_args+=" -e nativeDiscovery true"; fi
+verify_advertisement() {
+    local target="$1" attempt
+    for ((attempt = 0; attempt < 3; attempt++)); do
+        kill -0 "$advertiser_pid" 2>/dev/null || break
+        if dns-sd -t 2 -L "$lan_service_name" "$lan_service_type" local. > "$results/bonjour-resolve.log" 2>&1 &&
+            grep -Fq "can be reached at $target:$host_port " "$results/bonjour-resolve.log" &&
+            grep -Fq 'path=/' "$results/bonjour-resolve.log" &&
+            dns-sd -t 2 -Q "$target" A IN > "$results/bonjour-address.log" 2>&1 &&
+            awk -v host="$target" -v ip="$lan_address" '$2 == "Add" && $5 == host && $NF == ip {found=1} END {exit !found}' \
+                "$results/bonjour-address.log"; then
+            return 0
+        fi
+    done
+    echo "The host DNS-SD advertisement did not resolve to $base_url. See $results/bonjour*.log." >&2
+    return 1
+}
+if [[ -n "$lan_address" ]]; then
+    lan_target="opcode42-android-$host_port.local."
+    dns-sd -P "$lan_service_name" "$lan_service_type" local. "$host_port" \
+        "$lan_target" "$lan_address" path=/ > "$results/bonjour.log" 2>&1 &
+    advertiser_pid=$!
+    verify_advertisement "$lan_target"
+    connection_args+=" -e lanServiceName $(shell_arg "$lan_service_name") -e lanSessionId $(shell_arg "$lan_session_id")"
+elif [[ "$fixture_profile" == lan ]]; then
+    connection_args+=" -e nativeDiscovery true"
+fi
 if [[ -n "$second_url" ]]; then connection_args+=" -e secondUrl $(shell_arg "$second_url")"; fi
 if [[ "$test_class" == OpenCodeV2PushTest ]]; then
     push_fixture="$(python3 - "$ROOT/conformance/rewrite/fixtures/android-push-v2.4.5.json" <<'PYDATA'
@@ -424,6 +510,34 @@ if [[ "$test_class" == OpenCodeV2UsabilityTest ]]; then
 fi
 run_instrumentation "$selector" "$results/instrumentation.log" "$connection_args"
 instrumentation_finished=1
+
+if [[ -n "$lan_address" ]]; then
+    if ! grep -q '^E2E Verified direct LAN discovery ' "$results/instrumentation.log"; then
+        echo "The APK did not verify direct Wi-Fi discovery. See $results." >&2
+        exit 1
+    fi
+    android_release="$("${device[@]}" shell getprop ro.build.version.release | tr -d '\r')"
+    python3 - "$ROOT" "$results/physical-discovery.json" "$android_release" "$api_level" <<'PYDATA'
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root, evidence, release, api = sys.argv[1:]
+apk = Path(root) / "android/app/build/outputs/apk/debug/app-debug.apk"
+record = {
+    "revision": subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip(),
+    "apk_sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
+    "android_release": release,
+    "api_level": int(api),
+    "journey": "direct-wifi-discovery",
+    "instrumentation": "instrumentation.log",
+    "server": "v2-fixture.json",
+}
+Path(evidence).write_text(json.dumps(record, indent=2) + "\n")
+PYDATA
+fi
 
 if [[ "$test_class" == OpenCodeV2SmokeTest && -z "${2:-}" ]]; then
     # Exercise a fresh app process against the settings saved by the first phase.

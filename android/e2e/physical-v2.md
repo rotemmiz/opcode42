@@ -88,8 +88,24 @@ oc() { curl --fail --silent --show-error --user "opencode:$password" "$@"; }
 Use the host and handset on the same test Wi-Fi network. Set `lan_ip` to the
 host's private IPv4 address on that network. The fixture verifies an
 authenticated OpenCode process and creates **Android V2 LAN discovery fixture**.
-The release rejects `serve --mdns`. On macOS, register the disposable endpoint
-separately through DNS-SD.
+On a macOS test host, run the automated journey with the isolated E2E app ID.
+
+```sh
+ANDROID_SERIAL="$serial" ANDROID_E2E_LAN_ADDRESS="$lan_ip" \
+  ANDROID_E2E_V2_ORACLE="$oracle" ANDROID_E2E_RECORD=1 \
+  scripts/android-e2e.sh v2-discovery
+```
+
+The runner uses the host's DNS-SD proxy because the released OpenCode server
+rejects `serve --mdns`. The test connects over Wi-Fi and verifies the
+advertised address, incorrect and correct passwords, the seeded session,
+and the V2 build badge. Its results include `physical-discovery.json`, the
+instrumentation and DNS-SD logs, the pinned server identity, and the recording.
+The runner stops the advertisement and backend and removes the temporary
+connection file on exit. Repeat with the normal debug APK using the steps
+below when verifying the app ID and build intended for manual signoff.
+
+### Manual verification
 
 ```sh
 start_fixture --profile lan --lan-address "$lan_ip" || exit 1
