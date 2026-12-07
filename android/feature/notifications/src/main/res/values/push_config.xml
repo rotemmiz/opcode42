@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="firebase_project_id" translatable="false"></string>
+    <string name="firebase_application_id" translatable="false"></string>
+    <string name="firebase_api_key" translatable="false"></string>
+    <string name="firebase_messaging_sender_id" translatable="false"></string>
+    <string name="opcode42_push_relay_provision_url" translatable="false" formatted="false"></string>
+</resources>

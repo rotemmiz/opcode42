@@ -161,6 +161,23 @@ jobs:
         run: ./gradlew assembleDebug --no-daemon --stacktrace
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
+      - name: Test Android release push config parser
+        working-directory: .
+        run: python3 -m unittest discover -s scripts -p test_android_release_push_config.py
+      - name: Verify Android release packaging with push configured
+        working-directory: .
+        env:
+          ANDROID_RELEASE_FIREBASE_CONFIG_JSON: >-
+            {"project_info":{"project_number":"123456789012","project_id":"opcode42-fixture-demo"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789012:android:0123456789abcdef012345","android_client_info":{"package_name":"dev.opcode42.app"}},"api_key":[{"current_key":"AIza00000000000000000000000000000000000"}]}],"configuration_version":"1"}
+          ANDROID_RELEASE_PUSH_RELAY_PROVISION_URL: https://push-fixture.invalid/provision?path=a%2Fb&label=one%20two
+        run: |
+          output="$RUNNER_TEMP/android-packaging-check-configured"
+          bash scripts/build-android-release-fixture.sh v0.0.1-ci 1 "$output"
+          python3 scripts/check-android-release-push.py configured "$output/opcode42-android-v0.0.1-ci.apk"
       - name: Verify Android release packaging with a disposable signer
         working-directory: .
-        run: bash scripts/build-android-release-fixture.sh v0.0.1-ci 1 "$RUNNER_TEMP/android-packaging-check"
+        run: |
+          unset ANDROID_RELEASE_FIREBASE_CONFIG_JSON ANDROID_RELEASE_PUSH_RELAY_PROVISION_URL
+          output="$RUNNER_TEMP/android-packaging-check"
+          bash scripts/build-android-release-fixture.sh v0.0.1-ci 1 "$output"
+          python3 scripts/check-android-release-push.py unconfigured "$output/opcode42-android-v0.0.1-ci.apk"

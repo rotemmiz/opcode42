@@ -9,6 +9,7 @@ plugins {
 val e2eBuild = providers.gradleProperty("androidE2e").map(String::toBoolean).orElse(false)
 val releaseVersionName = providers.gradleProperty("androidReleaseVersionName")
 val releaseVersionCode = providers.gradleProperty("androidReleaseVersionCode")
+val releasePushResources = providers.gradleProperty("androidReleasePushResDir")
 
 android {
     namespace = "dev.opcode42.app"
@@ -40,6 +41,8 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+
+    releasePushResources.orNull?.let { sourceSets.getByName("release").res.srcDir(it) }
 
     if (e2eBuild.get()) {
         sourceSets.getByName("debug").java.srcDir("src/e2e/kotlin")

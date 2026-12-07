@@ -8,6 +8,7 @@ build/
 
 # Android local config (machine-specific)
 local.properties
+/app/src/debug/res/values/firebase_config.xml
 
 # IDE
 .idea/
