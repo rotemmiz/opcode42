@@ -33,6 +33,9 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Compile opt-in benchmark drivers
+        run: go test -tags bench -run '^$' ./bench
+
   codegen-fresh:
     # The generated API surface (internal/api/gen/opcode42.gen.go) is committed and
     # used by every build; this job asserts it is reproducible from the vendored
