@@ -38,3 +38,21 @@ The [SDK smoke runner](RELEASED_SDK_SMOKE.md) checks both published SDKs
 against either the pinned release or a local candidate. It covers typed
 authentication, history paging, SDK-side event filtering, and plugin RPC
 across two locations.
+
+## Raw event filters
+
+The event filter runner uses authenticated HTTP subscriptions and compares the
+results with the [released server recording](fixtures/event-filters-v2.4.5.json).
+It checks default SSE message framing, event identity and order, scalar and
+repeated type parameters, invalid query errors, and authentication precedence.
+A separate session's final delete bounds the read on every stream.
+
+```sh
+python3 conformance/rewrite/capture_event_filters.py /path/to/archive /path/to/stock-evidence
+python3 conformance/rewrite/capture_event_filters.py /path/to/daemon /path/to/candidate-evidence \
+  --candidate-config /path/to/daemon.json
+```
+
+Use the [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
+for the candidate. Add `--record` on the pinned archive run to write a fresh
+observation for fixture review.

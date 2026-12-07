@@ -1,0 +1,186 @@
+{
+  "oracle": "v2.4.5",
+  "binary_sha256": "946d56e33f6887931a8b4a77169084ac9efe8da5865d3f4f5b71cfb9f38d726d",
+  "daemon": {
+    "source": "pinned-release",
+    "version": "2.4.5",
+    "arguments": [
+      "serve",
+      "--hostname",
+      "127.0.0.1",
+      "--port",
+      "<port>"
+    ],
+    "readiness": "/api/info"
+  },
+  "probes": [
+    {
+      "name": "anonymous-valid",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=session.deleted",
+      "status": 401,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "UnauthorizedError"
+      },
+      "challenge_scheme": "basic"
+    },
+    {
+      "name": "anonymous-invalid",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=no.such.fixture.event",
+      "status": 401,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "UnauthorizedError"
+      },
+      "challenge_scheme": "basic"
+    },
+    {
+      "name": "unfiltered",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event",
+      "status": 200,
+      "media_type": "text/event-stream",
+      "first_event": "server.connected",
+      "final_marker": {
+        "type": "session.deleted",
+        "sessionID": "ses_fixture_v2_wire_type_filter_end"
+      },
+      "events": [
+        {
+          "type": "session.created",
+          "sequence": 0
+        },
+        {
+          "type": "session.renamed",
+          "sequence": 1
+        },
+        {
+          "type": "session.deleted",
+          "sequence": 2
+        }
+      ]
+    },
+    {
+      "name": "scalar",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=session.deleted",
+      "status": 200,
+      "media_type": "text/event-stream",
+      "first_event": "server.connected",
+      "final_marker": {
+        "type": "session.deleted",
+        "sessionID": "ses_fixture_v2_wire_type_filter_end"
+      },
+      "events": [
+        {
+          "type": "session.deleted",
+          "sequence": 2
+        }
+      ]
+    },
+    {
+      "name": "repeated",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=session.created&types=session.deleted",
+      "status": 200,
+      "media_type": "text/event-stream",
+      "first_event": "server.connected",
+      "final_marker": {
+        "type": "session.deleted",
+        "sessionID": "ses_fixture_v2_wire_type_filter_end"
+      },
+      "events": [
+        {
+          "type": "session.created",
+          "sequence": 0
+        },
+        {
+          "type": "session.deleted",
+          "sequence": 2
+        }
+      ]
+    },
+    {
+      "name": "brackets",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types%5B%5D=session.created&types%5B%5D=session.deleted",
+      "status": 200,
+      "media_type": "text/event-stream",
+      "first_event": "server.connected",
+      "final_marker": {
+        "type": "session.deleted",
+        "sessionID": "ses_fixture_v2_wire_type_filter_end"
+      },
+      "events": [
+        {
+          "type": "session.created",
+          "sequence": 0
+        },
+        {
+          "type": "session.renamed",
+          "sequence": 1
+        },
+        {
+          "type": "session.deleted",
+          "sequence": 2
+        }
+      ]
+    },
+    {
+      "name": "comma",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=session.created%2Csession.deleted",
+      "status": 400,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "InvalidRequestError",
+        "kind": "Query"
+      }
+    },
+    {
+      "name": "unknown",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=no.such.fixture.event",
+      "status": 400,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "InvalidRequestError",
+        "kind": "Query"
+      }
+    },
+    {
+      "name": "empty",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=",
+      "status": 400,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "InvalidRequestError",
+        "kind": "Query"
+      }
+    },
+    {
+      "name": "mixed",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=session.created&types=no.such.fixture.event",
+      "status": 400,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "InvalidRequestError",
+        "kind": "Query"
+      }
+    }
+  ]
+}
