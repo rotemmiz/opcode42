@@ -70,14 +70,22 @@ class SignedReleaseV2Probe {
     private fun click(label: String) = click(text(label))
 
     private fun openRail() {
-        // The drawer may expose its other controls before it finishes sliding in.
         val open = resource("session-archive-toggle").enabled(true)
-        if (findFresh(open, 750) != null) return
-        repeat(3) {
-            click(description("Navigation menu"))
-            if (findFresh(open, 2_000) != null) return
-        }
-        find(open)
+        val menu = description("Navigation menu").enabled(true)
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        // An in-flight drawer animation can hide both controls until it settles.
+        do {
+            if (findFresh(open, 0) != null) return
+            val opener = findFresh(menu, 0) ?: continue
+            try {
+                opener.click()
+            } catch (_: StaleObjectException) {
+                continue
+            }
+            find(open)
+            return
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("The signed release did not show the sessions rail or its navigation control")
     }
 
     private fun reveal(selector: BySelector, list: String, heading: Direction): UiObject2 {
@@ -119,7 +127,7 @@ class SignedReleaseV2Probe {
         openRail()
         click("All projects")
         click("primary-project")
-        openRail()
+        // Picking a project from the draft leaves the existing rail open.
         find(text("primary-project"))
         find(text("Primary V2 session 20"))
         reveal(text("Load more sessions"), "session-list", Direction.DOWN).click()
