@@ -72,6 +72,10 @@ jobs:
         run: |
           python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
             "$RUNNER_TEMP/v2-persistent-restart"
+      - name: Verify unattended automations on pinned OpenCode V2
+        run: |
+          python3 conformance/rewrite/capture_v2_automations.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            "$RUNNER_TEMP/v2-automations"
       - name: Prepare Bun for unchanged V2 plugin fixtures
         run: |
           npm install --prefix "$RUNNER_TEMP/opencode-v2-bun" --no-audit --no-fund bun@1.4.4
@@ -93,6 +97,13 @@ jobs:
         with:
           name: v2-persistent-restart
           path: ${{ runner.temp }}/v2-persistent-restart/
+          if-no-files-found: ignore
+      - name: Upload V2 automation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-automations
+          path: ${{ runner.temp }}/v2-automations/**/evidence.json
           if-no-files-found: ignore
       - name: Upload V2 full-install component evidence
         if: always()

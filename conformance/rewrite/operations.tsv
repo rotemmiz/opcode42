@@ -20,13 +20,13 @@ v2.4.5	experimental.artifacts.delete	DELETE	/api/experimental/artifacts/{artifac
 v2.4.5	experimental.artifacts.get	GET	/api/experimental/artifacts/{artifactID}	Extended services	experimental	200,400,401,403,404,503			v2-listener-pending
 v2.4.5	experimental.artifacts.update	PATCH	/api/experimental/artifacts/{artifactID}	Extended services	experimental	200,400,401,403,404,503			v2-listener-pending
 v2.4.5	experimental.artifacts.view	GET	/api/experimental/artifacts/{artifactID}/view/*	Extended services	experimental	200,400,401,403,404,503			v2-listener-pending
-v2.4.5	experimental.automation.list	GET	/api/experimental/automation	Extended services	experimental	200,400,401,403,404			v2-listener-pending
-v2.4.5	experimental.automation.create	POST	/api/experimental/automation	Extended services	experimental	200,400,401,403,404			v2-listener-pending
-v2.4.5	experimental.automation.delete	DELETE	/api/experimental/automation/{automationID}	Extended services	experimental	204,400,401,403,404			v2-listener-pending
-v2.4.5	experimental.automation.get	GET	/api/experimental/automation/{automationID}	Extended services	experimental	200,400,401,403,404			v2-listener-pending
-v2.4.5	experimental.automation.pause	POST	/api/experimental/automation/{automationID}/pause	Extended services	experimental	200,400,401,403,404			v2-listener-pending
-v2.4.5	experimental.automation.resume	POST	/api/experimental/automation/{automationID}/resume	Extended services	experimental	200,400,401,403,404			v2-listener-pending
-v2.4.5	experimental.automation.run	POST	/api/experimental/automation/{automationID}/run	Extended services	experimental	200,400,401,403,404			v2-listener-pending
+v2.4.5	experimental.automation.list	GET	/api/experimental/automation	Extended services	experimental	200,400,401,403,404		fixtures/v2-automations-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.automation.create	POST	/api/experimental/automation	Extended services	experimental	200,400,401,403,404		fixtures/v2-automations-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.automation.delete	DELETE	/api/experimental/automation/{automationID}	Extended services	experimental	204,400,401,403,404		fixtures/v2-automations-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.automation.get	GET	/api/experimental/automation/{automationID}	Extended services	experimental	200,400,401,403,404		fixtures/v2-automations-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.automation.pause	POST	/api/experimental/automation/{automationID}/pause	Extended services	experimental	200,400,401,403,404		fixtures/v2-automations-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.automation.resume	POST	/api/experimental/automation/{automationID}/resume	Extended services	experimental	200,400,401,403,404		fixtures/v2-automations-v2.4.5.json	v2-listener-pending
+v2.4.5	experimental.automation.run	POST	/api/experimental/automation/{automationID}/run	Extended services	experimental	200,400,401,403,404		fixtures/v2-automations-v2.4.5.json	v2-listener-pending
 v2.4.5	experimental.blob.list	GET	/api/experimental/blob	Extended services	experimental	200,400,401			v2-listener-pending
 v2.4.5	experimental.blob.create	POST	/api/experimental/blob	Extended services	experimental	200,400,401,404,503			v2-listener-pending
 v2.4.5	experimental.blob.remove	DELETE	/api/experimental/blob/{blobID}	Extended services	experimental	204,400,401,404			v2-listener-pending
@@ -147,7 +147,7 @@ v2.4.5	pty.connect.token	POST	/api/pty/{ptyID}/connect-token	Terminal	standard	2
 v2.4.5	reference.list	GET	/api/reference	Workspace	standard	200,400,401,404			v2-listener-pending
 v2.4.5	rpc.call	POST	/api/rpc/{rpcID}/{method}	Plugins	standard	200,400,401,404,500			v2-listener-pending
 v2.4.5	session.list	GET	/api/session	Sessions	standard	200,400,401		fixtures/v2.4.5.json	v2-listener-pending
-v2.4.5	session.create	POST	/api/session	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json,fixtures/v2-crash-restart-v2.4.5.json,fixtures/v2-persistent-restart-v2.4.5.json,fixtures/v2.4.5.json	v2-listener-pending
+v2.4.5	session.create	POST	/api/session	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json,fixtures/v2-automations-v2.4.5.json,fixtures/v2-crash-restart-v2.4.5.json,fixtures/v2-persistent-restart-v2.4.5.json,fixtures/v2.4.5.json	v2-listener-pending
 v2.4.5	session.active	GET	/api/session/active	Sessions	standard	200,400,401		fixtures/v2-crash-restart-v2.4.5.json	v2-listener-pending
 v2.4.5	session.remove	DELETE	/api/session/{sessionID}	Sessions	standard	204,400,401,404			v2-listener-pending
 v2.4.5	session.get	GET	/api/session/{sessionID}	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json,fixtures/v2-crash-restart-v2.4.5.json	v2-listener-pending
