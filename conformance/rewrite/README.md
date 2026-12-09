@@ -71,6 +71,20 @@ python3 -B conformance/rewrite/v2_project_catalog_fixture.py \
   --output /path/to/project-catalog-evidence.json
 ```
 
+## Session reads
+
+The session fixture uses the same launch settings and disposable seeded data
+on both daemons. It verifies session detail, idle status, both page directions,
+timestamp ties, cursor-only limits, and project and directory filters. The Go
+test exercises in-flight and canceled runs against the shared registry.
+
+```sh
+python3 -B conformance/rewrite/v2_session_reads_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/session-reads-evidence.json
+```
+
 ## Server plugin feasibility
 
 The [server plugin probe](../../packages/opcode42-plugin-host/v2-probe/README.md)

@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/auth"
+	"github.com/rotemmiz/opcode42/internal/engine/runstate"
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/serverv2"
+	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/storage"
 )
 
@@ -65,6 +67,8 @@ func runV2(opts options) error {
 		Cwd:      cwd,
 		Address:  ln.Addr().(*net.TCPAddr),
 		Projects: project.NewCatalog(db),
+		Sessions: session.NewStore(db),
+		Runs:     runstate.New(),
 	})
 	if err != nil {
 		return err

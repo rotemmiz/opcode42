@@ -14,12 +14,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/rotemmiz/opcode42/internal/auth"
+	"github.com/rotemmiz/opcode42/internal/engine/runstate"
 	"github.com/rotemmiz/opcode42/internal/project"
+	"github.com/rotemmiz/opcode42/internal/session"
 )
 
 // Options provides the daemon identity and the listener's actual bound address.
@@ -29,6 +32,8 @@ type Options struct {
 	Cwd      string
 	Address  *net.TCPAddr
 	Projects *project.Catalog
+	Sessions *session.Store
+	Runs     *runstate.RunState
 }
 
 type serverInfo struct {
@@ -45,6 +50,9 @@ type serverInfo struct {
 func New(opts Options) (http.Handler, error) {
 	if opts.Projects == nil {
 		return nil, errors.New("V2 project catalog is required")
+	}
+	if opts.Sessions == nil || opts.Runs == nil {
+		return nil, errors.New("V2 session store and run registry are required")
 	}
 	tmp := filepath.Join(os.TempDir(), "opencode")
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
@@ -63,7 +71,7 @@ func New(opts Options) (http.Handler, error) {
 	info := serverInfo{Version: opts.Version, PID: os.Getpid(), Hostname: hostname}
 	info.Paths.Tmp = realTmp
 	mux := chi.NewRouter()
-	mux.Use(middleware.StripSlashes, middleware.GetHead)
+	mux.Use(routeEscapedPath, middleware.GetHead)
 	mux.NotFound(notFound)
 	mux.MethodNotAllowed(notFound)
 	mux.Get("/api/info", func(w http.ResponseWriter, _ *http.Request) {
@@ -73,10 +81,24 @@ func New(opts Options) (http.Handler, error) {
 	})
 	mux.Get("/api/location", locationHandler(opts.Cwd, opts.Projects))
 	mux.Get("/api/project", projectListHandler(opts.Projects))
+	mux.Get("/api/session", sessionListHandler(opts.Sessions))
+	mux.Get("/api/session/active", sessionActiveHandler(opts.Runs))
+	mux.Get("/api/session/{sessionID}", sessionGetHandler(opts.Sessions))
 	return authorize(opts.Auth, mux), nil
 }
 
 func notFound(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }
+
+func routeEscapedPath(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.EscapedPath()
+		if len(path) > 1 {
+			path = strings.TrimSuffix(path, "/")
+		}
+		chi.RouteContext(r.Context()).RoutePath = path
+		next.ServeHTTP(w, r)
+	})
+}
 
 func connectionURLs(bound *net.TCPAddr) []string {
 	if !bound.IP.IsUnspecified() {
@@ -136,6 +158,18 @@ func authorize(config auth.Config, next http.Handler) http.Handler {
 type apiError struct {
 	Tag     string `json:"_tag"`
 	Message string `json:"message"`
+}
+
+type invalidRequestError struct {
+	apiError
+	Kind string `json:"kind"`
+}
+
+func invalidRequest(kind, key, reason string) *invalidRequestError {
+	return &invalidRequestError{
+		apiError: apiError{Tag: "InvalidRequestError", Message: fmt.Sprintf("%s\n  at [%q]", reason, key)},
+		Kind:     kind,
+	}
 }
 
 type unexpectedError struct {
