@@ -101,6 +101,20 @@ jobs:
           name: v2-project-catalog-evidence
           path: ${{ runner.temp }}/v2-project-catalog-evidence.json
           if-no-files-found: ignore
+      - name: Compare Go session reads with pinned OpenCode V2
+        run: |
+          python3 -B conformance/rewrite/v2_session_reads_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-session-reads-evidence.json"
+      - name: Upload V2 session reads evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-session-reads-evidence
+          path: ${{ runner.temp }}/v2-session-reads-evidence.json
+          if-no-files-found: ignore
       - name: Verify persistent PTY handoff on pinned OpenCode V2
         run: |
           python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \

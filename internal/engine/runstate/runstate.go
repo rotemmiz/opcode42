@@ -113,6 +113,18 @@ func (rs *RunState) Busy(sessionID string) bool {
 	return ok
 }
 
+// ActiveSessions returns a snapshot of the session IDs with in-flight runs.
+func (rs *RunState) ActiveSessions() []string {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+
+	ids := make([]string, 0, len(rs.active))
+	for id := range rs.active {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 // AssertNotBusy returns a *BusyError if the session is already running.
 func (rs *RunState) AssertNotBusy(sessionID string) error {
 	if rs.Busy(sessionID) {
