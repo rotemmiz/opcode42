@@ -281,6 +281,9 @@ func (m Model) openPeekPath(path string, lineHint int) (Model, tea.Cmd) {
 	if lineHint > 0 {
 		m = m.fireGhostCursor(path, lineHint)
 	}
+	if m.nativeMode {
+		return m, m.requestNativePeek(path)
+	}
 	return m, fetchPeekPathCmd(m.ctx, m.client, path)
 }
 
@@ -327,8 +330,15 @@ func (m Model) scheduleMentionPeek() (Model, tea.Cmd) {
 	if path == "" || path == m.acPeekPath {
 		return m, nil
 	}
+	if m.nativeMode && (m.width < 100 || m.peek.layout == peekLayoutBottom) {
+		return m, nil
+	}
 	m.acPeekPath = path
-	return m.openPeekPath(path, 0)
+	next, cmd := m.openPeekPath(path, 0)
+	if m.nativeMode {
+		next.peek.focused = false
+	}
+	return next, cmd
 }
 
 // openPeekFromContextModel opens peek from pending image, last tool path,
@@ -339,6 +349,9 @@ func (m Model) openPeekFromContextModel() (Model, tea.Cmd) {
 		if strings.HasPrefix(f.Mime, "image/") {
 			return m.openPeekDataURL(f.Filename, f.Mime, f.URL), nil
 		}
+	}
+	if len(m.nativeMentions) > 0 {
+		return m.openPeekPath(m.nativeMentions[len(m.nativeMentions)-1].file, 0)
 	}
 	if _, _, body := m.latestToolStage(); body != "" && !strings.ContainsAny(body, " \t") {
 		return m.openPeekPath(body, 0)

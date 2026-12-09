@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/rotemmiz/opcode42/internal/tui/theme"
 )
@@ -20,8 +21,8 @@ const (
 	// diffSplitMinStream is the stream/content width threshold for inline
 	// chat diffs (opencode Edit view: ctx.width > 120).
 	diffSplitMinStream = 120
-	// splitGutterWidth is digits + space for one side's line number.
-	splitGutterWidth = 5
+	// splitMinNumberWidth is the minimum line-number width in either half.
+	splitMinNumberWidth = 4
 	// splitSep is the column between left and right panes.
 	splitSep = "│"
 )
@@ -189,32 +190,51 @@ func renderSplitRows(rows []splitRow, filename string, p theme.Palette, width in
 	if len(rows) == 0 {
 		return ""
 	}
-	// left | right — sep is 1 col; leftover col goes to the right pane.
-	leftW := (width - 1) / 2
-	rightW := width - 1 - leftW
-	if leftW < 10 || rightW < 10 {
+	layout := newSplitLayout(rows, width)
+	if layout.left < 10 || layout.right < 10 {
 		return renderUnifiedDiff(rebuildUnifiedFromSplit(rows), filename, p, width)
 	}
 
 	out := make([]string, 0, len(rows))
-	for _, r := range rows {
-		if r.hunk {
-			out = append(out, padRow(
-				lipgloss.NewStyle().Foreground(p.Diff.HunkHeader).Background(p.Diff.ContextBg).
-					Render(truncate(r.hunkText, width)),
-				width, p.Diff.ContextBg))
-			continue
-		}
-		left := renderSplitHalf(p, r.oldNum, r.oldText, r.oldKind, leftW, filename)
-		right := renderSplitHalf(p, r.newNum, r.newText, r.newKind, rightW, filename)
-		sep := lipgloss.NewStyle().Foreground(p.BorderSoft).Background(p.Diff.ContextBg).Render(splitSep)
-		out = append(out, left+sep+right)
+	for _, row := range rows {
+		out = append(out, layout.renderRow(row, filename, p))
 	}
 	return strings.Join(out, "\n")
 }
 
+type splitLayout struct {
+	left, right, numberWidth int
+}
+
+func newSplitLayout(rows []splitRow, width int) splitLayout {
+	// The separator takes one cell. The right half gets any extra column.
+	left := (width - 1) / 2
+	right := width - 1 - left
+	largest := 0
+	for _, row := range rows {
+		largest = max(largest, row.oldNum, row.newNum)
+	}
+	// Use the same gutter throughout the patch, including when the reviewer
+	// scrolls. Leave room for the gutter space, sign and at least one code cell.
+	numberWidth := min(max(splitMinNumberWidth, len(strconv.Itoa(largest))), left-3)
+	return splitLayout{left: left, right: right, numberWidth: numberWidth}
+}
+
+func (layout splitLayout) renderRow(row splitRow, filename string, p theme.Palette) string {
+	if row.hunk {
+		width := layout.left + 1 + layout.right
+		header := lipgloss.NewStyle().Foreground(p.Diff.HunkHeader).Background(p.Diff.ContextBg).
+			Render(truncate(row.hunkText, width))
+		return padRow(header, width, p.Diff.ContextBg)
+	}
+	left := renderSplitHalf(p, row.oldNum, row.oldText, row.oldKind, layout.left, layout.numberWidth, filename)
+	right := renderSplitHalf(p, row.newNum, row.newText, row.newKind, layout.right, layout.numberWidth, filename)
+	sep := lipgloss.NewStyle().Foreground(p.BorderSoft).Background(p.Diff.ContextBg).Render(splitSep)
+	return left + sep + right
+}
+
 // renderSplitHalf paints one side: "NNNN ±code…" padded to width.
-func renderSplitHalf(p theme.Palette, num int, text string, kind diffLineKind, width int, filename string) string {
+func renderSplitHalf(p theme.Palette, num int, text string, kind diffLineKind, width, numberWidth int, filename string) string {
 	var bg, signFg theme.Color
 	sign := " "
 	switch kind {
@@ -226,24 +246,21 @@ func renderSplitHalf(p theme.Palette, num int, text string, kind diffLineKind, w
 		bg, signFg = p.Diff.ContextBg, p.FgDim
 	}
 
-	numStr := strings.Repeat(" ", splitGutterWidth-1)
+	numStr := ""
 	if num > 0 {
-		numStr = padLeft(strconv.Itoa(num), splitGutterWidth-1)
+		numStr = truncate(strconv.Itoa(num), numberWidth)
 	}
-	gutter := lipgloss.NewStyle().Foreground(p.Diff.LineNumber).Background(bg).Render(numStr + " ")
+	gutter := lipgloss.NewStyle().Foreground(p.Diff.LineNumber).Background(bg).
+		Render(padLeft(numStr, numberWidth) + " ")
 	signCell := lipgloss.NewStyle().Foreground(signFg).Background(bg).Render(sign)
 
-	codeW := width - splitGutterWidth - 1
-	if codeW < 1 {
-		codeW = 1
-	}
-	code := highlightCodeBg(truncate(text, codeW), filename, p, bg)
-	if lipgloss.Width(code) < codeW {
-		code = padRow(code, codeW, bg)
-	} else {
-		code = lipgloss.NewStyle().MaxWidth(codeW).Background(bg).Render(code)
-	}
-	return padRow(gutter+signCell+code, width, bg)
+	codeWidth := width - numberWidth - 2
+	text = strings.ReplaceAll(text, "\t", "    ")
+	code := highlightCodeBg(truncate(text, codeWidth), filename, p, bg)
+	// Some syntax tokens carry a lexer-added newline even for a single
+	// input line. Keep the related ANSI styling and fit the result to one row.
+	code = strings.ReplaceAll(code, "\n", "")
+	return gutter + signCell + padRow(ansi.Truncate(code, codeWidth, ""), codeWidth, bg)
 }
 
 // rebuildUnifiedFromSplit is a last-resort fallback when the pane is too

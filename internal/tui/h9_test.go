@@ -1,9 +1,6 @@
 package tui
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // Tests for plan 08f H9 (DialogMessage + DialogForkFromTimeline).
 
@@ -32,8 +29,8 @@ func TestH9_MessageActions_RevertCopyFork(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("Copy should dispatch copyClipboardCmd")
 	}
-	if !strings.Contains(next.(Model).status, "copied") {
-		t.Fatalf("status=%q", next.(Model).status)
+	if next.(Model).modal != modalNone {
+		t.Fatal("Copy should close message actions")
 	}
 
 	// Fork

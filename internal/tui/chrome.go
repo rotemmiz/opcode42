@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/rotemmiz/opcode42/internal/tui/theme"
 )
@@ -45,14 +46,10 @@ func (m Model) currentSession() *Session {
 //     — tui/component/prompt/index.tsx:1442-1444 (Locale.titlecase(agent().name)).
 //
 // Opcode42 follows the full-TUI convention: the active agent Title-cased when
-// set (falling back to "Build"), "Shell" when the composer is in `!` shell mode,
-// and "Exit" while the two-press ctrl+c guard is armed. The chip's foreground
-// color (modeColor below) carries the mode semantic; the chip background is a
-// neutral lift (BgSel).
+// set (falling back to "Build"), "Shell" when the composer is in `!` shell mode.
+// The two-press ctrl+c exit guard does not rename/recolor the mode chip (no
+// red "Exit"); the under-box hint row shows "press ctrl+c again to exit".
 func (m Model) modeName() string {
-	if m.exiting {
-		return "Exit"
-	}
 	if m.shellMode {
 		return "Shell"
 	}
@@ -62,13 +59,10 @@ func (m Model) modeName() string {
 	return "Build"
 }
 
-// modeColor is the status-bar chip foreground for the current mode, mirroring
-// opencode's modeColor memo (footer.view.tsx:391-401): error/red for exit,
-// warning/amber for shell, highlight/blue for build.
+// modeColor is the status-bar chip foreground for the current mode:
+// warning/amber for shell, highlight/blue for build. The ctrl+c exit guard
+// does not recolor the chip (no red "Exit").
 func (m Model) modeColor(p theme.Palette) theme.Color {
-	if m.exiting {
-		return p.Red
-	}
 	if m.shellMode {
 		return p.Amber
 	}
@@ -334,25 +328,31 @@ func (m Model) sidebarView() string {
 
 	body := b.String()
 
-	// Footer pinned to the bottom: cwd + branch (wrapped, no ellipsis), then
-	// green • Opcode42 version (opencode sidebar footer.tsx:67-77; plan 08h H3).
-	// Trailing blank lifts the block off the terminal floor inside the padded panel.
+	// Footer pinned to the bottom: cwd:branch (wrapped, no ellipsis), then
+	// green • Opcode42 version (opencode sidebar footer.tsx:67-77; plan 08h H3 /
+	// plan 08c `~/path:branch`). Trailing blank lifts the block off the
+	// terminal floor inside the padded panel.
 	var foot strings.Builder
 	if dir != "" {
 		cwd := collapseHome(dir)
-		// Wrap path and branch separately so long repos stay readable — never
-		// truncate with "…" (sidebar has vertical room; stream wrap rule).
-		foot.WriteString(faint.Width(sidebarContentWidth).Render(cwd) + "\n")
+		line := cwd
 		if br := gitBranch(dir); br != "" {
-			foot.WriteString(dim.Width(sidebarContentWidth).Render(br) + "\n")
+			line = cwd + ":" + br
 		}
+		// Soft-wrap the combined path:branch so long repos stay readable —
+		// never truncate with "…" (sidebar has vertical room; stream wrap rule).
+		foot.WriteString(faint.Width(sidebarContentWidth).Render(line) + "\n")
 	}
 	dot := s.InkOn(s.P.Green, panelBg).Render("•")
 	// Space + label must own panelBg; an unstyled " " becomes stream-Bg white
 	// on the light sidebar (same for Bold — rebuild from InkOn so Bg sticks).
+	build := m.renderNativeBuildBadge(panelBg)
+	if build == "" {
+		build = faint.Render(" dev")
+	}
 	foot.WriteString(dot + s.SpaceOn(panelBg) +
 		s.InkOn(s.P.Fg, panelBg).Bold(true).Render("Opcode42") +
-		faint.Render(" dev") + "\n")
+		build + "\n")
 
 	pad := m.height - lipgloss.Height(body) - lipgloss.Height(foot.String())
 	if pad < 0 {
@@ -482,20 +482,10 @@ func humanInt(n int) string {
 }
 
 func truncate(s string, n int) string {
-	if n <= 0 { // no room — drop it rather than overflow the column
+	if n <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= n {
-		return s
-	}
-	if n == 1 {
-		return "…"
-	}
-	r := []rune(s)
-	if len(r) > n-1 {
-		r = r[:n-1]
-	}
-	return string(r) + "…"
+	return ansi.Truncate(s, n, "…")
 }
 
 // padRight left-aligns s in a field of width by right-padding with spaces.

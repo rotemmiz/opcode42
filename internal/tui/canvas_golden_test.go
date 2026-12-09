@@ -111,12 +111,12 @@ func TestCanvas_Golden_Splash(t *testing.T) {
 // geometry or content surfaces as a golden mismatch. termDark is pinned (see
 // TestCanvas_Golden_Splash for rationale).
 func TestCanvas_Golden_Session(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_golden"})
+	m := New(Config{URL: "http://x", SessionID: "ses_golden", Directory: "/Users/rotemmiz/git/opcode42_1"})
 	m.termDark = true
 	m.screen = ScreenSession
 	m.width, m.height = 100, 60
 	m = m.applyThemeByName("opcode42-dark")
-	m.store.sessions = []Session{{ID: "ses_golden", Title: "Golden session"}}
+	m.store.sessions = []Session{{ID: "ses_golden", Title: "Golden session", Directory: "/Users/rotemmiz/git/opcode42_1"}}
 	m.store.messages["ses_golden"] = []Message{
 		{ID: "msg_u1", SessionID: "ses_golden", Role: "user"},
 		{ID: "msg_a1", SessionID: "ses_golden", Role: "assistant"},

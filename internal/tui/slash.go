@@ -51,6 +51,18 @@ var builtinCommands = []slashItem{
 	{name: "/docs", desc: "Open documentation in the browser", kind: slashBuiltin},
 }
 
+var persistentTerminalCommands = []slashItem{
+	{name: "/persistent-terminal", desc: "Open the session’s persistent terminal", kind: slashBuiltin},
+	{name: "/detach-terminal", desc: "Detach from the persistent terminal", kind: slashBuiltin},
+	{name: "/takeover-terminal", desc: "Take control of the persistent terminal", kind: slashBuiltin},
+	{name: "/close-persistent-terminal", desc: "Remove the persistent terminal", kind: slashBuiltin},
+}
+
+var nativeWorkspaceCommands = []slashItem{
+	{name: "/workspaces", desc: "Choose a project or worktree", kind: slashBuiltin},
+	{name: "/inbox", desc: "Manage queued session requests", kind: slashBuiltin},
+}
+
 // acMode is what the composer popup is completing.
 type acMode int
 
@@ -135,10 +147,10 @@ func createSessionForCommandCmd(ctx context.Context, c *opcode42client.Opcode42C
 
 // filterSlash returns the built-in + daemon commands whose name (minus the
 // leading slash) starts with q, built-ins first.
-func filterSlash(q string, daemon []slashItem) []slashItem {
+func filterSlash(q string, daemon []slashItem, available ...slashItem) []slashItem {
 	q = strings.ToLower(q)
 	var out []slashItem
-	for _, group := range [][]slashItem{builtinCommands, daemon} {
+	for _, group := range [][]slashItem{builtinCommands, available, daemon} {
 		for _, it := range group {
 			if strings.HasPrefix(strings.ToLower(it.name[1:]), q) {
 				out = append(out, it)
@@ -169,7 +181,14 @@ func (m Model) refreshAutocomplete() (Model, tea.Cmd) {
 		if i := strings.IndexAny(q, " \t"); i >= 0 {
 			q = q[:i] // only the command word filters; args come after a space
 		}
-		if items := filterSlash(q, m.commands); len(items) > 0 {
+		var available []slashItem
+		if m.nativeMode {
+			available = append(available, nativeWorkspaceCommands...)
+		}
+		if m.nativePersistentPTYAvailable {
+			available = append(available, persistentTerminalCommands...)
+		}
+		if items := filterSlash(q, m.commands, available...); len(items) > 0 {
 			if len(items) > maxSlashRows {
 				items = items[:maxSlashRows]
 			}
@@ -183,6 +202,9 @@ func (m Model) refreshAutocomplete() (Model, tea.Cmd) {
 	// filesFoundMsg opens/closes it when the search returns.
 	if q, ok := mentionQuery(v); ok {
 		m.ac = autocomplete{open: m.ac.mode == acMention && len(m.ac.files) > 0, mode: acMention, files: m.ac.files, sel: clampSel(m.ac.sel, len(m.ac.files))}
+		if m.nativeMode {
+			return m, m.requestNativeFiles(q)
+		}
 		return m, findFilesCmd(m.ctx, m.client, q, m.mcpResources)
 	}
 
@@ -306,6 +328,9 @@ func (m Model) acceptSlash() (tea.Model, tea.Cmd) {
 	}
 	it := m.ac.items[m.ac.sel]
 	args := slashArguments(m.input.Value())
+	if m.nativeMode && it.kind == slashDaemon {
+		return m.submitNativeCommand(it.name[1:], args)
+	}
 	m.ac = autocomplete{}
 	m.input.SetValue("")
 	m = m.resizeComposer()
@@ -313,16 +338,19 @@ func (m Model) acceptSlash() (tea.Model, tea.Cmd) {
 	if it.kind == slashBuiltin {
 		switch it.name {
 		case "/new":
-			return m, newSessionCmd(m.ctx, m.client)
+			return m, m.createSession()
 		case "/sessions":
 			m = m.openModal(modalSessions, 0)
+			if m.nativeMode {
+				return m, nil
+			}
 			return m, loadSessionsCmd(m.ctx, m.client)
 		case "/models":
 			m = m.openModal(modalModels, m.modelSelIndex())
-			return m, loadProvidersCmd(m.ctx, m.client)
+			return m, m.requestModels()
 		case "/agents":
 			m = m.openModal(modalAgents, m.agentSelIndex())
-			return m, loadAgentsCmd(m.ctx, m.client)
+			return m, m.requestAgents()
 		case "/themes":
 			m = m.openModal(modalThemes, m.themeSelIndex())
 			return m, nil
@@ -333,6 +361,18 @@ func (m Model) acceptSlash() (tea.Model, tea.Cmd) {
 			return m.openDiff()
 		case "/terminal":
 			return m.focusOrOpenPTY()
+		case "/workspaces":
+			return m.openNativeWorkspacePicker()
+		case "/inbox":
+			return m.openNativeInbox()
+		case "/persistent-terminal":
+			return m.openPersistentPTY()
+		case "/detach-terminal":
+			return m.detachPersistentPTY()
+		case "/takeover-terminal":
+			return m.takeoverPersistentPTY()
+		case "/close-persistent-terminal":
+			return m.deletePersistentPTY()
 		case "/variant":
 			m = m.openModal(modalVariant, m.variantSelIndex())
 			return m, nil

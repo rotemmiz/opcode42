@@ -10,6 +10,7 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/mdns"
 	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 // Connect-overlay messages (plan 08e §D2).
@@ -59,6 +60,7 @@ func (m Model) openConnectModal() Model {
 	m.modalSel = 0
 	m.modalListOff = 0
 	m.connectFieldFocus = false
+	m.connectError = ""
 	m.discoveredServers = nil
 	m.serverProbe = map[string]serverProbeState{}
 	// Pre-fill the URL field with the current/default URL.
@@ -128,6 +130,20 @@ func discoverNextCmd(ctx context.Context, out <-chan mdns.DiscoveredService) tea
 // daemon and emits serverProbeMsg with the result. The probe uses a fresh
 // http.Client (no auth, no directory header) — reachability is the only
 // question; auth/directory are applied by the real connect path.
+func (m Model) probeServerCmd(key, endpoint string) tea.Cmd {
+	if !m.nativeMode {
+		return probeServerCmd(key, endpoint)
+	}
+	return func() tea.Msg {
+		client, err := openv2.New(endpoint, openv2.Options{HTTPClient: &http.Client{Timeout: probeTimeout}})
+		if err != nil {
+			return serverProbeMsg{key: key}
+		}
+		_, err = client.Info(m.ctx)
+		return serverProbeMsg{key: key, reachable: err == nil}
+	}
+}
+
 func probeServerCmd(key, url string) tea.Cmd {
 	return func() tea.Msg {
 		client := &http.Client{Timeout: probeTimeout}
@@ -169,7 +185,21 @@ func (m Model) connectTo(url string) (tea.Model, tea.Cmd) {
 	url = strings.TrimSpace(url)
 	if url == "" {
 		m.status = "no URL"
-		return m, nil
+		m.connectError = "Enter the daemon URL"
+		return m.rerenderFull(), nil
+	}
+	if m.nativeMode {
+		if m.native != nil && m.cfg.URL == url && m.conn != ConnError {
+			m, _ = m.closeConnectModal()
+			return m.rerenderFull(), nil
+		}
+		next, cleanup, err := m.bindNativeURL(url)
+		if err != nil {
+			m.connectError = err.Error()
+			return m.rerenderFull(), nil
+		}
+		next, _ = next.closeConnectModal()
+		return next.rerenderFull(), tea.Batch(next.Init(), cleanup)
 	}
 	c, err := opcode42client.New(url, opcode42client.Options{
 		Directory: m.cfg.Directory, Username: m.cfg.Username, Password: m.cfg.Password,
@@ -202,6 +232,9 @@ func (m Model) applyServerURL(url string) Model {
 	url = strings.TrimSpace(url)
 	if url == "" {
 		return m
+	}
+	if m.nativeMode {
+		return m.configureNativeURL(url)
 	}
 	c, err := opcode42client.New(url, opcode42client.Options{
 		Directory: m.cfg.Directory, Username: m.cfg.Username, Password: m.cfg.Password,

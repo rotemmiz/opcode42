@@ -128,6 +128,9 @@ func (m Model) acceptMention() Model {
 		return m
 	}
 	path := m.ac.files[m.ac.sel]
+	if m.nativeMode {
+		return m.acceptNativeMention(v, path, strings.LastIndex(v, "@"))
+	}
 	if res := m.mcpResourceByName(path); res != nil {
 		mime := res.MimeType
 		if mime == "" {

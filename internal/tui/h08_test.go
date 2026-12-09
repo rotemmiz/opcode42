@@ -65,13 +65,16 @@ func TestCanvas_ComposerCells_MatchBgElev_Light(t *testing.T) {
 }
 
 func TestCanvas_Golden_SessionLight(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "anthropic", Model: "claude-sonnet-4", SessionID: "ses_golden"})
+	m := New(Config{
+		URL: "http://x", Provider: "anthropic", Model: "claude-sonnet-4",
+		SessionID: "ses_golden", Directory: "/Users/rotemmiz/git/opcode42_1",
+	})
 	m.termDark = false
 	m.screen = ScreenSession
 	m.width, m.height = 100, 40
 	m = m.applyThemeByName("opcode42-light")
 	m.noAnim = true
-	m.store.sessions = []Session{{ID: "ses_golden", Title: "Golden light session"}}
+	m.store.sessions = []Session{{ID: "ses_golden", Title: "Golden light session", Directory: "/Users/rotemmiz/git/opcode42_1"}}
 	m.store.messages["ses_golden"] = []Message{
 		{ID: "u1", SessionID: "ses_golden", Role: "user"},
 		{ID: "a1", SessionID: "ses_golden", Role: "assistant"},

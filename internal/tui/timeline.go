@@ -70,6 +70,14 @@ func unrevertCmd(ctx context.Context, c *opcode42client.Opcode42Client, sessionI
 func (m Model) undoTargetID() string {
 	cutoff := m.revertMessageID
 	items := m.timelineItems()
+	if m.nativeMode && cutoff != "" {
+		for index, item := range items {
+			if item.messageID == cutoff && index > 0 {
+				return items[index-1].messageID
+			}
+		}
+		return ""
+	}
 	for i := len(items) - 1; i >= 0; i-- {
 		id := items[i].messageID
 		if cutoff == "" || id < cutoff {
@@ -94,7 +102,7 @@ func (m Model) undoLastTurn() (Model, tea.Cmd) {
 	}
 	m.status = "undoing…"
 	m = m.rerenderChrome()
-	return m, revertCmd(m.ctx, m.client, m.cfg.SessionID, id)
+	return m, m.requestRevert(stageNativeRevert, id)
 }
 
 // redoTurn restores the last revert (messages_redo).
@@ -111,7 +119,7 @@ func (m Model) redoTurn() (Model, tea.Cmd) {
 	}
 	m.status = "redoing…"
 	m = m.rerenderChrome()
-	return m, unrevertCmd(m.ctx, m.client, m.cfg.SessionID)
+	return m, m.requestRevert(clearNativeRevert, "")
 }
 
 // jumpLastUser scrolls to the live tail where the latest user turn sits

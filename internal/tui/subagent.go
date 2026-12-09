@@ -116,19 +116,31 @@ func (m Model) openSession(id string) (Model, tea.Cmd) {
 		return m, nil
 	}
 	m = m.saveSessionDraft(m.cfg.SessionID)
+	detach := m.detachPersistentPTYForSession(id)
 	m.cfg.SessionID = id
 	m.screen = ScreenSession
+	m.view.bgPulse = false
 	m.scroll.ToTail() // snap to the live tail of the new stream
 	m = m.restoreSessionDraft(id)
 	// loadMessagesCmd's completion also fetches this session's children, so the
 	// sub-agent footer is fresh without a second call here.
-	return m, loadMessagesCmd(m.ctx, m.client, id)
+	if m.native != nil {
+		m.nativeHistoryCursor = ""
+		m.nativeHistoryEpoch++
+		return m, tea.Batch(detach, m.loadNativeHistory(id, ""), m.requestNativeSessionInfo(),
+			m.requestNativeChildren(), m.requestModels(), m.requestAgents(), m.requestNativeCommands(),
+			m.requestNativePermissions(), m.requestNativeForms())
+	}
+	return m, m.readSessionHistory(id)
 }
 
 // saveSessionDraft parks the current composer text under sessionID
 // (including empty, so a previously-saved draft is cleared on switch away
 // after the user emptied the composer).
 func (m Model) saveSessionDraft(sessionID string) Model {
+	if m.nativeMode {
+		return m.saveNativeDraft(sessionID)
+	}
 	if sessionID == "" {
 		return m
 	}
@@ -142,6 +154,9 @@ func (m Model) saveSessionDraft(sessionID string) Model {
 // restoreSessionDraft loads a parked draft for sessionID into the composer
 // (or clears it when none was saved).
 func (m Model) restoreSessionDraft(sessionID string) Model {
+	if m.nativeMode {
+		return m.restoreNativeDraft(sessionID)
+	}
 	text := ""
 	if m.sessionDrafts != nil {
 		text = m.sessionDrafts[sessionID]

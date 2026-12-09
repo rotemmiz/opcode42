@@ -604,7 +604,7 @@ func (m Model) lastToolPartID() string {
 // card (plan 08e §C1). Returns nil when the part isn't a task, the child id
 // is unknown, or the child's messages are already loaded (idempotent).
 func (m Model) maybeLoadTaskChildMessages(partID string) tea.Cmd {
-	if partID == "" || m.client == nil {
+	if partID == "" || (m.client == nil && m.native == nil) {
 		return nil
 	}
 	for _, msg := range m.store.messages[m.cfg.SessionID] {
@@ -619,6 +619,9 @@ func (m Model) maybeLoadTaskChildMessages(partID string) tea.Cmd {
 			}
 			if _, ok := m.store.messages[cid]; ok && len(m.store.messages[cid]) > 0 {
 				return nil
+			}
+			if m.nativeMode {
+				return m.readNativeChildHistory(cid)
 			}
 			return loadChildMessagesCmd(m.ctx, m.client, cid)
 		}
