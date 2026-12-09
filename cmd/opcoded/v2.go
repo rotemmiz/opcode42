@@ -1,0 +1,84 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/rotemmiz/opcode42/internal/auth"
+	"github.com/rotemmiz/opcode42/internal/serverv2"
+)
+
+func runV2(opts options) error {
+	if opts.host == "" {
+		opts.host = "127.0.0.1"
+	}
+	address, err := nativeListenAddress(opts.host)
+	if err != nil {
+		return fmt.Errorf("resolve listen host: %w", err)
+	}
+	authCfg := auth.V2FromEnv()
+	if !authCfg.Required() {
+		if !address.IsLoopback() {
+			return fmt.Errorf("refusing to bind non-loopback host %q without OPENCODE_PASSWORD", opts.host)
+		}
+		log.Printf("warning: OPENCODE_PASSWORD is not set; server is unauthenticated")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("getwd: %w", err)
+	}
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return fmt.Errorf("resolve startup directory: %w", err)
+	}
+
+	// Bind the address family chosen by the resolver so discovery and the
+	// listener agree for hostnames and wildcard addresses.
+	network := "tcp6"
+	if address.Is4() {
+		network = "tcp4"
+	}
+	ln, err := net.Listen(network, net.JoinHostPort(address.String(), strconv.Itoa(opts.port)))
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	handler, err := serverv2.New(serverv2.Options{
+		Version: version,
+		Auth:    authCfg,
+		Cwd:     cwd,
+		Address: ln.Addr().(*net.TCPAddr),
+	})
+	if err != nil {
+		return err
+	}
+
+	mdnsSvc := startMDNS(opts, ln, authCfg.Required())
+	defer mdnsSvc.Shutdown()
+	srv := newHTTPServer(handler)
+	return serveHTTP(srv, ln, func() error {
+		mdnsSvc.Shutdown()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return srv.Shutdown(ctx)
+	})
+}
+
+func nativeListenAddress(host string) (netip.Addr, error) {
+	if address, err := netip.ParseAddr(host); err == nil {
+		return address.Unmap(), nil
+	}
+	addresses, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip", host)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	return addresses[0].Unmap(), nil
+}

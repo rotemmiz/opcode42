@@ -39,6 +39,27 @@ against either the pinned release or a local candidate. It covers typed
 authentication, history paging, SDK-side event filtering, and plugin RPC
 across two locations.
 
+## Discovery and location
+
+The paired bootstrap fixture checks the released daemon and a local candidate
+in disposable loopback workspaces. It verifies process identity, Basic and
+query authentication, browser challenge behavior, and location identity across
+plain directories, symlinks and Git worktrees.
+
+```sh
+python3 -B conformance/rewrite/v2_bootstrap_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/bootstrap-evidence.json
+```
+
+For the Go development listener, set `arguments` to
+`["-experimental-v2", "-host", "127.0.0.1", "-port", "<port>"]`, set
+`password_env` to `OPENCODE_PASSWORD`, and set `version` to the value from
+`opcoded -version` in the [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate).
+The paired fixture runs in the conformance workflow. The persistent PTY
+fixture verifies PTY capabilities separately.
+
 ## Server plugin feasibility
 
 The [server plugin probe](../../packages/opcode42-plugin-host/v2-probe/README.md)

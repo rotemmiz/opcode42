@@ -1,0 +1,140 @@
+// Package serverv2 serves the native OpenCode V2 HTTP protocol.
+package serverv2
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+
+	"github.com/rotemmiz/opcode42/internal/auth"
+)
+
+// Options provides the daemon identity and the listener's actual bound address.
+type Options struct {
+	Version string
+	Auth    auth.Config
+	Cwd     string
+	Address *net.TCPAddr
+}
+
+type serverInfo struct {
+	Version  string   `json:"version"`
+	PID      int      `json:"pid"`
+	Hostname string   `json:"hostname,omitempty"`
+	URLs     []string `json:"urls"`
+	Paths    struct {
+		Tmp string `json:"tmp"`
+	} `json:"paths"`
+}
+
+// New builds a listener that serves native V2 routes.
+func New(opts Options) (http.Handler, error) {
+	tmp := filepath.Join(os.TempDir(), "opencode")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return nil, fmt.Errorf("create server temporary directory: %w", err)
+	}
+	realTmp, err := filepath.EvalSymlinks(tmp)
+	if err != nil {
+		return nil, fmt.Errorf("resolve server temporary directory: %w", err)
+	}
+	realTmp, err = filepath.Abs(realTmp)
+	if err != nil {
+		return nil, fmt.Errorf("resolve absolute temporary directory: %w", err)
+	}
+
+	hostname, _ := os.Hostname()
+	info := serverInfo{Version: opts.Version, PID: os.Getpid(), Hostname: hostname}
+	info.Paths.Tmp = realTmp
+	mux := chi.NewRouter()
+	mux.Use(middleware.StripSlashes, middleware.GetHead)
+	mux.NotFound(notFound)
+	mux.MethodNotAllowed(notFound)
+	mux.Get("/api/info", func(w http.ResponseWriter, _ *http.Request) {
+		response := info
+		response.URLs = connectionURLs(opts.Address)
+		writeJSON(w, http.StatusOK, response)
+	})
+	mux.Get("/api/location", locationHandler(opts.Cwd))
+	return authorize(opts.Auth, mux), nil
+}
+
+func notFound(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }
+
+func connectionURLs(bound *net.TCPAddr) []string {
+	if !bound.IP.IsUnspecified() {
+		address := url.URL{Scheme: "http", Host: bound.String()}
+		return []string{address.String()}
+	}
+
+	ipv4 := bound.IP.To4() != nil
+	loopback := net.IPv6loopback
+	if ipv4 {
+		loopback = net.IPv4(127, 0, 0, 1)
+	}
+	urlFor := func(ip net.IP) string {
+		return "http://" + (&net.TCPAddr{IP: ip, Port: bound.Port}).String()
+	}
+	urls := []string{urlFor(loopback)}
+	interfaces, _ := net.Interfaces()
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, _ := iface.Addrs()
+		for _, address := range addresses {
+			ip, _, err := net.ParseCIDR(address.String())
+			if err != nil || (ip.To4() != nil) != ipv4 {
+				continue
+			}
+			addressURL := urlFor(ip)
+			if !slices.Contains(urls, addressURL) {
+				urls = append(urls, addressURL)
+			}
+		}
+	}
+	return urls
+}
+
+func authorize(config auth.Config, next http.Handler) http.Handler {
+	if !config.Required() {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if config.AuthorizesBasic(r.Header.Get("Authorization"), firstFormValue(r.URL.RawQuery, "auth_token")) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		mode := r.Header.Values("Sec-Fetch-Mode")
+		if len(mode) == 0 || (len(mode) == 1 && mode[0] == "navigate") {
+			w.Header().Set("WWW-Authenticate", auth.BasicChallenge)
+		}
+		writeJSON(w, http.StatusUnauthorized, apiError{
+			Tag:     "UnauthorizedError",
+			Message: "Authentication required",
+		})
+	})
+}
+
+type apiError struct {
+	Tag     string `json:"_tag"`
+	Message string `json:"message"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}

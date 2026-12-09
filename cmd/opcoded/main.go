@@ -64,7 +64,8 @@ type options struct {
 	fcmServiceAccount string
 	// pluginHost enables the flag-gated opencode-plugin sidecar (plan 05). Off
 	// by default; never affects the default daemon path.
-	pluginHost bool
+	pluginHost     bool
+	experimentalV2 bool
 }
 
 func main() {
@@ -79,6 +80,7 @@ func main() {
 		"path to a Google service-account JSON key enabling FCM push (plan 13 §13.8); "+
 			"empty = push relay disabled (registration still persists)")
 	pluginHost := flag.Bool("plugin-host", false, "enable the opencode-plugin host sidecar (plan 05; off by default)")
+	experimentalV2 := flag.Bool("experimental-v2", false, "serve the V2 development listener")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -100,6 +102,7 @@ func main() {
 		oauthProxyURL:     *oauthProxyURL,
 		fcmServiceAccount: firstNonEmpty(*fcmServiceAccount, os.Getenv("OPCODE_FCM_SERVICE_ACCOUNT")),
 		pluginHost:        *pluginHost || os.Getenv("OPCODE_PLUGIN_HOST") == "1",
+		experimentalV2:    *experimentalV2,
 	}, explicit)
 
 	if err := run(opts); err != nil {
@@ -142,6 +145,9 @@ func resolveOptions(o options, explicit map[string]bool) options {
 }
 
 func run(opts options) error {
+	if opts.experimentalV2 {
+		return runV2(opts)
+	}
 	authCfg := auth.FromEnv()
 	if !authCfg.Required() {
 		// opencode only warns when the server is unsecured (cli/cmd/serve.ts:15);
@@ -219,19 +225,12 @@ func run(opts options) error {
 		return err
 	}
 
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 30 * time.Second,
-		WriteTimeout:      0, // SSE/PTY streams are long-lived (plan 01 §1)
-		IdleTimeout:       120 * time.Second,
-	}
-
+	srv := newHTTPServer(handler)
 	ln, err := net.Listen("tcp", net.JoinHostPort(opts.host, strconv.Itoa(opts.port)))
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	// opencode prints this exact prefix; clients scrape it for the bound port.
-	log.Printf("opencode server listening on http://%s", ln.Addr().String())
+	defer func() { _ = ln.Close() }()
 
 	// Register the flag-gated plugin host factory (plan 05). The bridge's SDK
 	// client needs the bound server URL + auth header, both known only now.
@@ -244,8 +243,25 @@ func run(opts options) error {
 		defer mdnsSvc.Shutdown()
 	}
 
+	return serveHTTP(srv, ln, func() error {
+		return shutdown(srv, instances, mdnsSvc, oauthSvc, cancelBase)
+	})
+}
+
+func newHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+}
+
+func serveHTTP(srv *http.Server, ln net.Listener, shutdown func() error) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// opencode prints this exact prefix; clients scrape it for the bound port.
+	log.Printf("opencode server listening on http://%s", ln.Addr().String())
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -258,7 +274,7 @@ func run(opts options) error {
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
-		return shutdown(srv, instances, mdnsSvc, oauthSvc, cancelBase)
+		return shutdown()
 	}
 }
 
