@@ -145,6 +145,25 @@ jobs:
           name: v2-session-write-evidence
           path: ${{ runner.temp }}/v2-session-write-evidence.json
           if-no-files-found: ignore
+      - name: Compare Go event streaming and lifecycle filters with pinned OpenCode V2
+        run: |
+          python3 -B conformance/rewrite/capture_event_filters.py \
+            "$RUNNER_TEMP/opcoded-v2-bootstrap" "$RUNNER_TEMP/v2-go-event-filters" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json"
+          python3 -B conformance/rewrite/v2_event_bootstrap_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-event-bootstrap-evidence.json"
+      - name: Upload V2 event feed evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-go-event-feed
+          path: |
+            ${{ runner.temp }}/v2-go-event-filters/event-filters.json
+            ${{ runner.temp }}/v2-event-bootstrap-evidence.json
+          if-no-files-found: ignore
       - name: Verify persistent PTY handoff on pinned OpenCode V2
         run: |
           python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \

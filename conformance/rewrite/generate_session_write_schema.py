@@ -55,8 +55,8 @@ def generate():
             result["$comment"] = ",".join(value["properties"])
         return result
 
-    def request(path):
-        return api["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    def request(path, method="post"):
+        return api["paths"][path][method]["requestBody"]["content"]["application/json"]["schema"]
 
     create = request("/api/session")
     imported = request("/api/experimental/session/import")
@@ -70,6 +70,7 @@ def generate():
     location["previous"] = {**location["previous"]["anyOf"][0], "title": "object | undefined"}
     include("create", create)
     include("import", imported)
+    include("update", request("/api/session/{sessionID}", "patch"))
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Generated from conformance/rewrite/openapi/v2.4.5.json by generate_session_write_schema.py",

@@ -62,6 +62,8 @@ func runV2(opts options) error {
 	}
 	defer func() { _ = db.Close() }()
 
+	stopping, stop := context.WithCancel(context.Background())
+	defer stop()
 	handler, err := serverv2.New(serverv2.Options{
 		Version:    version,
 		Auth:       authCfg,
@@ -71,6 +73,8 @@ func runV2(opts options) error {
 		Sessions:   session.NewStore(db),
 		Runs:       runstate.New(),
 		Transcript: transcript.NewStore(db),
+		CORS:       opts.cors,
+		Stopping:   stopping.Done(),
 	})
 	if err != nil {
 		return err
@@ -80,6 +84,7 @@ func runV2(opts options) error {
 	defer mdnsSvc.Shutdown()
 	srv := newHTTPServer(handler)
 	return serveHTTP(srv, ln, func() error {
+		stop()
 		mdnsSvc.Shutdown()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

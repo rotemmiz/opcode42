@@ -28,11 +28,13 @@ func (e *NativeParentNotFoundError) Error() string { return "Session not found: 
 // CreateV2 saves a native session at an already resolved project location.
 // A repeated ID returns the original session, including a legacy session.
 func (s *Store) CreateV2(ctx context.Context, row ReadRow) (ReadRow, error) {
-	return s.writeV2(ctx, row, nil, false, nil, project.Discovered{})
+	saved, _, err := s.writeV2(ctx, row, nil, false, nil, project.Discovered{})
+	return saved, err
 }
 
 // CreateV2At saves a native session and its resolved project together.
-func (s *Store) CreateV2At(ctx context.Context, row ReadRow, catalog *project.Catalog, found project.Discovered) (ReadRow, error) {
+// It reports whether it inserted a session or returned an existing one.
+func (s *Store) CreateV2At(ctx context.Context, row ReadRow, catalog *project.Catalog, found project.Discovered) (ReadRow, bool, error) {
 	return s.writeV2(ctx, row, nil, false, catalog, found)
 }
 
@@ -53,59 +55,63 @@ func (s *Store) CheckImport(ctx context.Context, sessionID, parentID string, rec
 // ImportV2 saves a native session and its transcript in one transaction.
 // The supplied records are already normalized and validated by the caller.
 func (s *Store) ImportV2(ctx context.Context, row ReadRow, records []json.RawMessage) (ReadRow, error) {
-	return s.writeV2(ctx, row, records, true, nil, project.Discovered{})
+	saved, _, err := s.writeV2(ctx, row, records, true, nil, project.Discovered{})
+	return saved, err
 }
 
 // ImportV2At saves a native session, its transcript and its resolved project together.
 func (s *Store) ImportV2At(ctx context.Context, row ReadRow, records []json.RawMessage, catalog *project.Catalog, found project.Discovered) (ReadRow, error) {
-	return s.writeV2(ctx, row, records, true, catalog, found)
+	saved, _, err := s.writeV2(ctx, row, records, true, catalog, found)
+	return saved, err
 }
 
-func (s *Store) writeV2(ctx context.Context, row ReadRow, records []json.RawMessage, importing bool, catalog *project.Catalog, found project.Discovered) (ReadRow, error) {
+func (s *Store) writeV2(ctx context.Context, row ReadRow, records []json.RawMessage, importing bool, catalog *project.Catalog, found project.Discovered) (ReadRow, bool, error) {
 	if catalog != nil {
 		row.ProjectID = found.ID
 		var saved ReadRow
+		var inserted bool
 		err := catalog.WithDiscovery(ctx, found, func(tx *sql.Tx, discover func() error) error {
 			var err error
-			saved, err = s.saveV2(ctx, tx, row, records, importing, discover)
+			saved, inserted, err = s.saveV2(ctx, tx, row, records, importing, discover)
 			return err
 		})
 		if err != nil {
-			return ReadRow{}, err
+			return ReadRow{}, false, err
 		}
-		return saved, nil
+		return saved, inserted, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return ReadRow{}, err
+		return ReadRow{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	saved, err := s.saveV2(ctx, tx, row, records, importing, nil)
+	saved, inserted, err := s.saveV2(ctx, tx, row, records, importing, nil)
 	if err != nil {
-		return ReadRow{}, err
+		return ReadRow{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return ReadRow{}, err
+		return ReadRow{}, false, err
 	}
-	return saved, nil
+	return saved, inserted, nil
 }
 
-func (s *Store) saveV2(ctx context.Context, tx *sql.Tx, row ReadRow, records []json.RawMessage, importing bool, discover func() error) (ReadRow, error) {
+func (s *Store) saveV2(ctx context.Context, tx *sql.Tx, row ReadRow, records []json.RawMessage, importing bool, discover func() error) (ReadRow, bool, error) {
 	// Acquire SQLite's writer lock before the conflict checks. A deferred
 	// transaction that reads first can fail to upgrade after a concurrent commit.
 	if _, err := tx.ExecContext(ctx, "UPDATE session SET id = id WHERE 0"); err != nil {
-		return ReadRow{}, fmt.Errorf("lock V2 session writes: %w", err)
+		return ReadRow{}, false, fmt.Errorf("lock V2 session writes: %w", err)
 	}
 	exists, err := checkV2Write(ctx, tx, row.ID, row.ParentID, records, importing)
 	if err != nil {
-		return ReadRow{}, err
+		return ReadRow{}, false, err
 	}
 	if exists {
-		return scanV2(tx.QueryRowContext(ctx, selectV2Columns+" WHERE session.id = ?", row.ID))
+		saved, err := scanV2(tx.QueryRowContext(ctx, selectV2Columns+" WHERE session.id = ?", row.ID))
+		return saved, false, err
 	}
 	if discover != nil {
 		if err := discover(); err != nil {
-			return ReadRow{}, err
+			return ReadRow{}, false, err
 		}
 	}
 
@@ -136,7 +142,7 @@ func (s *Store) saveV2(ctx context.Context, tx *sql.Tx, row ReadRow, records []j
 		row.Time.Created, row.Time.Updated, row.Time.Archived, optionalString(row.Agent, row.HasAgent),
 		optionalString(row.ModelID, row.HasModel), optionalString(row.ProviderID, row.HasModel),
 	); err != nil {
-		return ReadRow{}, fmt.Errorf("insert V2 session: %w", err)
+		return ReadRow{}, false, fmt.Errorf("insert V2 session: %w", err)
 	}
 
 	_, err = tx.ExecContext(ctx, `
@@ -148,15 +154,21 @@ func (s *Store) saveV2(ctx context.Context, tx *sql.Tx, row ReadRow, records []j
 		native.Outcome,
 		native.Created, native.Busy, native.Idle, native.Viewed, native.Archived)
 	if err != nil {
-		return ReadRow{}, fmt.Errorf("insert V2 session fields: %w", err)
+		return ReadRow{}, false, fmt.Errorf("insert V2 session fields: %w", err)
 	}
 	if err := transcript.AppendNativeBatch(ctx, tx, row.ID, records); err != nil {
 		if errors.Is(err, transcript.ErrNativeRecordExists) {
-			return ReadRow{}, nativeMessageConflict(row.ID)
+			return ReadRow{}, false, nativeMessageConflict(row.ID)
 		}
-		return ReadRow{}, err
+		return ReadRow{}, false, err
 	}
-	return scanV2(tx.QueryRowContext(ctx, selectV2Columns+" WHERE session.id = ?", row.ID))
+	if len(records) > 0 {
+		if err := recordV2Sequence(ctx, tx, row.ID, int64(len(records))); err != nil {
+			return ReadRow{}, false, err
+		}
+	}
+	saved, err := scanV2(tx.QueryRowContext(ctx, selectV2Columns+" WHERE session.id = ?", row.ID))
+	return saved, err == nil, err
 }
 
 func checkV2Write(ctx context.Context, tx *sql.Tx, sessionID, parentID string, records []json.RawMessage, importing bool) (bool, error) {

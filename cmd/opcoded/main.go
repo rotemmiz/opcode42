@@ -56,6 +56,7 @@ type options struct {
 	port          int
 	mdns          bool
 	mdnsDomain    string
+	cors          []string
 	oauthProxyURL string
 	// fcmServiceAccount is the path to a Google service-account JSON key enabling
 	// the push relay (plan 13 §13.8). Empty ⇒ push relay runs in no-op mode
@@ -81,6 +82,14 @@ func main() {
 			"empty = push relay disabled (registration still persists)")
 	pluginHost := flag.Bool("plugin-host", false, "enable the opencode-plugin host sidecar (plan 05; off by default)")
 	experimentalV2 := flag.Bool("experimental-v2", false, "serve the V2 development listener")
+	var cors []string
+	flag.Func("cors", "allow a browser origin on the V2 listener (repeatable)", func(origin string) error {
+		if origin == "" {
+			return fmt.Errorf("origin must not be empty")
+		}
+		cors = append(cors, origin)
+		return nil
+	})
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -99,6 +108,7 @@ func main() {
 		port:              *port,
 		mdns:              *enableMDNS,
 		mdnsDomain:        *mdnsDomain,
+		cors:              cors,
 		oauthProxyURL:     *oauthProxyURL,
 		fcmServiceAccount: firstNonEmpty(*fcmServiceAccount, os.Getenv("OPCODE_FCM_SERVICE_ACCOUNT")),
 		pluginHost:        *pluginHost || os.Getenv("OPCODE_PLUGIN_HOST") == "1",
@@ -132,6 +142,9 @@ func resolveOptions(o options, explicit map[string]bool) options {
 	}
 	if !explicit["mdns-domain"] && s.MDNSDomain != nil {
 		o.mdnsDomain = *s.MDNSDomain
+	}
+	if !explicit["cors"] {
+		o.cors = s.CORS
 	}
 	if !explicit["host"] {
 		switch {

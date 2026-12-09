@@ -127,6 +127,24 @@ loads the unchanged 2.4.5 worktree fixture with a test-only Go/Bun worker and
 the checksum-pinned released server. A local tool and hook fixture exercises
 registration, nested Go storage callbacks, and cleanup on the worker.
 
+## Live event feed
+
+The event fixture opens multiple authenticated streams, checks the handshake and
+heartbeat cadence, and compares committed create and import events across
+subscribers. It checks that conflicting or repeated writes send no events and
+that reconnect delivers future events with a fresh stream identity even when
+the client supplies a prior event ID.
+
+~~~sh
+python3 -B conformance/rewrite/v2_event_bootstrap_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/event-feed-evidence.json
+~~~
+
+The Android workflow runs its saved-server and pagination journey against the
+Go development listener after the released-server device suite.
+
 ## Raw event filters
 
 The event filter runner uses authenticated HTTP subscriptions and compares the

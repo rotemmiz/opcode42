@@ -34,7 +34,7 @@ type createPayload struct {
 type writeModel struct {
 	ID         string  `json:"id"`
 	ProviderID string  `json:"providerID"`
-	Variant    *string `json:"variant"`
+	Variant    *string `json:"variant,omitempty"`
 }
 
 type importPayload struct {
@@ -92,6 +92,7 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 	return map[string]*jsonschema.Schema{
 		"create": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/create"),
 		"import": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/import"),
+		"update": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/update"),
 	}
 })
 
@@ -366,7 +367,7 @@ func writeSchemaExpectation(schema *jsonschema.Schema) string {
 		return schema.Title
 	}
 	if _, name, ok := strings.Cut(schema.Location, "#/$defs/"); ok &&
-		!strings.Contains(name, "/") && name != "create" && name != "import" {
+		!strings.Contains(name, "/") && name != "create" && name != "import" && name != "update" {
 		return name
 	}
 	if schema.Enum != nil {
