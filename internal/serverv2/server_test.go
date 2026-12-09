@@ -17,6 +17,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/storage"
+	"github.com/rotemmiz/opcode42/internal/transcript"
 )
 
 func TestInfoReportsListenerAndProcess(t *testing.T) {
@@ -28,12 +29,13 @@ func TestInfoReportsListenerAndProcess(t *testing.T) {
 	setTemporaryRoot(t, alias)
 	db := testServerStorage(t)
 	h, err := New(Options{
-		Version:  "test-build",
-		Address:  &net.TCPAddr{IP: net.IPv6loopback, Port: 43128},
-		Cwd:      t.TempDir(),
-		Projects: project.NewCatalog(db),
-		Sessions: session.NewStore(db),
-		Runs:     runstate.New(),
+		Version:    "test-build",
+		Address:    &net.TCPAddr{IP: net.IPv6loopback, Port: 43128},
+		Cwd:        t.TempDir(),
+		Projects:   project.NewCatalog(db),
+		Sessions:   session.NewStore(db),
+		Runs:       runstate.New(),
+		Transcript: transcript.NewStore(db),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -80,13 +82,14 @@ func TestDiscoveryAuthenticationAndRouting(t *testing.T) {
 	encoded := url.QueryEscape(token)
 	db := testServerStorage(t)
 	h, err := New(Options{
-		Version:  "test-build",
-		Auth:     auth.Config{Username: "opencode", Password: password},
-		Address:  &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 43129},
-		Cwd:      t.TempDir(),
-		Projects: project.NewCatalog(db),
-		Sessions: session.NewStore(db),
-		Runs:     runstate.New(),
+		Version:    "test-build",
+		Auth:       auth.Config{Username: "opencode", Password: password},
+		Address:    &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 43129},
+		Cwd:        t.TempDir(),
+		Projects:   project.NewCatalog(db),
+		Sessions:   session.NewStore(db),
+		Runs:       runstate.New(),
+		Transcript: transcript.NewStore(db),
 	})
 	if err != nil {
 		t.Fatal(err)

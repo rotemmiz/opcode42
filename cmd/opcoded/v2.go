@@ -17,6 +17,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/serverv2"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/storage"
+	"github.com/rotemmiz/opcode42/internal/transcript"
 )
 
 func runV2(opts options) error {
@@ -62,13 +63,14 @@ func runV2(opts options) error {
 	defer func() { _ = db.Close() }()
 
 	handler, err := serverv2.New(serverv2.Options{
-		Version:  version,
-		Auth:     authCfg,
-		Cwd:      cwd,
-		Address:  ln.Addr().(*net.TCPAddr),
-		Projects: project.NewCatalog(db),
-		Sessions: session.NewStore(db),
-		Runs:     runstate.New(),
+		Version:    version,
+		Auth:       authCfg,
+		Cwd:        cwd,
+		Address:    ln.Addr().(*net.TCPAddr),
+		Projects:   project.NewCatalog(db),
+		Sessions:   session.NewStore(db),
+		Runs:       runstate.New(),
+		Transcript: transcript.NewStore(db),
 	})
 	if err != nil {
 		return err

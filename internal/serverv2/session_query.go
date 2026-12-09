@@ -19,8 +19,8 @@ import (
 const defaultSessionLimit = 50
 
 var (
-	errInvalidSessionCursor = errors.New("invalid session cursor")
-	sessionDecimalNumber    = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
+	errInvalidCursor     = errors.New("invalid cursor")
+	sessionDecimalNumber = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
 )
 
 // sessionScope is the filter serialized in a native cursor. An explicit empty
@@ -124,20 +124,28 @@ func queryString(raw, name string) (*string, string) {
 }
 
 func sessionLimit(value string) (int, string) {
-	number, ok := parseSessionNumber(strings.TrimFunc(value, func(r rune) bool {
-		return r == '\ufeff' || (unicode.IsSpace(r) && r != '\u0085')
-	}))
-	const maxSafeInteger = 1<<53 - 1
-	if !ok || math.Trunc(number) != number || math.Abs(number) > maxSafeInteger {
+	number, ok := parseQueryInteger(value)
+	if !ok {
 		return 0, "Expected an integer"
 	}
 	if number <= 0 {
 		return 0, "Expected a value greater than 0"
 	}
-	if number >= float64(math.MaxInt) {
+	if number >= int64(math.MaxInt) {
 		return math.MaxInt, ""
 	}
 	return int(number), ""
+}
+
+func parseQueryInteger(value string) (int64, bool) {
+	number, ok := parseSessionNumber(strings.TrimFunc(value, func(r rune) bool {
+		return r == '\ufeff' || (unicode.IsSpace(r) && r != '\u0085')
+	}))
+	const maxSafeInteger = 1<<53 - 1
+	if !ok || math.Trunc(number) != number || math.Abs(number) > maxSafeInteger {
+		return 0, false
+	}
+	return int64(number), true
 }
 
 func parseSessionNumber(value string) (float64, bool) {
@@ -171,27 +179,20 @@ func parseSessionNumber(value string) (float64, bool) {
 }
 
 func decodeSessionCursor(encoded string) (sessionCursor, error) {
-	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	object, err := decodeCursorObject(encoded)
 	if err != nil {
-		data, err = base64.URLEncoding.DecodeString(encoded)
-		if err != nil {
-			return sessionCursor{}, errInvalidSessionCursor
-		}
-	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
-		return sessionCursor{}, errInvalidSessionCursor
+		return sessionCursor{}, err
 	}
 	anchor, err := decodeSessionAnchor(object["anchor"])
 	if err != nil {
-		return sessionCursor{}, errInvalidSessionCursor
+		return sessionCursor{}, err
 	}
 	cursor := sessionCursor{Anchor: anchor}
 	for _, field := range cursor.commonFields() {
 		if raw, ok := object[field.name]; ok {
 			value := cursorString(raw)
 			if value == nil || !field.valid(*value) {
-				return sessionCursor{}, errInvalidSessionCursor
+				return sessionCursor{}, errInvalidCursor
 			}
 			*field.value = value
 		}
@@ -211,17 +212,32 @@ func decodeSessionCursor(encoded string) (sessionCursor, error) {
 	return cursor, nil
 }
 
+func decodeCursorObject(encoded string) (map[string]json.RawMessage, error) {
+	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		data, err = base64.URLEncoding.DecodeString(encoded)
+		if err != nil {
+			return nil, errInvalidCursor
+		}
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
+		return nil, errInvalidCursor
+	}
+	return object, nil
+}
+
 func decodeSessionAnchor(raw json.RawMessage) (sessionCursorAnchor, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return sessionCursorAnchor{}, errInvalidSessionCursor
+		return sessionCursorAnchor{}, errInvalidCursor
 	}
 	id, direction := cursorString(fields["id"]), cursorString(fields["direction"])
 	var timestamp *float64
 	if id == nil || !validSessionID(*id) || direction == nil ||
 		(*direction != "next" && *direction != "previous") ||
 		json.Unmarshal(fields["time"], &timestamp) != nil || timestamp == nil {
-		return sessionCursorAnchor{}, errInvalidSessionCursor
+		return sessionCursorAnchor{}, errInvalidCursor
 	}
 	return sessionCursorAnchor{ID: *id, Time: timestamp, Direction: *direction}, nil
 }
