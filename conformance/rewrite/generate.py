@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the release operation ledger from the pinned V2 OpenAPI document."""
+"""Generate the release operation ledger and event type inventory from pinned V2."""
 
 import argparse
 import csv
@@ -57,8 +57,7 @@ def recorded_fixtures():
     return evidence
 
 
-def generate():
-    document, operations = operation_document()
+def generate(document, operations):
     evidence = recorded_fixtures()
     out = io.StringIO(newline="")
     writer = csv.writer(out, delimiter="\t", lineterminator="\n")
@@ -80,16 +79,29 @@ def generate():
     return out.getvalue()
 
 
+def event_types(document):
+    parameters = document["paths"]["/api/event"]["get"]["parameters"]
+    schema, = (parameter["schema"] for parameter in parameters if parameter["name"] == "types")
+    literals, rpc, array = schema["anyOf"]
+    if array["items"]["anyOf"] != [literals, rpc] or rpc["pattern"] != r"^rpc\.[\s\S]*?$":
+        raise ValueError("the pinned event filter schema changed")
+    return json.dumps(literals["enum"], indent=2) + "\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="verify the checked-in ledger")
+    parser.add_argument("--check", action="store_true", help="verify the checked-in outputs")
     args = parser.parse_args()
-    output = ROOT / "operations.tsv"
-    ledger = generate()
-    if not args.check:
-        output.write_text(ledger)
-    elif not output.is_file() or output.read_text() != ledger:
-        parser.exit(1, "operations.tsv is stale. Run python3 conformance/rewrite/generate.py\n")
+    document, operations = operation_document()
+    outputs = {
+        ROOT / "operations.tsv": generate(document, operations),
+        ROOT.parent.parent / "internal/serverv2/event_types.json": event_types(document),
+    }
+    for path, expected in outputs.items():
+        if not args.check:
+            path.write_text(expected)
+        elif not path.is_file() or path.read_text() != expected:
+            parser.exit(1, f"{path.name} is stale. Run python3 conformance/rewrite/generate.py\n")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -36,6 +37,8 @@ type Options struct {
 	Sessions   *session.Store
 	Runs       *runstate.RunState
 	Transcript *transcript.Store
+	CORS       []string
+	Stopping   <-chan struct{}
 }
 
 type serverInfo struct {
@@ -86,14 +89,21 @@ func New(opts Options) (http.Handler, error) {
 	})
 	mux.Get("/api/location", locationHandler(opts.Cwd, opts.Projects))
 	mux.Get("/api/project", projectListHandler(opts.Projects))
-	writer := sessionWriter{cwd: opts.Cwd, projects: opts.Projects, sessions: opts.Sessions}
+	events := newEventFeed(opts.Stopping)
+	mux.Get("/api/event", events.serve)
+	writer := sessionWriter{
+		cwd: opts.Cwd, version: opts.Version, projects: opts.Projects, sessions: opts.Sessions,
+		events: events, mutations: &sync.Mutex{},
+	}
 	mux.Post("/api/session", writer.create)
 	mux.Post("/api/experimental/session/import", writer.importSession)
 	mux.Get("/api/session", sessionListHandler(opts.Sessions))
 	mux.Get("/api/session/active", sessionActiveHandler(opts.Runs))
 	mux.Get("/api/session/{sessionID}", sessionGetHandler(opts.Sessions))
+	mux.Patch("/api/session/{sessionID}", writer.update)
+	mux.Delete("/api/session/{sessionID}", writer.remove)
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript))
-	return authorize(opts.Auth, mux), nil
+	return withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS), nil
 }
 
 func notFound(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }

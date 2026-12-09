@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/id"
@@ -19,9 +20,12 @@ import (
 )
 
 type sessionWriter struct {
-	cwd      string
-	projects *project.Catalog
-	sessions *session.Store
+	cwd       string
+	version   string
+	projects  *project.Catalog
+	sessions  *session.Store
+	events    *eventFeed
+	mutations *sync.Mutex
 }
 
 func (writer sessionWriter) create(w http.ResponseWriter, r *http.Request) {
@@ -33,12 +37,18 @@ func (writer sessionWriter) create(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, invalid)
 		return
 	}
-	ctx := r.Context()
+	created, err := writer.createSession(r.Context(), payload)
+	writeSessionWriteResult(w, r, created, err)
+}
+
+func (writer sessionWriter) createSession(ctx context.Context, payload createPayload) (session.ReadRow, error) {
+	defer writer.lockMutations()()
+
 	sessionID := id.Descending(id.Session)
 	if payload.ID != nil {
 		sessionID = *payload.ID
-		if writer.existingCreate(w, r, sessionID) {
-			return
+		if existing, err := writer.sessions.GetV2(ctx, sessionID); !errors.Is(err, session.ErrNotFound) {
+			return existing, err
 		}
 	}
 	directory := normalizeRequestedDirectory(writer.requestedDirectory(payload.Location))
@@ -48,14 +58,15 @@ func (writer sessionWriter) create(w http.ResponseWriter, r *http.Request) {
 		parentID = *payload.ParentID
 		parent, err := writer.sessions.GetV2(ctx, parentID)
 		if errors.Is(err, session.ErrNotFound) {
-			if !writer.existingCreate(w, r, sessionID) {
-				writeSessionNotFound(w, parentID)
+			if payload.ID != nil {
+				if existing, retryErr := writer.sessions.GetV2(ctx, sessionID); !errors.Is(retryErr, session.ErrNotFound) {
+					return existing, retryErr
+				}
 			}
-			return
+			return session.ReadRow{}, &session.NativeParentNotFoundError{ID: parentID}
 		}
 		if err != nil {
-			writeUnexpected(w, r, err)
-			return
+			return session.ReadRow{}, err
 		}
 		directory = parent.Directory
 		if parent.Native != nil {
@@ -69,14 +80,16 @@ func (writer sessionWriter) create(w http.ResponseWriter, r *http.Request) {
 	}
 	row, found, err := writer.sessionAt(ctx, sessionID, parentID, directory, native)
 	if err != nil {
-		writeUnexpected(w, r, err)
-		return
+		return session.ReadRow{}, err
 	}
 	setSessionWriteFields(&row, payload.Title, payload.Agent, payload.Model)
 	now := time.Now().UnixMilli()
 	row.Time = session.Time{Created: now, Updated: now}
-	created, err := writer.sessions.CreateV2At(ctx, row, writer.projects, found)
-	writeSessionWriteResult(w, r, created, err)
+	created, inserted, err := writer.sessions.CreateV2At(ctx, row, writer.projects, found)
+	if err == nil && inserted {
+		writer.publishSessionCreated(created)
+	}
+	return created, err
 }
 
 func (writer sessionWriter) importSession(w http.ResponseWriter, r *http.Request) {
@@ -124,8 +137,52 @@ func (writer sessionWriter) importSession(w http.ResponseWriter, r *http.Request
 	setSessionWriteFields(&row, info.Title, info.Agent, info.Model)
 	row.Cost, row.Tokens = info.Cost, info.Tokens
 	row.Time.Updated = time.Now().UnixMilli()
-	imported, err := writer.sessions.ImportV2At(ctx, row, messages, writer.projects, found)
+	imported, err := writer.commitImport(ctx, row, found, messages)
 	writeSessionWriteResult(w, r, imported, err)
+}
+
+func (writer sessionWriter) commitImport(ctx context.Context, row session.ReadRow, found project.Discovered, messages []json.RawMessage) (session.ReadRow, error) {
+	defer writer.lockMutations()()
+	imported, err := writer.sessions.ImportV2At(ctx, row, messages, writer.projects, found)
+	if err == nil {
+		writer.publishSessionCreated(imported)
+	}
+	return imported, err
+}
+
+// Keep each commit and its publication in order, including writes to a child
+// while a concurrent delete may cover the whole session family.
+func (writer sessionWriter) lockMutations() func() {
+	writer.mutations.Lock()
+	return writer.mutations.Unlock
+}
+
+type sessionCreated struct {
+	SessionID   string          `json:"sessionID"`
+	Slug        string          `json:"slug"`
+	Version     string          `json:"version"`
+	ProjectID   string          `json:"projectID"`
+	ParentID    string          `json:"parentID,omitempty"`
+	Location    sessionLocation `json:"location"`
+	Subpath     string          `json:"subpath"`
+	Title       *string         `json:"title,omitempty"`
+	Agent       *string         `json:"agent,omitempty"`
+	Model       *writeModel     `json:"model,omitempty"`
+	Metadata    json.RawMessage `json:"metadata,omitempty"`
+	Permissions json.RawMessage `json:"permissions,omitempty"`
+}
+
+func (writer sessionWriter) publishSessionCreated(row session.ReadRow) {
+	info := nativeSession(row)
+	data := sessionCreated{
+		SessionID: row.ID, Slug: row.Slug, Version: writer.version, ProjectID: row.ProjectID, ParentID: row.ParentID,
+		Location: info.Location, Subpath: row.Path, Title: info.Title, Agent: info.Agent,
+		Metadata: info.Metadata, Permissions: info.Permissions,
+	}
+	if row.HasModel {
+		data.Model = &writeModel{ID: row.ModelID, ProviderID: row.ProviderID, Variant: row.Native.Variant}
+	}
+	writer.events.publishSession("session.created", 0, 1, row.Directory, data, row.ID, row.Time.Updated)
 }
 
 func (writer sessionWriter) requestedDirectory(location *sessionLocation) string {
@@ -175,15 +232,6 @@ func setSessionWriteFields(row *session.ReadRow, title, agent *string, model *wr
 		row.Native.Variant = model.Variant
 		row.HasModel = true
 	}
-}
-
-func (writer sessionWriter) existingCreate(w http.ResponseWriter, r *http.Request, sessionID string) bool {
-	row, err := writer.sessions.GetV2(r.Context(), sessionID)
-	if errors.Is(err, session.ErrNotFound) {
-		return false
-	}
-	writeSessionWriteResult(w, r, row, err)
-	return true
 }
 
 func writeSessionWriteResult(w http.ResponseWriter, r *http.Request, row session.ReadRow, err error) {

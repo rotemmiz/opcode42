@@ -101,7 +101,7 @@ func TestV2WriteRaceRecordsOnlyWinningProject(t *testing.T) {
 						records := []json.RawMessage{json.RawMessage(`{"id":"msg_shared","type":"user"}`)}
 						saved, err = store.ImportV2At(ctx, row, records, catalog, found)
 					} else {
-						saved, err = store.CreateV2At(ctx, row, catalog, found)
+						saved, _, err = store.CreateV2At(ctx, row, catalog, found)
 					}
 					results <- result{saved, row.ID, err}
 				}()
