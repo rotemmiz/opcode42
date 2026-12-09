@@ -68,6 +68,25 @@ jobs:
           archive="$RUNNER_TEMP/opencode-restart-v2.tar.gz"
           curl --fail --location --silent --show-error --retry 3 --output "$archive" "$archive_url"
           python3 conformance/rewrite/capture_v2_crash_restart.py "$archive" "$RUNNER_TEMP/v2-restart"
+      - name: Compare Go discovery and location with pinned OpenCode V2
+        run: |
+          candidate="$RUNNER_TEMP/opcoded-v2-bootstrap"
+          settings="$RUNNER_TEMP/v2-bootstrap-settings.json"
+          go build -o "$candidate" ./cmd/opcoded
+          jq -n --arg version "$("$candidate" -version)" \
+            '{version: $version, arguments: ["-experimental-v2", "-host", "127.0.0.1", "-port", "<port>"],
+              password_env: "OPENCODE_PASSWORD"}' > "$settings"
+          python3 -B conformance/rewrite/v2_bootstrap_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$candidate" --candidate-config "$settings" \
+            --output "$RUNNER_TEMP/v2-bootstrap-evidence.json"
+      - name: Upload V2 bootstrap evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-bootstrap-evidence
+          path: ${{ runner.temp }}/v2-bootstrap-evidence.json
+          if-no-files-found: ignore
       - name: Verify persistent PTY handoff on pinned OpenCode V2
         run: |
           python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \

@@ -11,10 +11,10 @@ import (
 
 const (
 	defaultUsername = "opencode"
-	// wwwAuthenticate is the exact challenge opencode sends on 401
+	// BasicChallenge is the exact challenge opencode sends on 401
 	// (authorization.ts:11).
-	wwwAuthenticate = `Basic realm="Secure Area"`
-	authTokenQuery  = "auth_token"
+	BasicChallenge = `Basic realm="Secure Area"`
+	authTokenQuery = "auth_token"
 )
 
 var basicRe = regexp.MustCompile(`(?i)^Basic\s+(.+)$`)
@@ -45,6 +45,11 @@ func FromEnv() Config {
 		user = defaultUsername
 	}
 	return Config{Username: user, Password: os.Getenv("OPENCODE_SERVER_PASSWORD")}
+}
+
+// V2FromEnv uses the fixed username of the native V2 server.
+func V2FromEnv() Config {
+	return Config{Username: defaultUsername, Password: os.Getenv("OPENCODE_PASSWORD")}
 }
 
 // loopbackHosts are the bind hosts treated as loopback-only (not exposed beyond
@@ -104,7 +109,7 @@ func (c Config) Middleware(next http.Handler) http.Handler {
 		}
 		user, pass := credentialFromRequest(r)
 		if !c.authorized(user, pass) {
-			w.Header().Set("WWW-Authenticate", wwwAuthenticate)
+			w.Header().Set("WWW-Authenticate", BasicChallenge)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -125,14 +130,28 @@ func (c Config) authorized(user, pass string) bool {
 	return userOK&passOK == 1
 }
 
+// AuthorizesBasic checks the V2 Basic credential. A nonempty decoded query
+// token takes precedence over the header, and Base64 must contain no newlines.
+func (c Config) AuthorizesBasic(header, token string) bool {
+	if strings.ContainsAny(header, "\r\n") || strings.ContainsAny(token, "\r\n") {
+		return false
+	}
+	user, pass := basicCredential(header, token)
+	return c.authorized(user, pass)
+}
+
 // credentialFromRequest extracts (username, password) from the request: the
 // ?auth_token query param takes precedence over the Authorization: Basic header,
 // and both carry standard base64(user:pass) (authorization.ts:81-87).
 func credentialFromRequest(r *http.Request) (string, string) {
-	if token := r.URL.Query().Get(authTokenQuery); token != "" {
+	return basicCredential(r.Header.Get("Authorization"), r.URL.Query().Get(authTokenQuery))
+}
+
+func basicCredential(header, token string) (string, string) {
+	if token != "" {
 		return decodeCredential(token)
 	}
-	if m := basicRe.FindStringSubmatch(r.Header.Get("Authorization")); m != nil {
+	if m := basicRe.FindStringSubmatch(header); m != nil {
 		return decodeCredential(m[1])
 	}
 	return "", ""

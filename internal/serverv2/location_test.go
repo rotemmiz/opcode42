@@ -1,0 +1,195 @@
+package serverv2
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/rotemmiz/opcode42/internal/worktree"
+)
+
+func TestLocationDirectorySelection(t *testing.T) {
+	const cwd = "/fixture/default"
+	for _, tc := range []struct {
+		name, query, header, want string
+	}{
+		{name: "defaults to cwd", want: cwd},
+		{name: "ignores flat and unknown parameters", query: "directory=/flat&location[unknown]=/unknown", want: cwd},
+		{name: "decodes query value", query: "location%5Bdirectory%5D=nested+%2B+%CE%BB", want: "nested + λ"},
+		{name: "first value wins", query: "location[directory]=first&location[directory]=second", want: "first"},
+		{name: "empty first value falls back to header", query: "location[directory]=&location[directory]=second", header: "/from+header", want: "/from+header"},
+		{name: "query takes precedence over header", query: "location[directory]=query", header: "header", want: "query"},
+		{name: "decodes header without converting plus to space", header: "nested%20+%20%CE%BB", want: "nested + λ"},
+		{name: "preserves header on invalid escapes", header: "nested%20+%20%Q1", want: "nested%20+%20%Q1"},
+		{name: "preserves header on invalid UTF-8", header: "%FF", want: "%FF"},
+		{name: "replaces invalid query UTF-8", query: "location[directory]=%FF%FF%E1%80A", want: "���A"},
+		{name: "preserves malformed query escapes and semicolons", query: "location[directory]=%XY%20;arg", want: "%XY ;arg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/location?"+tc.query, nil)
+			req.Header.Set("X-Opencode-Directory", tc.header)
+			if got := requestDirectory(req, cwd); got != tc.want {
+				t.Fatalf("directory = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLocationReturnsCheckoutPathsAndFilesystemErrors(t *testing.T) {
+	root := worktree.Resolve(t.TempDir())
+	dir := filepath.Join(root, "nested + λ")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "symbolic alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, []byte("test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := locationID("", "/sample/markerless"); got != "33fc87a8d7207bfed8c8e4c56fae4ba0b6f7ee68" {
+		t.Fatalf("directory ID = %q", got)
+	}
+	for _, tc := range []struct {
+		name, query, requested, project string
+		status                          int
+	}{
+		{name: "no location", requested: root, project: root, status: 200},
+		{name: "relative location", query: "location[directory]=nested+%2B+%CE%BB", requested: "nested + λ", project: dir, status: 200},
+		{name: "symbolic link", query: queryLocationDirectory(alias), requested: alias, project: dir, status: 200},
+		{name: "lexical normalization", query: "location[directory]=./missing/../nested+%2B+%CE%BB/", requested: "nested + λ", project: dir, status: 200},
+		{name: "normalizes before symlink resolution", query: "location[directory]=symbolic+alias/../missing", requested: "missing", status: 404},
+		{name: "empty first query value", query: "location[directory]=&location[directory]=missing", requested: root, project: root, status: 200},
+		{name: "missing directory", query: "location[directory]=missing", requested: "missing", status: 404},
+		{name: "invalid UTF-8", query: "location[directory]=%FF", requested: "�", status: 404},
+		{name: "regular file", query: queryLocationDirectory(file), requested: file, status: 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			locationHandler(root).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/location?"+tc.query, nil))
+			if got := w.Result().Header.Get("Content-Type"); got != "application/json" {
+				t.Fatalf("content type = %q", got)
+			}
+			if w.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", w.Code, tc.status, w.Body)
+			}
+			switch w.Code {
+			case http.StatusOK:
+				var got locationInfo
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				want := locationInfo{Directory: tc.requested, Project: locationProject{
+					ID: locationID("", tc.project), Directory: tc.project, Canonical: tc.project,
+				}}
+				if got != want {
+					t.Fatalf("response = %#v, want %#v", got, want)
+				}
+			case http.StatusNotFound:
+				var got locationNotFound
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Tag != "LocationNotFoundError" || got.Message != "Location not found: "+tc.requested || got.Location["directory"] != tc.requested {
+					t.Fatalf("unexpected missing response %#v", got)
+				}
+			case http.StatusInternalServerError:
+				var got locationFailure
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Tag != "UnknownError" || got.Message != "Server failed to handle the request. Check server logs for details." || !regexp.MustCompile(`^err_[a-f0-9]{8}$`).MatchString(got.Ref) {
+					t.Fatalf("unexpected failure response %#v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestLocationGitIdentityAndCanonicalWorktree(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is unavailable")
+	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	root := worktree.Resolve(t.TempDir())
+	checkout := filepath.Join(root, "main checkout")
+	if err := os.Mkdir(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = checkout
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	assertProject := func(directory, id, projectDirectory, canonical string) {
+		t.Helper()
+		got := resolveLocationProject(context.Background(), directory)
+		want := locationProject{ID: id, Directory: projectDirectory, Canonical: canonical}
+		if got != want {
+			t.Fatalf("project for %s = %#v, want %#v", directory, got, want)
+		}
+	}
+	runGit("init", "--quiet")
+	assertProject(checkout, locationID("", checkout), checkout, checkout)
+	runGit("-c", "user.name=Location Test", "-c", "user.email=location@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "first")
+	rootCommit := runGit("rev-parse", "HEAD")
+	linked := filepath.Join(root, "linked checkout")
+	runGit("worktree", "add", "--quiet", "--detach", linked, "HEAD")
+	nested := filepath.Join(linked, "nested + λ")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	assertProject(nested, rootCommit, linked, checkout)
+	cache := filepath.Join(checkout, ".git", "opencode")
+	if err := os.WriteFile(cache, []byte("\nlegacy-id\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertProject(nested, "legacy-id", linked, checkout)
+	runGit("remote", "add", "origin", "user@EXAMPLE.test:org/repo.git")
+	const remoteID = "341f31222ab12ce1f6a45302da848d3f6acc200d"
+	assertProject(nested, remoteID, linked, checkout)
+	runGit("remote", "set-url", "origin", "https://user:password@example.test:8443/org/repo.git/?q=1")
+	assertProject(checkout, remoteID, checkout, checkout)
+	runGit("remote", "set-url", "origin", "file:///local/repo.git")
+	assertProject(nested, "legacy-id", linked, checkout)
+	if err := os.WriteFile(cache, []byte("legacy\x00id"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertProject(nested, rootCommit, linked, checkout)
+	if err := os.WriteFile(cache, []byte(strings.Repeat("a", 4097)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertProject(nested, rootCommit, linked, checkout)
+	if err := os.Remove(cache); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "symlink-target")
+	if err := os.WriteFile(target, []byte("external-id"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, cache); err != nil {
+		t.Fatal(err)
+	}
+	assertProject(nested, rootCommit, linked, checkout)
+}
+
+func queryLocationDirectory(directory string) string {
+	return url.Values{"location[directory]": {directory}}.Encode()
+}

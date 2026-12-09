@@ -1,0 +1,9 @@
+//go:build !unix
+
+package serverv2
+
+import "os"
+
+func openLocationDirectory(path string) (*os.File, error) { return os.Open(path) }
+
+func openLocationID(path string) (*os.File, error) { return os.Open(path) }

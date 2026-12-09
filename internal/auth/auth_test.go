@@ -33,8 +33,8 @@ func TestMissingCredentials401(t *testing.T) {
 	if rr.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", rr.Code)
 	}
-	if got := rr.Header().Get("WWW-Authenticate"); got != wwwAuthenticate {
-		t.Errorf("WWW-Authenticate = %q, want %q", got, wwwAuthenticate)
+	if got := rr.Header().Get("WWW-Authenticate"); got != BasicChallenge {
+		t.Errorf("WWW-Authenticate = %q, want %q", got, BasicChallenge)
 	}
 	if rr.Body.Len() != 0 {
 		t.Errorf("401 body = %q, want empty", rr.Body.String())
