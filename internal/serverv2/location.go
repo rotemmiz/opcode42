@@ -2,12 +2,10 @@ package serverv2
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,6 +20,7 @@ import (
 
 	whatwgurl "github.com/nlnwa/whatwg-url/url"
 
+	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
@@ -29,6 +28,7 @@ type locationProject struct {
 	ID        string `json:"id"`
 	Directory string `json:"directory"`
 	Canonical string `json:"canonical"`
+	VCS       string `json:"-"`
 }
 
 type locationInfo struct {
@@ -42,13 +42,7 @@ type locationNotFound struct {
 	Message  string            `json:"message"`
 }
 
-type locationFailure struct {
-	Tag     string `json:"_tag"`
-	Message string `json:"message"`
-	Ref     string `json:"ref"`
-}
-
-func locationHandler(cwd string) http.HandlerFunc {
+func locationHandler(cwd string, catalog *project.Catalog) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		directory := normalizeRequestedDirectory(requestDirectory(r, cwd))
 		localPath := resolveLocationPath(cwd, directory)
@@ -61,18 +55,24 @@ func locationHandler(cwd string) http.HandlerFunc {
 				Message:  "Location not found: " + directory,
 			})
 		case err != nil:
-			writeLocationFailure(w, r, err)
+			writeUnexpected(w, r, err)
 		case !info.IsDir():
-			writeLocationFailure(w, r, errors.New("location is not a directory"))
+			writeUnexpected(w, r, errors.New("location is not a directory"))
 		default:
 			dir, err := openLocationDirectory(localPath)
 			if err != nil {
-				writeLocationFailure(w, r, err)
+				writeUnexpected(w, r, err)
 				return
 			}
 			_ = dir.Close()
-			project := resolveLocationProject(r.Context(), worktree.Resolve(localPath))
-			writeJSON(w, http.StatusOK, locationInfo{Directory: directory, Project: project})
+			found := resolveLocationProject(r.Context(), worktree.Resolve(localPath))
+			if err := catalog.Discover(r.Context(), project.Discovered{
+				ID: found.ID, Directory: found.Directory, Canonical: found.Canonical, VCS: found.VCS,
+			}); err != nil {
+				writeUnexpected(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, locationInfo{Directory: directory, Project: found})
 		}
 	}
 }
@@ -97,18 +97,6 @@ func requestDirectory(r *http.Request, cwd string) string {
 	return cwd
 }
 
-func writeLocationFailure(w http.ResponseWriter, r *http.Request, err error) {
-	var bytes [4]byte
-	_, _ = rand.Read(bytes[:])
-	ref := "err_" + hex.EncodeToString(bytes[:])
-	slog.ErrorContext(r.Context(), "V2 location request failed", "ref", ref, "error", err)
-	writeJSON(w, http.StatusInternalServerError, locationFailure{
-		Tag:     "UnknownError",
-		Message: "Server failed to handle the request. Check server logs for details.",
-		Ref:     ref,
-	})
-}
-
 func resolveLocationProject(ctx context.Context, directory string) locationProject {
 	for current := directory; ; current = filepath.Dir(current) {
 		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
@@ -128,7 +116,7 @@ func resolveLocationProject(ctx context.Context, directory string) locationProje
 					id = firstLocationRoot(string(output))
 				}
 			}
-			return locationProject{ID: locationID(id, current), Directory: current, Canonical: current}
+			return locationProject{ID: locationID(id, current), Directory: current, Canonical: current, VCS: "hg"}
 		}
 		if filepath.Dir(current) == current {
 			break
@@ -177,7 +165,7 @@ func gitLocationProject(ctx context.Context, root string) (locationProject, bool
 	if id == "" {
 		id = locationID("", worktree.Resolve(canonical))
 	}
-	return locationProject{ID: id, Directory: directory, Canonical: canonical}, true
+	return locationProject{ID: id, Directory: directory, Canonical: canonical, VCS: "git"}, true
 }
 
 func runLocationGit(ctx context.Context, directory string, arguments ...string) (string, error) {

@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/auth"
+	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/serverv2"
+	"github.com/rotemmiz/opcode42/internal/storage"
 )
 
 func runV2(opts options) error {
@@ -51,11 +53,18 @@ func runV2(opts options) error {
 	}
 	defer func() { _ = ln.Close() }()
 
+	db, err := storage.Open(storage.DefaultPath())
+	if err != nil {
+		return fmt.Errorf("open V2 storage: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+
 	handler, err := serverv2.New(serverv2.Options{
-		Version: version,
-		Auth:    authCfg,
-		Cwd:     cwd,
-		Address: ln.Addr().(*net.TCPAddr),
+		Version:  version,
+		Auth:     authCfg,
+		Cwd:      cwd,
+		Address:  ln.Addr().(*net.TCPAddr),
+		Projects: project.NewCatalog(db),
 	})
 	if err != nil {
 		return err

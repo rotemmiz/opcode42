@@ -1,6 +1,7 @@
 package serverv2
 
 import (
+	"iter"
 	"net/url"
 	"strings"
 
@@ -8,13 +9,21 @@ import (
 )
 
 func firstFormValue(query, key string) string {
-	for field := range strings.SplitSeq(query, "&") {
-		name, value, _ := strings.Cut(field, "=")
-		if decodeFormValue(name) == key {
-			return decodeFormValue(value)
-		}
+	for value := range formValues(query, key) {
+		return value
 	}
 	return ""
+}
+
+func formValues(query, key string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for field := range strings.SplitSeq(query, "&") {
+			name, value, _ := strings.Cut(field, "=")
+			if decodeFormValue(name) == key && !yield(decodeFormValue(value)) {
+				return
+			}
+		}
+	}
 }
 
 // URLSearchParams decodes valid escapes independently and replaces malformed UTF-8.
