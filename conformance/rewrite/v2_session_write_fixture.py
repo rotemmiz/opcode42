@@ -272,6 +272,8 @@ def collect(daemon, state):
             if expected["id"] == GENERATED and row.get("id") == session_id:
                 row["id"] = GENERATED
             if isinstance(row.get("time"), dict):
+                for field, value in row["time"].items():
+                    check(type(value) is int, label, f"{field} timestamp is not a JSON integer: {value!r}")
                 for field, value in expected["time"].items():
                     if value == CLOCK and field in row["time"]:
                         row["time"][field] = CLOCK

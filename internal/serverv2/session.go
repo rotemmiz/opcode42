@@ -80,11 +80,12 @@ func nativeSession(row session.ReadRow) sessionReadInfo {
 		}
 		info.Metadata, info.Permissions, info.Outcome = fields.Metadata, fields.Permissions, fields.Outcome
 		info.Time.Busy, info.Time.Idle, info.Time.Viewed = fields.Busy, fields.Idle, fields.Viewed
+		// Keep millisecond integers in decimal form for clients with Long fields.
 		if fields.Created != nil {
-			info.Time.Created = json.Number(strconv.FormatFloat(*fields.Created, 'g', -1, 64))
+			info.Time.Created = json.Number(strconv.FormatFloat(*fields.Created, 'f', -1, 64))
 		}
 		if fields.Archived != nil {
-			archived := json.Number(strconv.FormatFloat(*fields.Archived, 'g', -1, 64))
+			archived := json.Number(strconv.FormatFloat(*fields.Archived, 'f', -1, 64))
 			info.Time.Archived = &archived
 		}
 	}
