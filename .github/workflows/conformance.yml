@@ -38,6 +38,8 @@ jobs:
           cache: true
       - name: Verify pinned V2 operation ledger
         run: python3 conformance/rewrite/generate.py --check
+      - name: Verify pinned V2 session-write schemas
+        run: python3 conformance/rewrite/generate_session_write_schema.py --check
       - name: Build opcoded
         run: make build
       - name: Start opcoded
@@ -128,6 +130,20 @@ jobs:
         with:
           name: v2-transcript-history-evidence
           path: ${{ runner.temp }}/v2-transcript-history-evidence.json
+          if-no-files-found: ignore
+      - name: Compare Go session creation and import with pinned OpenCode V2
+        run: |
+          python3 -B conformance/rewrite/v2_session_write_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-session-write-evidence.json"
+      - name: Upload V2 session-write evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-session-write-evidence
+          path: ${{ runner.temp }}/v2-session-write-evidence.json
           if-no-files-found: ignore
       - name: Verify persistent PTY handoff on pinned OpenCode V2
         run: |

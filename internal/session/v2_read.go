@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -19,6 +20,22 @@ type ReadRow struct {
 	ProviderID string
 	HasAgent   bool
 	HasModel   bool
+	Native     *NativeFields
+}
+
+// NativeFields holds V2-only session values. Created and Archived override
+// the base millisecond columns when fractional precision must be preserved.
+type NativeFields struct {
+	TitlePresent bool
+	Variant      *string
+	Metadata     json.RawMessage
+	Permissions  json.RawMessage
+	Outcome      *string
+	Created      *float64
+	Busy         *float64
+	Idle         *float64
+	Viewed       *float64
+	Archived     *float64
 }
 
 // ReadFilter selects a page from the V2 session catalog. An empty ParentID
@@ -45,11 +62,14 @@ type ReadAnchor struct {
 
 const selectV2Columns = `SELECT id, project_id, slug, directory, path, parent_id, title, version,
 	cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
-	time_created, time_updated, time_archived, agent, model_id, provider_id FROM session`
+	session.time_created, time_updated, session.time_archived, agent, model_id, provider_id,
+	native.title_present, native.model_variant, native.metadata, native.permissions,
+	native.outcome, native.time_created, native.time_busy, native.time_idle, native.time_viewed, native.time_archived
+	FROM session LEFT JOIN session_v2_fields AS native ON native.session_id = session.id`
 
 // GetV2 returns the persisted session by ID, or ErrNotFound.
 func (s *Store) GetV2(ctx context.Context, id string) (ReadRow, error) {
-	row, err := scanV2(s.db.QueryRowContext(ctx, selectV2Columns+" WHERE id = ?", id))
+	row, err := scanV2(s.db.QueryRowContext(ctx, selectV2Columns+" WHERE session.id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReadRow{}, ErrNotFound
 	}
@@ -74,7 +94,7 @@ func (s *Store) ListV2(ctx context.Context, filter ReadFilter) ([]ReadRow, error
 		}
 	}
 	if filter.Search != "" {
-		conditions = append(conditions, "title GLOB ?")
+		conditions = append(conditions, "title GLOB ? AND COALESCE(native.title_present, 1)")
 		args = append(args, v2TitlePattern(filter.Search))
 	}
 	switch filter.ParentID {
@@ -87,9 +107,9 @@ func (s *Store) ListV2(ctx context.Context, filter ReadFilter) ([]ReadRow, error
 	}
 	if filter.Archived != nil {
 		if *filter.Archived {
-			conditions = append(conditions, "time_archived IS NOT NULL")
+			conditions = append(conditions, "session.time_archived IS NOT NULL")
 		} else {
-			conditions = append(conditions, "time_archived IS NULL")
+			conditions = append(conditions, "session.time_archived IS NULL")
 		}
 	}
 
@@ -140,12 +160,17 @@ func (s *Store) ListV2(ctx context.Context, filter ReadFilter) ([]ReadRow, error
 func scanV2(s scanner) (ReadRow, error) {
 	var row ReadRow
 	var path, parent, agent, model, provider sql.NullString
+	var present sql.NullBool
+	var metadata, permissions []byte
+	var native NativeFields
 	err := s.Scan(
 		&row.ID, &row.ProjectID, &row.Slug, &row.Directory, &path, &parent,
 		&row.Title, &row.Version, &row.Cost,
 		&row.Tokens.Input, &row.Tokens.Output, &row.Tokens.Reasoning,
 		&row.Tokens.Cache.Read, &row.Tokens.Cache.Write,
 		&row.Time.Created, &row.Time.Updated, &row.Time.Archived, &agent, &model, &provider,
+		&present, &native.Variant, &metadata, &permissions, &native.Outcome,
+		&native.Created, &native.Busy, &native.Idle, &native.Viewed, &native.Archived,
 	)
 	if err != nil {
 		return ReadRow{}, err
@@ -153,6 +178,11 @@ func scanV2(s scanner) (ReadRow, error) {
 	row.Path, row.ParentID, row.Agent = path.String, parent.String, agent.String
 	row.ModelID, row.ProviderID = model.String, provider.String
 	row.HasAgent, row.HasModel = agent.Valid, model.Valid && provider.Valid
+	if present.Valid {
+		native.TitlePresent = present.Bool
+		native.Metadata, native.Permissions = metadata, permissions
+		row.Native = &native
+	}
 	return row, nil
 }
 
