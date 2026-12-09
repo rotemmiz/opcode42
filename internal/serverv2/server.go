@@ -23,17 +23,19 @@ import (
 	"github.com/rotemmiz/opcode42/internal/engine/runstate"
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/session"
+	"github.com/rotemmiz/opcode42/internal/transcript"
 )
 
 // Options provides the daemon identity and the listener's actual bound address.
 type Options struct {
-	Version  string
-	Auth     auth.Config
-	Cwd      string
-	Address  *net.TCPAddr
-	Projects *project.Catalog
-	Sessions *session.Store
-	Runs     *runstate.RunState
+	Version    string
+	Auth       auth.Config
+	Cwd        string
+	Address    *net.TCPAddr
+	Projects   *project.Catalog
+	Sessions   *session.Store
+	Runs       *runstate.RunState
+	Transcript *transcript.Store
 }
 
 type serverInfo struct {
@@ -53,6 +55,9 @@ func New(opts Options) (http.Handler, error) {
 	}
 	if opts.Sessions == nil || opts.Runs == nil {
 		return nil, errors.New("V2 session store and run registry are required")
+	}
+	if opts.Transcript == nil {
+		return nil, errors.New("V2 transcript store is required")
 	}
 	tmp := filepath.Join(os.TempDir(), "opencode")
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
@@ -84,6 +89,7 @@ func New(opts Options) (http.Handler, error) {
 	mux.Get("/api/session", sessionListHandler(opts.Sessions))
 	mux.Get("/api/session/active", sessionActiveHandler(opts.Runs))
 	mux.Get("/api/session/{sessionID}", sessionGetHandler(opts.Sessions))
+	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript))
 	return authorize(opts.Auth, mux), nil
 }
 
@@ -92,8 +98,8 @@ func notFound(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.Statu
 func routeEscapedPath(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.EscapedPath()
-		if len(path) > 1 {
-			path = strings.TrimSuffix(path, "/")
+		if trimmed := strings.TrimRight(path, "/"); trimmed != "" {
+			path = trimmed
 		}
 		chi.RouteContext(r.Context()).RoutePath = path
 		next.ServeHTTP(w, r)

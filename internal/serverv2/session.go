@@ -125,27 +125,39 @@ func encodeSessionCursor(scope sessionScope, row session.ReadRow, direction stri
 
 func validSessionID(id string) bool { return strings.HasPrefix(id, "ses") }
 
+func sessionPathID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id, err := url.PathUnescape(chi.URLParam(r, "sessionID"))
+	if err != nil || !utf8.ValidString(id) {
+		notFound(w, r)
+		return "", false
+	}
+	if !validSessionID(id) {
+		writeJSON(w, http.StatusBadRequest, invalidRequest("Params", "sessionID", invalidSessionID))
+		return "", false
+	}
+	return id, true
+}
+
+func writeSessionNotFound(w http.ResponseWriter, id string) {
+	writeJSON(w, http.StatusNotFound, struct {
+		apiError
+		SessionID string `json:"sessionID"`
+	}{
+		apiError:  apiError{Tag: "SessionNotFoundError", Message: "Session not found: " + id},
+		SessionID: id,
+	})
+}
+
 func sessionGetHandler(store *session.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, err := url.PathUnescape(chi.URLParam(r, "sessionID"))
-		if err != nil || !utf8.ValidString(id) {
-			notFound(w, r)
-			return
-		}
-		if !validSessionID(id) {
-			writeJSON(w, http.StatusBadRequest, invalidRequest("Params", "sessionID", invalidSessionID))
+		id, ok := sessionPathID(w, r)
+		if !ok {
 			return
 		}
 		row, err := store.GetV2(r.Context(), id)
 		switch {
 		case errors.Is(err, session.ErrNotFound):
-			writeJSON(w, http.StatusNotFound, struct {
-				apiError
-				SessionID string `json:"sessionID"`
-			}{
-				apiError:  apiError{Tag: "SessionNotFoundError", Message: "Session not found: " + id},
-				SessionID: id,
-			})
+			writeSessionNotFound(w, id)
 		case err != nil:
 			writeUnexpected(w, r, err)
 		default:

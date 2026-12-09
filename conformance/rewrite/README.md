@@ -85,6 +85,25 @@ python3 -B conformance/rewrite/v2_session_reads_fixture.py \
   --output /path/to/session-reads-evidence.json
 ```
 
+## Transcript history
+
+The paired transcript fixture verifies native payloads, durable insertion order,
+both page directions, session-scoped anchors, and cursor reuse after restart.
+It seeds disposable native histories through the stock import endpoint and the
+Go transcript table.
+
+```sh
+python3 -B conformance/rewrite/v2_transcript_history_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/transcript-history-evidence.json
+```
+
+Migration 0004 backfills legacy messages in their existing history order.
+New messages retain their first committed sequence across updates. Legacy
+projection reads existing message and part data using the same snapshot as
+the page.
+
 ## Server plugin feasibility
 
 The [server plugin probe](../../packages/opcode42-plugin-host/v2-probe/README.md)
