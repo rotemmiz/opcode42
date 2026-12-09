@@ -90,11 +90,16 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 		panic(fmt.Errorf("register embedded session write schema: %w", err))
 	}
 	return map[string]*jsonschema.Schema{
-		"create":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/create"),
-		"import":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/import"),
-		"update":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/update"),
-		"prompt":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/prompt"),
-		"delivery": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/delivery"),
+		"create":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/create"),
+		"import":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/import"),
+		"update":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/update"),
+		"prompt":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/prompt"),
+		"delivery":              compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/delivery"),
+		"formCreate":            compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/formCreate"),
+		"formReply":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/formReply"),
+		"permissionCreate":      compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/permissionCreate"),
+		"permissionReply":       compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/permissionReply"),
+		"permissionSavedUpdate": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/permissionSavedUpdate"),
 	}
 })
 
@@ -176,6 +181,9 @@ func decodeSessionWriteValue(schema *jsonschema.Schema, value any, path string) 
 	}
 	switch value := value.(type) {
 	case map[string]any:
+		if writeSchemaExpectation(schema) == "Form.Answer" {
+			return decodeFormAnswer(schema, value, path)
+		}
 		if schema.AdditionalProperties == false {
 			projected := make(map[string]any)
 			for field := range strings.SplitSeq(schema.Comment, ",") {
@@ -279,6 +287,9 @@ func decodeSessionWriteUnion(schema *jsonschema.Schema, value any, path string) 
 		}
 	}
 	for _, branch := range schema.AnyOf {
+		if _, array := value.([]any); array && writeSchemaExpectation(schema) == "Form.Value" && writeSchemaType(branch) == "array" {
+			return decodeSessionWriteValue(branch, value, path)
+		}
 		if branch.Validate(value) == nil {
 			return decodeSessionWriteValue(branch, value, path)
 		}
@@ -403,7 +414,7 @@ func sessionWriteValidationError(schema *jsonschema.Schema, path string, err err
 		switch issue := validation.Causes[0].ErrorKind.(type) {
 		case *kind.Pattern:
 			switch issue.Want {
-			case "^ses", "^msg_", "^sh_":
+			case "^ses", "^msg_", "^sh_", "^frm_":
 				return invalidSessionPayload(path, "Expected a string starting with "+strconv.Quote(strings.TrimPrefix(issue.Want, "^")))
 			default:
 				return invalidSessionPayload(path, "Expected a string matching the RegExp "+issue.Want)

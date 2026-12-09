@@ -73,6 +73,11 @@ def generate():
     include("update", request("/api/session/{sessionID}", "patch"))
     include("prompt", request("/api/session/{sessionID}/prompt"))
     include("delivery", request("/api/session/{sessionID}/inbox/{inboxID}", "patch"))
+    include("formCreate", request("/api/session/{sessionID}/form"))
+    include("formReply", request("/api/session/{sessionID}/form/{formID}/reply"))
+    include("permissionCreate", request("/api/session/{sessionID}/permission"))
+    include("permissionReply", request("/api/session/{sessionID}/permission/{requestID}/reply"))
+    include("permissionSavedUpdate", request("/api/permission/saved/{id}", "patch"))
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Generated from conformance/rewrite/openapi/v2.4.5.json by generate_session_write_schema.py",

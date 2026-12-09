@@ -24,6 +24,26 @@ GROUPS = {
 }
 OWNERS = {group: team for team, groups in GROUPS.items() for group in groups.split()}
 
+# These runners compare the Go listener with the release. A listed operation
+# has live candidate coverage and may still have open release cases.
+CANDIDATE_FIXTURES = {
+    "v2_bootstrap_fixture.py": "server.info location.get",
+    "v2_decision_fixture.py": (
+        "form.list session.form.list session.form.create session.form.get session.form.cancel session.form.reply "
+        "permission.request.list permission.saved.list permission.saved.update permission.saved.remove "
+        "session.permission.list session.permission.create session.permission.get session.permission.reply"
+    ),
+    "v2_project_catalog_fixture.py": "project.list",
+    "v2_session_reads_fixture.py": "session.list session.get session.active",
+    "v2_transcript_history_fixture.py": "session.message.list",
+    "v2_session_write_fixture.py": "session.create experimental.session.import",
+    "v2_event_bootstrap_fixture.py": "event.subscribe session.update session.remove",
+    "v2_prompt_admission_fixture.py": (
+        "session.prompt session.inbox.list session.inbox.update session.inbox.cancel "
+        "session.interrupt experimental.session.wait"
+    ),
+}
+
 
 def operation_document():
     manifest = json.loads((ROOT / "oracles.json").read_bytes())
@@ -59,10 +79,19 @@ def recorded_fixtures():
 
 def generate(document, operations):
     evidence = recorded_fixtures()
+    candidate = {}
+    known_ids = {operation["operationId"] for _, _, operation in operations}
+    for fixture, names in CANDIDATE_FIXTURES.items():
+        if not (ROOT / fixture).is_file():
+            raise ValueError(f"missing candidate fixture: {fixture}")
+        for name in names.split():
+            if name not in known_ids:
+                raise ValueError(f"{fixture}: unknown operation {name}")
+            candidate.setdefault(name, set()).add(fixture)
     out = io.StringIO(newline="")
     writer = csv.writer(out, delimiter="\t", lineterminator="\n")
     writer.writerow(["oracle", "operation_id", "method", "path", "owner", "scope",
-                     "declared_responses", "declared_auth", "oracle_fixtures", "opcode_binding"])
+                     "declared_responses", "declared_auth", "oracle_fixtures", "candidate_fixtures", "opcode_binding"])
     for path, method, operation in operations:
         name = operation["operationId"]
         group = name.removeprefix("experimental.").split(".", 1)[0]
@@ -74,7 +103,9 @@ def generate(document, operations):
             VERSION, name, method, path, OWNERS[group],
             "experimental" if name.startswith("experimental.") else "standard",
             ",".join(sorted(operation["responses"])), ",".join(schemes),
-            ",".join(sorted(evidence.get(name, ()))), "v2-listener-pending",
+            ",".join(sorted(evidence.get(name, ()))),
+            ",".join(sorted(candidate.get(name, ()))),
+            "v2-native-opt-in" if name in candidate else "v2-listener-pending",
         ])
     return out.getvalue()
 

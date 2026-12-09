@@ -6,6 +6,7 @@ on:
       - "android/**"
       - "cmd/opcoded/**"
       - "internal/auth/**"
+      - "internal/config/**"
       - "internal/project/**"
       - "internal/serverv2/**"
       - "internal/session/**"
@@ -34,6 +35,7 @@ on:
       - "android/**"
       - "cmd/opcoded/**"
       - "internal/auth/**"
+      - "internal/config/**"
       - "internal/project/**"
       - "internal/serverv2/**"
       - "internal/session/**"
@@ -218,6 +220,7 @@ jobs:
             export ANDROID_E2E_OUTPUT_DIR="$ANDROID_E2E_OUTPUT_DIR/go-candidate"
             scripts/android-e2e.sh v2 opensPagedHistoryAndSwitchesBetweenSavedV2Servers
             scripts/android-e2e.sh v2-stream
+            scripts/android-e2e.sh v2-decisions
           )
 
       - name: Upload screen recording and test logs

@@ -55,6 +55,9 @@ func (writer sessionWriter) applyMutation(mutate func() ([]session.V2MutationEve
 			writer.removeRuns(event.Data.SessionID)
 		}
 		writer.events.publishSession(event.Type, event.Sequence, event.Version, "", event.Data, event.Data.SessionID, event.Created)
+		if event.Type == "session.deleted" && writer.removeDecisions != nil {
+			writer.removeDecisions(event.Data.SessionID, event.Directory)
+		}
 	}
 	return nil
 }

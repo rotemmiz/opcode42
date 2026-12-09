@@ -77,9 +77,9 @@ func TestV2MutationSequenceAfterImportRestartAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertV2MutationEvents(t, events, []V2MutationEvent{
-		{Type: "session.deleted", Sequence: 7, Version: 2, Data: V2MutationData{SessionID: root.ID}},
-		{Type: "session.deleted", Sequence: 1, Version: 2, Data: V2MutationData{SessionID: child.ID}},
-		{Type: "session.deleted", Sequence: 1, Version: 2, Data: V2MutationData{SessionID: grandchild.ID}},
+		{Type: "session.deleted", Sequence: 7, Version: 2, Data: V2MutationData{SessionID: root.ID}, Directory: root.Directory},
+		{Type: "session.deleted", Sequence: 1, Version: 2, Data: V2MutationData{SessionID: child.ID}, Directory: child.Directory},
+		{Type: "session.deleted", Sequence: 1, Version: 2, Data: V2MutationData{SessionID: grandchild.ID}, Directory: grandchild.Directory},
 	})
 	for _, id := range []string{root.ID, child.ID, grandchild.ID} {
 		if _, err := store.GetV2(ctx, id); !errors.Is(err, ErrNotFound) {
@@ -205,7 +205,7 @@ func TestV2MutationReservesOldImportSequencesWithoutCounter(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertV2MutationEvents(t, events, []V2MutationEvent{
-		{Type: "session.deleted", Sequence: 3, Version: 2, Data: V2MutationData{SessionID: root.ID}},
-		{Type: "session.deleted", Sequence: 3, Version: 2, Data: V2MutationData{SessionID: child.ID}},
+		{Type: "session.deleted", Sequence: 3, Version: 2, Data: V2MutationData{SessionID: root.ID}, Directory: root.Directory},
+		{Type: "session.deleted", Sequence: 3, Version: 2, Data: V2MutationData{SessionID: child.ID}, Directory: child.Directory},
 	})
 }
