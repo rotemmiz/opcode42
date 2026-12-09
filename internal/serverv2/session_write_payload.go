@@ -75,6 +75,10 @@ var sessionWriteSchemaJSON []byte
 
 const sessionWriteSchemaURL = "urn:opcode42:v2.4.5:session-write"
 
+// DateTimeUtcFromMillis in the pinned Effect schema uses ECMAScript TimeClip.
+// The bound applies before truncation. Both endpoints are valid.
+const maxEpochMillis = 8640000000000000
+
 var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(sessionWriteSchemaJSON))
 	if err != nil {
@@ -93,28 +97,33 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 
 func readCreatePayload(r *http.Request) (createPayload, *invalidRequestError) {
 	var result createPayload
-	value, invalid := readSessionWritePayload(r, "create")
-	if invalid != nil {
-		return result, invalid
+	value, err := readSessionWritePayload(r, "create")
+	if err != nil {
+		var invalid *invalidRequestError
+		if errors.As(err, &invalid) {
+			return result, invalid
+		}
+		return result, invalidSessionPayload("", "Expected a valid JSON body")
 	}
-	invalid = decodeSessionWritePayload(value, &result)
+	invalid := decodeSessionWritePayload(value, &result)
 	return result, invalid
 }
 
 func readImportPayload(r *http.Request) (importPayload, *invalidRequestError, error) {
 	var result importPayload
-	value, invalid := readSessionWritePayload(r, "import")
-	if invalid != nil {
-		return result, invalid, nil
-	}
-	if err := clipImportedTimes(value); err != nil {
+	value, err := readSessionWritePayload(r, "import")
+	if err != nil {
+		var invalid *invalidRequestError
+		if errors.As(err, &invalid) {
+			return result, invalid, nil
+		}
 		return result, nil, err
 	}
-	invalid = decodeSessionWritePayload(value, &result)
+	invalid := decodeSessionWritePayload(value, &result)
 	return result, invalid, nil
 }
 
-func readSessionWritePayload(r *http.Request, operation string) (map[string]any, *invalidRequestError) {
+func readSessionWritePayload(r *http.Request, operation string) (map[string]any, error) {
 	if r.Body == nil {
 		return nil, invalidSessionPayload("", "Expected object")
 	}
@@ -137,9 +146,9 @@ func readSessionWritePayload(r *http.Request, operation string) (map[string]any,
 			}
 		}
 	}
-	value, invalid := decodeSessionWriteValue(sessionWriteSchemas()[operation], value, "")
-	if invalid != nil {
-		return nil, invalid
+	value, err = decodeSessionWriteValue(sessionWriteSchemas()[operation], value, "")
+	if err != nil {
+		return nil, err
 	}
 	return value.(map[string]any), nil
 }
@@ -157,7 +166,7 @@ func decodeSessionWritePayload(value map[string]any, result any) *invalidRequest
 
 // Effect structs discard unknown keys on decode. Keep that behavior while
 // validating the known fields against the pinned public schema.
-func decodeSessionWriteValue(schema *jsonschema.Schema, value any, path string) (any, *invalidRequestError) {
+func decodeSessionWriteValue(schema *jsonschema.Schema, value any, path string) (any, error) {
 	schema = dereferenceWriteSchema(schema)
 	if len(schema.AnyOf) > 0 {
 		return decodeSessionWriteUnion(schema, value, path)
@@ -174,9 +183,9 @@ func decodeSessionWriteValue(schema *jsonschema.Schema, value any, path string) 
 					}
 					continue
 				}
-				decoded, invalid := decodeSessionWriteValue(schema.Properties[field], raw, writePropertyPath(path, field))
-				if invalid != nil {
-					return nil, invalid
+				decoded, err := decodeSessionWriteValue(schema.Properties[field], raw, writePropertyPath(path, field))
+				if err != nil {
+					return nil, err
 				}
 				if decoded != nil || slices.Contains(schema.Required, field) {
 					projected[field] = decoded
@@ -199,9 +208,9 @@ func decodeSessionWriteValue(schema *jsonschema.Schema, value any, path string) 
 			if itemSchema == nil {
 				break
 			}
-			decoded, invalid := decodeSessionWriteValue(itemSchema, item, path+"["+strconv.Itoa(i)+"]")
-			if invalid != nil {
-				return nil, invalid
+			decoded, err := decodeSessionWriteValue(itemSchema, item, path+"["+strconv.Itoa(i)+"]")
+			if err != nil {
+				return nil, err
 			}
 			value[i] = decoded
 		}
@@ -212,19 +221,28 @@ func decodeSessionWriteValue(schema *jsonschema.Schema, value any, path string) 
 		}
 		// Effect decodes JSON numbers as IEEE 754 binary64. Do the same before
 		// checking bounds and integer constraints.
-		return number, validateSessionWriteValue(schema, number, path)
+		if err := validateSessionWriteValue(schema, number, path); err != nil {
+			return nil, err
+		}
+		if schema.Comment == "DateTimeUtcFromMillis" {
+			if number < -maxEpochMillis || number > maxEpochMillis {
+				return nil, fmt.Errorf("transcript timestamp at %s is outside the representable datetime range", path)
+			}
+			number = float64(int64(number))
+		}
+		return number, nil
 	}
 	return value, validateSessionWriteValue(schema, value, path)
 }
 
-func validateSessionWriteValue(schema *jsonschema.Schema, value any, path string) *invalidRequestError {
+func validateSessionWriteValue(schema *jsonschema.Schema, value any, path string) error {
 	if err := schema.Validate(value); err != nil {
 		return sessionWriteValidationError(schema, path, err)
 	}
 	return nil
 }
 
-func decodeSessionWriteUnion(schema *jsonschema.Schema, value any, path string) (any, *invalidRequestError) {
+func decodeSessionWriteUnion(schema *jsonschema.Schema, value any, path string) (any, error) {
 	if len(schema.AnyOf) == 2 && writeSchemaType(schema.AnyOf[1]) == "null" {
 		if value == nil {
 			return nil, nil
@@ -297,11 +315,15 @@ func writeSchemaTagMatch(schema *jsonschema.Schema, key string, value any) (decl
 	return true, tag.Enum.Values[0] == value
 }
 
-func errorsFromWriteUnionBranches(branches []*jsonschema.Schema, value any, path string) *invalidRequestError {
+func errorsFromWriteUnionBranches(branches []*jsonschema.Schema, value any, path string) error {
 	messages := make([]string, 0, len(branches))
 	for _, branch := range branches {
-		_, invalid := decodeSessionWriteValue(branch, value, path)
-		if invalid != nil {
+		_, err := decodeSessionWriteValue(branch, value, path)
+		if err != nil {
+			var invalid *invalidRequestError
+			if !errors.As(err, &invalid) {
+				return err
+			}
 			messages = append(messages, invalid.Message)
 		}
 	}
@@ -398,6 +420,10 @@ func sessionWriteValidationError(schema *jsonschema.Schema, path string, err err
 
 func writePropertyPath(path, field string) string {
 	return path + "[" + strconv.Quote(field) + "]"
+}
+
+func (e *invalidRequestError) Error() string {
+	return e.Message
 }
 
 func invalidSessionPayload(path, reason string) *invalidRequestError {

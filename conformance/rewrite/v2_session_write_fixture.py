@@ -464,6 +464,15 @@ def collect(daemon, state):
         unexpected("import-invalid-updated-before-session-conflict",
                    post(port, IMPORT, transfer(invalid_update, batch_collision, relative)))
 
+        invalid_created = {**rejected, "title": 1, "time": {**invalid_dates, "created": out_of_range}}
+        unexpected("import-invalid-created-before-title", post(port, IMPORT, transfer(invalid_created, [])))
+        record("import-invalid-cost-before-created",
+               post(port, IMPORT, transfer({**invalid_created, "cost": "USD"}, [])),
+               invalid("Expected Money.USD", "info", "cost"))
+        invalid_message = {**rows[0], "text": 1, "time": {"created": out_of_range}}
+        unexpected("import-invalid-message-date-before-text",
+                   post(port, IMPORT, transfer(rejected, [invalid_message])))
+
         fractional_rows, clipped_rows = fractional_history(rows)
         fractional_info = {
             **source, "id": "ses_write_fractional", "cost": 0.125,

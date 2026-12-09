@@ -322,3 +322,54 @@ func TestReadImportPayloadRejectsOutOfRangeTimestamps(t *testing.T) {
 		})
 	}
 }
+
+func TestReadImportPayloadReportsFirstDecodeIssue(t *testing.T) {
+	badDate := func(body string) string {
+		return strings.Replace(body, `"created":1.25`, `"created":8640000000000001`, 1)
+	}
+	const badDateMessage = `{"id":"msg_date","time":{"created":8640000000000001},"type":"user","text":"message"}`
+	const badTextMessage = `{"id":"msg_text","time":{"created":1},"type":"user","text":1}`
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+		path string
+	}{
+		{"cost before date", strings.Replace(badDate(importPayloadBody("", "")), `"cost":1.25`, `"cost":"bad"`, 1),
+			"Expected Money.USD\n  at [\"info\"][\"cost\"]", ""},
+		{"created before updated", strings.Replace(badDate(importPayloadBody("", "")), `"updated":2.25`, `"updated":"bad"`, 1),
+			"", `["info"]["time"]["created"]`},
+		{"date before title", badDate(importPayloadBody(`"title":1`, "")),
+			"", `["info"]["time"]["created"]`},
+		{"info date before bad message", badDate(importPayloadBody("", badTextMessage)),
+			"", `["info"]["time"]["created"]`},
+		{"message date before later bad message", importPayloadBody("", badDateMessage+","+badTextMessage),
+			"", `["messages"][0]["time"]["created"]`},
+		{"message date before bad text in same message", importPayloadBody("", strings.Replace(badDateMessage, `"text":"message"`, `"text":1`, 1)),
+			"", `["messages"][0]["time"]["created"]`},
+		{"info title before bad message date", importPayloadBody(`"title":1`, badDateMessage),
+			"Expected string\n  at [\"info\"][\"title\"]", ""},
+		{"bad message text before later message date", importPayloadBody("", badTextMessage+","+badDateMessage),
+			"Expected string\n  at [\"messages\"][0][\"text\"]", ""},
+		{"tool state before tool date", importPayloadBody("", `{"id":"msg_tool","type":"assistant","agent":"build",
+			"model":{"id":"m","providerID":"p"},"time":{"created":1},"content":[
+				{"type":"tool","id":"x","name":"lookup","time":{"created":1,"ran":8640000000000001},
+					"state":{"status":"running","input":{}}}]}`),
+			"Missing key\n  at [\"messages\"][0][\"content\"][0][\"state\"][\"metadata\"]", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/api/experimental/session/import", strings.NewReader(tc.body))
+			_, invalid, err := readImportPayload(r)
+			if tc.path != "" {
+				if invalid != nil || err == nil || !strings.Contains(err.Error(), tc.path) {
+					t.Fatalf("decode returned invalid %+v, %v, want out-of-range datetime at %s", invalid, err, tc.path)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertWritePayloadError(t, invalid, tc.want)
+		})
+	}
+}

@@ -17,6 +17,16 @@ def generate():
     components = api["components"]["schemas"]
     definitions = {}
 
+    # The pinned source uses DateTimeUtcFromMillis for these fields, while
+    # OpenAPI exposes their encoded type as a plain number.
+    for name, component in components.items():
+        if name == "Session.Info" or name.startswith("Session.Message."):
+            time = component.get("properties", {}).get("time")
+            if time is not None:
+                for field in time["properties"].values():
+                    field["$comment"] = "DateTimeUtcFromMillis"
+    components["Session.Message.Assistant.Retry"]["properties"]["at"]["$comment"] = "DateTimeUtcFromMillis"
+
     def include(name, schema):
         if name not in definitions:
             definitions[name] = None

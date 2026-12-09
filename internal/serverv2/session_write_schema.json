@@ -256,22 +256,28 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "updated": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "busy": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "idle": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "viewed": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "archived": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -529,7 +535,8 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -573,7 +580,8 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -617,7 +625,8 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -684,7 +693,8 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -883,7 +893,8 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -927,7 +938,8 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -971,7 +983,8 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -1020,10 +1033,12 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "completed": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -1126,16 +1141,20 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "firstToken": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "streamed": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "completed": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -1277,10 +1296,12 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "completed": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -1338,13 +1359,16 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "ran": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             },
             "completed": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -1597,7 +1621,8 @@
           "exclusiveMinimum": 0
         },
         "at": {
-          "type": "number"
+          "type": "number",
+          "$comment": "DateTimeUtcFromMillis"
         },
         "error": {
           "$ref": "#/$defs/Session.StructuredError"
@@ -1643,7 +1668,8 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -1699,7 +1725,8 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -1767,7 +1794,8 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
@@ -1823,7 +1851,8 @@
           "type": "object",
           "properties": {
             "created": {
-              "type": "number"
+              "type": "number",
+              "$comment": "DateTimeUtcFromMillis"
             }
           },
           "required": [
