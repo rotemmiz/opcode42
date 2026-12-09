@@ -35,7 +35,9 @@ type Client struct {
 	// HTTPClient defaults to http.DefaultClient.
 	HTTPClient *http.Client
 	// Cap is the capability reported to the tool registry.
-	Cap llm.Capability
+	Cap           llm.Capability
+	requireFinish bool
+	encodePDF     bool
 }
 
 var _ llm.Provider = (*Client)(nil)
@@ -50,6 +52,11 @@ type Options struct {
 	Headers    map[string]string
 	HTTPClient *http.Client
 	Capability llm.Capability
+	// RequireFinish treats a read failure or EOF before message_stop as a
+	// provider error.
+	RequireFinish bool
+	// EncodePDF sends PDF attachments as Messages document blocks.
+	EncodePDF bool
 }
 
 // New builds a Client with defaults filled in.
@@ -61,10 +68,16 @@ func New(opts Options) *Client {
 	capability := opts.Capability
 	capability.Streaming = true
 	c := &Client{
-		BaseURL: orDefault(opts.BaseURL, defaultBaseURL),
-		APIKey:  opts.APIKey, Model: opts.Model,
-		Version:   orDefault(opts.Version, defaultAPIVersion),
-		MaxTokens: opts.MaxTokens, Headers: opts.Headers, HTTPClient: hc, Cap: capability,
+		BaseURL:       orDefault(opts.BaseURL, defaultBaseURL),
+		APIKey:        opts.APIKey,
+		Model:         opts.Model,
+		Version:       orDefault(opts.Version, defaultAPIVersion),
+		MaxTokens:     opts.MaxTokens,
+		Headers:       opts.Headers,
+		HTTPClient:    hc,
+		Cap:           capability,
+		requireFinish: opts.RequireFinish,
+		encodePDF:     opts.EncodePDF,
 	}
 	if c.MaxTokens <= 0 {
 		c.MaxTokens = defaultMaxTokens

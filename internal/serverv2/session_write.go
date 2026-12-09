@@ -20,12 +20,13 @@ import (
 )
 
 type sessionWriter struct {
-	cwd       string
-	version   string
-	projects  *project.Catalog
-	sessions  *session.Store
-	events    *eventFeed
-	mutations *sync.Mutex
+	cwd        string
+	version    string
+	projects   *project.Catalog
+	sessions   *session.Store
+	events     *eventFeed
+	mutations  *sync.Mutex
+	removeRuns func(string)
 }
 
 func (writer sessionWriter) create(w http.ResponseWriter, r *http.Request) {

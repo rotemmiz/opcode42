@@ -71,6 +71,7 @@ type options struct {
 
 func main() {
 	host := flag.String("host", "127.0.0.1", "host/interface to bind")
+	flag.StringVar(host, "hostname", "127.0.0.1", "host/interface to bind")
 	port := flag.Int("port", 4096, "HTTP listen port (0 = OS-assigned)")
 	enableMDNS := flag.Bool("mdns", false, "advertise the daemon over mDNS")
 	mdnsDomain := flag.String("mdns-domain", "", "mDNS host (default opencode.local)")
@@ -102,6 +103,7 @@ func main() {
 	// (cli/network.ts:44-61).
 	explicit := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	explicit["host"] = explicit["host"] || explicit["hostname"]
 
 	opts := resolveOptions(options{
 		host:              *host,

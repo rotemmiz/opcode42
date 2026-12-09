@@ -77,6 +77,18 @@ func (feed *eventFeed) publishSession(kind string, seq int64, version int, direc
 		event.Location = &sessionLocation{Directory: directory}
 	}
 
+	feed.publish(event)
+}
+
+func (feed *eventFeed) publishVolatile(kind, directory string, data any) {
+	event := wireEvent{ID: id.Ascending(id.Event), Created: time.Now().UnixMilli(), Type: kind, Data: data}
+	if directory != "" {
+		event.Location = &sessionLocation{Directory: directory}
+	}
+	feed.publish(event)
+}
+
+func (feed *eventFeed) publish(event wireEvent) {
 	feed.mu.Lock()
 	defer feed.mu.Unlock()
 	if len(feed.subscribers) == 0 {
@@ -84,12 +96,12 @@ func (feed *eventFeed) publishSession(kind string, seq int64, version int, direc
 	}
 	frame, err := eventFrame(event)
 	if err != nil {
-		slog.Error("encode V2 event", "type", kind, "error", err)
+		slog.Error("encode V2 event", "type", event.Type, "error", err)
 		return
 	}
 	for sub := range feed.subscribers {
 		if len(sub.filter) != 0 {
-			if _, includes := sub.filter[kind]; !includes {
+			if _, includes := sub.filter[event.Type]; !includes {
 				continue
 			}
 		}

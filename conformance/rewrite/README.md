@@ -163,6 +163,24 @@ Use the [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-aga
 for the candidate. Add `--record` on the pinned archive run to write a fresh
 observation for fixture review.
 
+## Prompt admission and inbox
+
+The paired runner drives both daemons over HTTP and SSE with the same local
+scripted provider. It checks ID retries, pending delivery modes, cancellation,
+attachment validation, consumed receipts, and the queue across a process restart.
+
+~~~sh
+python3 -B conformance/rewrite/v2_prompt_admission_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/prompt-admission-evidence.json
+~~~
+
+For these workflows, the Go candidate uses the shared launch arguments
+~~~json
+["--experimental-v2", "--hostname", "127.0.0.1", "--port", "<port>"]
+~~~
+
 ## Crash and restart
 
 The [pinned restart contract](fixtures/v2-crash-restart-v2.4.5.json) records

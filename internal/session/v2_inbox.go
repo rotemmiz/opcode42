@@ -1,0 +1,291 @@
+package session
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/rotemmiz/opcode42/internal/transcript"
+)
+
+// ErrInboxNotFound indicates that no pending item can change to the requested mode.
+var ErrInboxNotFound = errors.New("pending inbox item not found")
+
+// ErrInboxIDConflict indicates that another input or message owns the ID.
+var ErrInboxIDConflict = errors.New("inbox ID already in use")
+
+// InboxTime holds the creation timestamp of a native inbox item.
+type InboxTime struct {
+	Created int64 `json:"created"`
+}
+
+// InboxItem is the wire representation of a native inbox admission or pending item.
+type InboxItem struct {
+	ID        string          `json:"id"`
+	SessionID string          `json:"sessionID"`
+	Type      string          `json:"type"`
+	Delivery  string          `json:"delivery"`
+	Time      InboxTime       `json:"time"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+// EnqueueV2 inserts an item and reserves the enqueue event sequence atomically.
+// Retrying the ID of a pending item or a delivered user message returns its receipt.
+func (s *Store) EnqueueV2(ctx context.Context, item InboxItem) (InboxItem, bool, int64, error) {
+	tx, err := s.beginV2Mutation(ctx)
+	if err != nil {
+		return InboxItem{}, false, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	seq, err := currentV2Sequence(ctx, tx, item.SessionID)
+	if err != nil {
+		return InboxItem{}, false, 0, err
+	}
+	receipt, _, found, err := findV2InboxReceipt(ctx, tx, item)
+	if err != nil || found {
+		return receipt, false, 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO session_v2_inbox (id, session_id, type, created, payload, delivery)
+		VALUES (?, ?, ?, ?, ?, ?)`, item.ID, item.SessionID, item.Type, item.Time.Created,
+		string(item.Payload), item.Delivery); err != nil {
+		return InboxItem{}, false, 0, fmt.Errorf("insert V2 inbox item: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE session SET time_updated = MAX(time_updated, ?) WHERE id = ?", item.Time.Created, item.SessionID); err != nil {
+		return InboxItem{}, false, 0, fmt.Errorf("touch V2 prompt session: %w", err)
+	}
+	if err := commitV2InboxChange(ctx, tx, item.SessionID, seq+1); err != nil {
+		return InboxItem{}, false, 0, err
+	}
+	return item, true, seq + 1, nil
+}
+
+// FindInboxReceiptV2 looks up an existing receipt before resolving attachments.
+// Pending receipts can wake the execution loop when a retry requests resume.
+func (s *Store) FindInboxReceiptV2(ctx context.Context, item InboxItem) (receipt InboxItem, pending, found bool, err error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return InboxItem{}, false, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return findV2InboxReceipt(ctx, tx, item)
+}
+
+func findV2InboxReceipt(ctx context.Context, tx *sql.Tx, item InboxItem) (InboxItem, bool, bool, error) {
+	receipt, err := scanV2Inbox(tx.QueryRowContext(ctx, `
+		SELECT id, session_id, type, delivery, created, payload FROM session_v2_inbox WHERE id = ?`, item.ID))
+	if err == nil {
+		if receipt.SessionID != item.SessionID || receipt.Type != item.Type {
+			return InboxItem{}, false, false, ErrInboxIDConflict
+		}
+		return receipt, true, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return InboxItem{}, false, false, fmt.Errorf("read V2 inbox receipt: %w", err)
+	}
+	receipt, err = v2InboxTranscriptReceipt(ctx, tx, item)
+	if errors.Is(err, sql.ErrNoRows) {
+		return InboxItem{}, false, false, nil
+	}
+	return receipt, false, err == nil, err
+}
+
+func v2InboxTranscriptReceipt(ctx context.Context, tx *sql.Tx, item InboxItem) (InboxItem, error) {
+	var sessionID, recordType string
+	var native sql.NullString
+	err := tx.QueryRowContext(ctx, "SELECT session_id, type, native FROM session_transcript WHERE id = ?", item.ID).
+		Scan(&sessionID, &recordType, &native)
+	if errors.Is(err, sql.ErrNoRows) {
+		return InboxItem{}, err
+	}
+	if err != nil {
+		return InboxItem{}, fmt.Errorf("read transcript for V2 inbox receipt: %w", err)
+	}
+	if sessionID != item.SessionID || recordType != item.Type || recordType != "user" || !native.Valid {
+		return InboxItem{}, ErrInboxIDConflict
+	}
+	type userPayload struct {
+		Text     string          `json:"text"`
+		Files    json.RawMessage `json:"files,omitempty"`
+		Agents   json.RawMessage `json:"agents,omitempty"`
+		Skills   json.RawMessage `json:"skills,omitempty"`
+		Metadata json.RawMessage `json:"metadata,omitempty"`
+	}
+	var record struct {
+		Time InboxTime `json:"time"`
+		userPayload
+	}
+	if err := json.Unmarshal([]byte(native.String), &record); err != nil {
+		return InboxItem{}, fmt.Errorf("decode transcript for V2 inbox receipt: %w", err)
+	}
+	payload, err := json.Marshal(record.userPayload)
+	if err != nil {
+		return InboxItem{}, fmt.Errorf("encode V2 inbox receipt payload: %w", err)
+	}
+	item.Time = record.Time
+	item.Payload = payload
+	return item, nil
+}
+
+// ListInboxV2 returns the pending items in admission order.
+func (s *Store) ListInboxV2(ctx context.Context, sessionID string) ([]InboxItem, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM session WHERE id = ?)", sessionID).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("check V2 inbox session: %w", err)
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, session_id, type, delivery, created, payload FROM session_v2_inbox
+		WHERE session_id = ? ORDER BY sequence`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("list V2 inbox: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := []InboxItem{}
+	for rows.Next() {
+		item, err := scanV2Inbox(rows)
+		if err != nil {
+			return nil, fmt.Errorf("read V2 inbox item: %w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list V2 inbox: %w", err)
+	}
+	return items, tx.Commit()
+}
+
+// SetInboxDeliveryV2 changes a pending item's delivery and reserves its event sequence.
+func (s *Store) SetInboxDeliveryV2(ctx context.Context, sessionID, inboxID, delivery string) (bool, int64, error) {
+	tx, err := s.beginV2Mutation(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	seq, err := currentV2Sequence(ctx, tx, sessionID)
+	if err != nil {
+		return false, 0, err
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE session_v2_inbox SET delivery = ? WHERE session_id = ? AND id = ? AND delivery <> ?`,
+		delivery, sessionID, inboxID, delivery)
+	if err != nil {
+		return false, 0, fmt.Errorf("update V2 inbox delivery: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return false, 0, err
+	}
+	if updated == 0 {
+		return false, 0, ErrInboxNotFound
+	}
+	if err := commitV2InboxChange(ctx, tx, sessionID, seq+1); err != nil {
+		return false, 0, err
+	}
+	return true, seq + 1, nil
+}
+
+// CancelInboxV2 cancels a pending item and reserves the cancel event sequence.
+// Unavailable items leave the session unchanged.
+func (s *Store) CancelInboxV2(ctx context.Context, sessionID, inboxID string) (bool, int64, error) {
+	return s.finishInboxV2(ctx, sessionID, inboxID, nil)
+}
+
+// DeliverInboxV2 atomically removes a pending item, appends its native
+// transcript record, and reserves the delivery event sequence.
+func (s *Store) DeliverInboxV2(ctx context.Context, sessionID, inboxID string, record json.RawMessage) (bool, int64, error) {
+	var envelope struct {
+		ID   string `json:"id"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(record, &envelope); err != nil {
+		return false, 0, fmt.Errorf("decode V2 inbox delivery record: %w", err)
+	}
+	if envelope.ID != inboxID || envelope.Type != "user" {
+		return false, 0, errors.New("V2 inbox delivery requires a user record matching the inbox ID")
+	}
+	return s.finishInboxV2(ctx, sessionID, inboxID, record)
+}
+
+func (s *Store) finishInboxV2(ctx context.Context, sessionID, inboxID string, record json.RawMessage) (bool, int64, error) {
+	tx, err := s.beginV2Mutation(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	seq, err := currentV2Sequence(ctx, tx, sessionID)
+	if err != nil {
+		return false, 0, err
+	}
+	var itemType string
+	err = tx.QueryRowContext(ctx, `
+		DELETE FROM session_v2_inbox WHERE session_id = ? AND id = ? RETURNING type`, sessionID, inboxID).Scan(&itemType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, fmt.Errorf("finish V2 inbox item: %w", err)
+	}
+	if record != nil {
+		if itemType != "user" {
+			return false, 0, ErrInboxIDConflict
+		}
+		if err := transcript.AppendNativeBatch(ctx, tx, sessionID, []json.RawMessage{record}); err != nil {
+			if errors.Is(err, transcript.ErrNativeRecordExists) {
+				return false, 0, ErrInboxIDConflict
+			}
+			return false, 0, err
+		}
+	}
+	if err := commitV2InboxChange(ctx, tx, sessionID, seq+1); err != nil {
+		return false, 0, err
+	}
+	return true, seq + 1, nil
+}
+
+func scanV2Inbox(row interface{ Scan(...any) error }) (InboxItem, error) {
+	var item InboxItem
+	var payload string
+	err := row.Scan(&item.ID, &item.SessionID, &item.Type, &item.Delivery, &item.Time.Created, &payload)
+	item.Payload = json.RawMessage(payload)
+	return item, err
+}
+
+func currentV2Sequence(ctx context.Context, tx *sql.Tx, sessionID string) (int64, error) {
+	var seq int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT `+v2LastSequence+` FROM session
+		LEFT JOIN session_v2_sequence AS sequence ON sequence.session_id = session.id
+		WHERE session.id = ?`, sessionID).Scan(&seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read V2 session sequence: %w", err)
+	}
+	return seq, nil
+}
+
+func commitV2InboxChange(ctx context.Context, tx *sql.Tx, sessionID string, seq int64) error {
+	if err := recordV2Sequence(ctx, tx, sessionID, seq); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit V2 inbox change: %w", err)
+	}
+	return nil
+}

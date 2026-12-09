@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Compare V2 prompt admission, persistent inbox mutations, and optional execution."""
+
+import argparse
+import http.client
+import json
+from pathlib import Path
+import secrets
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+from capture import probe, sha256
+from capture_event_filters import read_event
+from capture_v2_crash_restart import closed_stream, event_stream, require
+from restart_process_fixture import available_port, crash_server, restart_environment, restart_server
+from restart_provider_fixture import restart_model
+from v2_daemon import select_daemon
+
+
+API = "/api/session"
+SESSION = "ses_inbox_fixture"
+OTHER = "ses_inbox_fixture_other"
+MISSING = "ses_inbox_fixture_missing"
+IMPORTED = "ses_inbox_fixture_imported"
+ENQUEUED = "session.inbox.enqueued"
+CHANGED = "session.inbox.delivery.changed"
+CANCELLED = "session.inbox.cancelled"
+DELIVERED = "session.inbox.delivered"
+STARTED = "session.execution.started"
+SUCCEEDED = "session.execution.succeeded"
+INBOX_EVENTS = {ENQUEUED, CHANGED, CANCELLED, DELIVERED, STARTED, SUCCEEDED}
+UNSUPPORTED_URI = "https://example.invalid/attachment"
+
+
+def path(session, leaf):
+    return f"{API}/{session}/{leaf}"
+
+
+def invalid(message, field, *, kind="Payload"):
+    return {"_tag": "InvalidRequestError", "message": message + "\n  at " + field, "kind": kind}
+
+
+def conflict(message, resource):
+    return {"_tag": "ConflictError", "message": f"{message}: {resource}", "resource": resource}
+
+
+def missing(session):
+    return {"_tag": "SessionNotFoundError", "sessionID": session, "message": f"Session not found: {session}"}
+
+
+def event(kind, session, inbox=None, **fields):
+    data = {"sessionID": session, **fields}
+    if inbox is not None:
+        data["inboxID"] = inbox
+    return kind, data
+
+
+def enqueued(receipt):
+    item = {key: receipt[key] for key in ("type", "payload", "delivery")}
+    return event(ENQUEUED, receipt["sessionID"], receipt["id"], item=item)
+
+
+def events_through(response, marker, observed, seen_ids, sequences):
+    selected = []
+    for _ in range(256):
+        row = read_event(response)
+        observed.append(row)
+        require(isinstance(row["id"], str) and row["id"] and row["id"] not in seen_ids,
+                f"SSE reused an event ID: {row}")
+        seen_ids.add(row["id"])
+        if row["type"] in INBOX_EVENTS:
+            session = row["data"]["sessionID"]
+            seq = row["durable"]["seq"]
+            require(row["durable"] == {"aggregateID": session, "seq": seq, "version": 1}
+                    and type(seq) is int and seq > sequences.get(session, -1),
+                    f"Invalid durable session event: {row}")
+            require(type(row["created"]) is int, f"Invalid event timestamp: {row}")
+            sequences[session] = seq
+            selected.append((row["type"], row["data"]))
+        if (row["type"], row["data"]) == marker:
+            return selected
+    raise RuntimeError(f"Did not receive SSE marker {marker!r}")
+
+
+def exercise(daemon, state, report, wake):
+    workspace = state / "Prompt admission workspace λ"
+    port = available_port()
+    password = secrets.token_urlsafe(24)
+    records = report["http"] = {}
+    seen_ids, sequences = set(), {}
+
+    def request(label, method, route, body=None, *, status=200, expected=None, user="opencode", wrong=False):
+        result = probe(port, method, route, user, body, password="wrong" if wrong else password)
+        records[label] = {"method": method, "path": route, "request": body, **result}
+        require(result["status"] == status, f"{label}: expected HTTP {status}, got {result}")
+        require(result["media_type"] == (None if status == 204 else "application/json"),
+                f"{label}: unexpected media type {result}")
+        if expected is not None:
+            require(result["body"] == expected, f"{label}: expected {expected}, got {result['body']}")
+        if status == 401:
+            require(result.get("www_authenticate") == 'Basic realm="Secure Area"',
+                    f"{label}: invalid authentication challenge")
+        return result.get("body")
+
+    def prompt(label, session, payload, *, delivery="steer", stored=None):
+        body = request(label, "POST", path(session, "prompt"), {"resume": False, **payload})
+        row = body["data"]
+        created = row["time"]["created"]
+        require(type(created) is int and created > 0, f"{label}: invalid receipt timestamp {created}")
+        item_id = payload.get("id")
+        if item_id is None:
+            item_id = row["id"]
+            require(isinstance(item_id, str) and item_id.startswith("msg_") and len(item_id) > 4,
+                    f"{label}: invalid generated ID {item_id!r}")
+        expected_payload = {"text": payload["text"]} if stored is None else stored
+        require(body == {"data": {"id": item_id, "sessionID": session, "time": {"created": created},
+                                  "type": "user", "payload": expected_payload, "delivery": delivery}},
+                f"{label}: unexpected prompt receipt {body}")
+        return row
+
+    def inbox(label, session, rows):
+        request(label, "GET", path(session, "inbox"), expected={"data": rows})
+
+    def patch(label, session, item_id, delivery, status=204):
+        expected = conflict(f"Pending input cannot change to {delivery}", item_id) if status == 409 else None
+        request(label, "PATCH", path(session, f"inbox/{item_id}"), {"delivery": delivery},
+                status=status, expected=expected)
+
+    def cancel(label, session, item_id):
+        request(label, "DELETE", path(session, f"inbox/{item_id}"), status=204)
+
+    def retry(label, row, *, delivery="queue"):
+        return prompt(label, row["sessionID"], {"id": row["id"], "text": "Changed retry text", "delivery": "queue",
+                                                "metadata": {"new": True}, "files": [{"uri": UNSUPPORTED_URI}]},
+                      delivery=delivery, stored=row["payload"])
+
+    def prompt_conflict(label, session, item_id):
+        request(label, "POST", path(session, "prompt"), {"id": item_id, "text": "Collision", "resume": False},
+                status=409, expected=conflict("Prompt message ID conflicts with an existing durable record", item_id))
+
+    def dormant(label, model):
+        request(label + "-history", "GET", path(SESSION, "message?order=asc"),
+                expected={"data": [], "cursor": {"previous": None, "next": None}})
+        request(label + "-active", "GET", API + "/active", expected={"data": {}})
+        require(model.calls() == [], f"{label}: admission started a provider call")
+
+    def check_events(response, ready, label, expected, marker=None):
+        observed = report.setdefault(label, [])
+        if ready is not None:
+            require(ready["id"] not in seen_ids, "Restart reused a connected event ID")
+            seen_ids.add(ready["id"])
+            observed.append(ready)
+        selected = events_through(response, expected[-1] if marker is None else marker, observed, seen_ids, sequences)
+        require(selected == expected, f"{label}: expected events {expected!r}, got {selected!r}")
+
+    with restart_model(state / "model", state / "provider.log", "Unused blocked input") as model:
+        env = restart_environment(state / "home", workspace, daemon.settings, model.config, password)
+
+        def start(log):
+            return restart_server(daemon.binary, daemon.settings, port, workspace, env, password, state / log)
+
+        with start("before.log") as first, event_stream(port, password) as (events, first_ready):
+            for session in (SESSION, OTHER):
+                created = request(f"create-{session}", "POST", API, {
+                    "id": session, "title": "Prompt admission fixture", "location": {"directory": str(workspace)},
+                })
+                require(created["data"]["id"] == session, "Session creation changed the requested ID")
+            for method, leaf, body in (
+                ("POST", "prompt", {"text": "Fixture", "resume": False}), ("GET", "inbox", None),
+                ("PATCH", "inbox/msg_absent", {"delivery": "queue"}), ("DELETE", "inbox/msg_absent", None),
+            ):
+                auth = {"_tag": "UnauthorizedError", "message": "Authentication required"}
+                request(f"anonymous-{method}", method, path(SESSION, leaf), body, status=401, expected=auth, user=None)
+                request(f"wrong-password-{method}", method, path(SESSION, leaf), body, status=401, expected=auth, wrong=True)
+                request(f"missing-session-{method}", method, path(MISSING, leaf), body,
+                        status=404, expected=missing(MISSING))
+            request("invalid-session-id", "GET", path("invalid", "inbox"), status=400,
+                    expected=invalid('Expected a string starting with "ses"', '["sessionID"]', kind="Params"))
+            for method, body in (("PATCH", {"delivery": "queue"}), ("DELETE", None)):
+                request(f"invalid-inbox-id-{method}", method, path(SESSION, "inbox/invalid"), body, status=400,
+                        expected=invalid('Expected a string starting with "msg_"', '["inboxID"]', kind="Params"))
+            for label, fields, message, field in (
+                ("missing-text", {}, "Missing key", '["text"]'),
+                ("numeric-text", {"text": 1}, "Expected string", '["text"]'),
+                ("invalid-id", {"text": "x", "id": "invalid"}, 'Expected a string starting with "msg_"', '["id"]'),
+                ("invalid-resume", {"text": "x", "resume": 0}, "Expected boolean | null", '["resume"]'),
+                ("invalid-delivery", {"text": "x", "delivery": "bad"}, "Expected Session.Inbox.Delivery", '["delivery"]'),
+                ("invalid-file", {"text": "x", "files": [{}]}, "Missing key", '["files"][0]["uri"]'),
+                ("invalid-agent", {"text": "x", "agents": [{}]}, "Missing key", '["agents"][0]["name"]'),
+                ("invalid-skill", {"text": "x", "skills": [{}]}, "Missing key", '["skills"][0]["id"]'),
+            ):
+                request(label, "POST", path(SESSION, "prompt"), {"resume": False, **fields}, status=400,
+                        expected=invalid(message, field))
+            for body, message in (({}, "Missing key"), ({"delivery": None}, "Expected Session.Inbox.Delivery")):
+                request(f"patch-invalid-{message}", "PATCH", path(SESSION, "inbox/msg_absent"), body, status=400,
+                        expected=invalid(message, '["delivery"]'))
+            patch("patch-absent", SESSION, "msg_absent", "queue", 409)
+            cancel("cancel-absent", SESSION, "msg_absent")
+            for field, attachment, message in (
+                ("files", {"uri": UNSUPPORTED_URI}, f"Unsupported attachment URI: {UNSUPPORTED_URI}"),
+                ("skills", {"id": "missing-admission-skill"}, "Skill not found: missing-admission-skill"),
+            ):
+                request(f"unsupported-{field}", "POST", path(SESSION, "prompt"),
+                        {"text": "Attachment error", "resume": False, field: [attachment]}, status=400,
+                        expected={"_tag": "InvalidRequestError", "message": message, "field": field})
+            inbox("initial-inbox", SESSION, [])
+
+            default = prompt("default-delivery", SESSION, {"id": "msg_inbox_z_default", "text": "Default λ", "extra": 1})
+            queue = prompt("explicit-queue", SESSION, {"id": "msg_inbox_queue", "text": "Run scripted input", "delivery": "queue"},
+                           delivery="queue")
+            rich = prompt("null-delivery", OTHER, {"id": "msg_inbox_rich", "text": "", "delivery": None, "files": [],
+                                                   "agents": [], "skills": [], "metadata": {"nested": [1, None, {}]}},
+                          stored={"text": "", "files": [], "agents": [], "metadata": {"nested": [1, None, {}]}})
+            mention = {"start": 0, "end": 8, "text": "@fixture"}
+            file = {"name": "greeting.txt", "description": "Inline greeting", "source": {"type": "inline"}}
+            attachment = prompt("file-and-agent-attachments", OTHER, {
+                "text": "@fixture", "delivery": "queue", "id": "msg_inbox_attachment",
+                "files": [{**file, "uri": "data:text/plain;base64,aGVsbG8=", "extra": True}],
+                "agents": [{"name": "fixture-agent", "mention": mention, "extra": True}],
+            }, stored={"text": "@fixture", "files": [{**file, "data": "aGVsbG8=", "mime": "text/plain"}],
+                       "agents": [{"name": "fixture-agent", "mention": mention}]}, delivery="queue")
+            generated = prompt("omitted-id", OTHER, {"text": "Generated ID", "delivery": "steer"})
+            null_id = prompt("null-id", OTHER, {"id": None, "text": "Null ID"})
+            require(null_id["id"] != generated["id"], "Admissions with generated IDs must be distinct")
+            inbox("first-session-in-admission-order", SESSION, [default, queue])
+            inbox("second-session-in-admission-order", OTHER, [rich, attachment, generated, null_id])
+            dormant("initial-admissions", model)
+            require(retry("same-session-changed-retry", default, delivery="steer") == default,
+                    "Pending prompt retry changed its receipt")
+            prompt_conflict("other-session-pending-conflict", OTHER, default["id"])
+            patch("patch-foreign", OTHER, default["id"], "steer", 409)
+            cancel("cancel-foreign", OTHER, default["id"])
+            patch("patch-same-queue", SESSION, queue["id"], "queue", 409)
+            patch("patch-same-steer", SESSION, default["id"], "steer", 409)
+            patch("patch-steer-to-queue", SESSION, default["id"], "queue")
+            updated = {**default, "delivery": "queue"}
+            require(retry("retry-returns-current-pending-delivery", default) == updated,
+                    "Pending prompt retry did not reflect the PATCH")
+            inbox("patch-keeps-order", SESSION, [updated, queue])
+            dormant("after-patch-to-queue", model)
+
+            cancel("cancel-default", SESSION, default["id"])
+            cancel("cancel-default-again", SESSION, default["id"])
+            reclaimed = prompt("reuse-cancelled-id-elsewhere", OTHER, {"id": default["id"], "text": "New session owns this"})
+            prompt_conflict("old-owner-cannot-claim-current-reservation", SESSION, default["id"])
+            cancel("cancel-reclaimed-id", OTHER, default["id"])
+            inbox("before-crash-primary-inbox", SESSION, [queue])
+            inbox("before-crash-secondary-inbox", OTHER, [rich, attachment, generated, null_id])
+            expected = [*map(enqueued, (default, queue, rich, attachment, generated, null_id)),
+                        event(CHANGED, SESSION, default["id"], delivery="queue"), event(CANCELLED, SESSION, default["id"]),
+                        enqueued(reclaimed), event(CANCELLED, OTHER, default["id"])]
+            check_events(events, first_ready, "before_crash_events", expected)
+            last_id = report["before_crash_events"][-1]["id"]
+            crash_server(first, port)
+            report["closed_stream_bytes"] = closed_stream(events)
+
+        with start("after.log") as second, event_stream(port, password, last_id) as (events, ready):
+            require(second.pid != first.pid and ready["data"]["stream"] != first_ready["data"]["stream"],
+                    "Restart reused the original process or SSE stream")
+            inbox("after-crash-primary-inbox", SESSION, [queue])
+            inbox("after-crash-secondary-inbox", OTHER, [rich, attachment, generated, null_id])
+            dormant("after-crash", model)
+            require(retry("after-crash-same-id-retry", queue) == queue, "Pending receipt changed after restart")
+            prompt_conflict("after-crash-cross-session-conflict", OTHER, queue["id"])
+            previous = prompt("after-crash-reuse-cancelled-id", OTHER, {"id": default["id"], "text": "New input after crash"})
+            check_events(events, ready, "after_crash_events", [enqueued(previous)])
+
+            transcript_checks(request, prompt, prompt_conflict, workspace)
+            if wake:
+                patch("patch-queue-to-steer", SESSION, queue["id"], "steer")
+                check_events(events, None, "execution_events", [event(CHANGED, SESSION, queue["id"], delivery="steer"),
+                             event(STARTED, SESSION), event(DELIVERED, SESSION, queue["id"]), event(SUCCEEDED, SESSION)])
+                inbox("after-delivery-inbox", SESSION, [])
+                history = request("after-delivery-history", "GET", path(SESSION, "message?order=asc"))["data"]
+                require([row["type"] for row in history] == ["user", "assistant", "idle"],
+                        f"Unexpected transcript after waking the queue: {history}")
+                require(history[0]["id"] == queue["id"] and history[0]["text"] == queue["payload"]["text"]
+                        and history[1]["finish"] == "stop" and history[2]["outcome"] == "succeeded",
+                        f"The wake did not deliver the pending prompt and finish its scripted turn: {history}")
+                require(model.calls() == [queue["payload"]["text"]], "Wake should make one scripted model call")
+                delivered = {**queue, "time": history[0]["time"]}
+                require(retry("delivered-queue-retry", queue) == delivered, "Delivered retry did not use the transcript")
+                decoded = prompt("delivered-default-retry", SESSION, {"id": queue["id"], "text": "Replacement"},
+                                 stored=queue["payload"])
+                require(decoded == {**delivered, "delivery": "steer"}, "Delivered retry did not use default delivery")
+                prompt_conflict("other-session-delivered-conflict", OTHER, queue["id"])
+                prompt_conflict("assistant-transcript-conflict", SESSION, history[1]["id"])
+                patch("patch-delivered", SESSION, queue["id"], "queue", 409)
+                cancel("cancel-delivered", SESSION, queue["id"])
+                inbox("delivered-retries-do-not-enqueue", SESSION, [])
+                require(model.calls() == [queue["payload"]["text"]], "Delivered retry started another provider call")
+            report["provider_calls"] = model.calls()
+
+
+def transcript_checks(request, prompt, prompt_conflict, workspace):
+    stored = {"text": "Imported native user λ", "agents": [], "metadata": {"imported": True}}
+    user, idle = "msg_inbox_import_user", "msg_inbox_import_idle"
+    info = {"id": IMPORTED, "projectID": "source-project", "location": {"directory": str(workspace)},
+            "time": {"created": 100, "updated": 100}, "cost": 0,
+            "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}}
+    messages = [{"id": user, "type": "user", "time": {"created": 101}, **stored},
+                {"id": idle, "type": "idle", "time": {"created": 102}, "outcome": "succeeded"}]
+    request("import-transcript", "POST", "/api/experimental/session/import", {"info": info, "messages": messages})
+    for delivery in ("steer", "queue"):
+        receipt = prompt(f"imported-user-retry-{delivery}", IMPORTED, {"id": user, "text": "Replacement", "delivery": delivery},
+                         stored=stored, delivery=delivery)
+        require(receipt["time"] == {"created": 101}, "Imported user retry did not preserve transcript time")
+    prompt_conflict("same-session-non-user-transcript-conflict", IMPORTED, idle)
+    prompt_conflict("cross-session-user-transcript-conflict", SESSION, user)
+    request("transcript-retries-do-not-enqueue", "GET", path(IMPORTED, "inbox"), expected={"data": []})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--oracle", required=True, type=Path, help="checksum-pinned OpenCode release archive")
+    parser.add_argument("--candidate", type=Path, help="native V2 executable")
+    parser.add_argument("--candidate-config", type=Path, help="candidate daemon settings JSON")
+    parser.add_argument("--stock-control", action="store_true", help="run the pinned release on both sides")
+    parser.add_argument("--admission-only", action="store_true", help="omit execution and check only the inbox and transcript-backed retry")
+    parser.add_argument("--output", required=True, type=Path, help="write JSON wire evidence to this path")
+    args = parser.parse_args()
+    if args.stock_control:
+        if args.candidate or args.candidate_config:
+            parser.error("--stock-control cannot be combined with a candidate")
+    elif not args.candidate or not args.candidate_config:
+        parser.error("--candidate and --candidate-config are required without --stock-control")
+
+    report = {"execution_checked": not args.admission_only, "failures": []}
+    with tempfile.TemporaryDirectory(prefix="opcode42-v2-prompt-admission-") as temporary:
+        state = Path(temporary).resolve()
+        oracle = select_daemon(args.oracle, None, state)
+        if oracle.binary == args.oracle.resolve():
+            parser.error("--oracle must be the checksum-pinned archive")
+        other = oracle if args.stock_control else select_daemon(args.candidate, args.candidate_config, state)
+        report["reference_archive_sha256"] = sha256(args.oracle)
+        for label, daemon in (("oracle", oracle), ("candidate", other)):
+            report[label] = daemon.evidence()
+            try:
+                exercise(daemon, state / label, report[label], not args.admission_only)
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+                report["failures"].append(f"{label}: {error}")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2).replace(str(state), "/fixture") + "\n")
+    if report["failures"]:
+        print("\n".join(report["failures"]), file=sys.stderr)
+        return 1
+    print(f"V2 prompt admission passed {len(report['oracle']['http'])} paired HTTP probes. Evidence {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

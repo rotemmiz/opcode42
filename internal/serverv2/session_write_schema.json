@@ -1934,6 +1934,131 @@
       },
       "additionalProperties": false,
       "$comment": "title,metadata,permissions,archived"
+    },
+    "prompt": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Session.Message.ID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptInput.FileAttachment"
+          }
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Prompt.AgentAttachment"
+          }
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptInput.SkillAttachment"
+          }
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Session.Inbox.Delivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resume": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "$comment": "id,text,files,agents,skills,metadata,delivery,resume"
+    },
+    "PromptInput.FileAttachment": {
+      "type": "object",
+      "properties": {
+        "uri": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/Prompt.FileSource"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "mention": {
+          "$ref": "#/$defs/Prompt.Mention"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "additionalProperties": false,
+      "$comment": "uri,source,name,description,mention"
+    },
+    "PromptInput.SkillAttachment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Skill.ID"
+        },
+        "mention": {
+          "$ref": "#/$defs/Prompt.Mention"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false,
+      "$comment": "id,mention"
+    },
+    "Session.Inbox.Delivery": {
+      "type": "string",
+      "enum": [
+        "steer",
+        "queue"
+      ]
+    },
+    "delivery": {
+      "type": "object",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/Session.Inbox.Delivery"
+        }
+      },
+      "required": [
+        "delivery"
+      ],
+      "additionalProperties": false,
+      "$comment": "delivery"
     }
   }
 }

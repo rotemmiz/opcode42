@@ -205,9 +205,9 @@ type activeSession struct {
 	Type string `json:"type"`
 }
 
-func sessionActiveHandler(runs *runstate.RunState) http.HandlerFunc {
+func sessionActiveHandler(runs *runstate.RunState, prompts *promptRuntime) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		ids := runs.ActiveSessions()
+		ids := append(runs.ActiveSessions(), prompts.activeSessions()...)
 		data := make(map[string]activeSession, len(ids))
 		for _, id := range ids {
 			data[id] = activeSession{Type: "running"}

@@ -57,6 +57,12 @@ type contentPart struct {
 	Type     string         `json:"type"`
 	Text     string         `json:"text,omitempty"`
 	ImageURL *imageURLField `json:"image_url,omitempty"`
+	File     *fileField     `json:"file,omitempty"`
+}
+
+type fileField struct {
+	Filename string `json:"filename"`
+	FileData string `json:"file_data"`
 }
 
 type imageURLField struct {
@@ -81,7 +87,7 @@ func (c *Client) buildRequest(req *llm.Request) *chatRequest {
 		out.Messages = append(out.Messages, chatMessage{Role: "system", Content: sp})
 	}
 	for _, m := range req.Messages {
-		out.Messages = append(out.Messages, renderMessage(m)...)
+		out.Messages = append(out.Messages, c.renderMessage(m)...)
 	}
 	if req.ToolChoice != "" {
 		out.ToolChoice = string(req.ToolChoice)
@@ -97,7 +103,7 @@ func (c *Client) buildRequest(req *llm.Request) *chatRequest {
 
 // renderMessage flattens one neutral ModelMessage into one or more OpenAI
 // messages (a tool-role message expands to one OpenAI tool message per result).
-func renderMessage(m llm.ModelMessage) []chatMessage {
+func (c *Client) renderMessage(m llm.ModelMessage) []chatMessage {
 	switch m.Role {
 	case llm.RoleTool:
 		var out []chatMessage
@@ -129,13 +135,13 @@ func renderMessage(m llm.ModelMessage) []chatMessage {
 		}
 		return []chatMessage{msg}
 	default: // user / system
-		return []chatMessage{{Role: string(m.Role), Content: renderUserContent(m.Content)}}
+		return []chatMessage{{Role: string(m.Role), Content: c.renderUserContent(m.Content)}}
 	}
 }
 
 // renderUserContent returns a plain string when the message is text-only, else a
-// parts array carrying image_url entries for media.
-func renderUserContent(parts []llm.ContentPart) any {
+// parts array carrying separate entries for attachments.
+func (c *Client) renderUserContent(parts []llm.ContentPart) any {
 	hasFile := false
 	for _, p := range parts {
 		if p.Kind == llm.ContentFile {
@@ -158,6 +164,14 @@ func renderUserContent(parts []llm.ContentPart) any {
 		case llm.ContentText:
 			out = append(out, contentPart{Type: "text", Text: p.Text})
 		case llm.ContentFile:
+			if c.encodePDF && p.MediaType == "application/pdf" {
+				filename := p.Filename
+				if filename == "" {
+					filename = "document.pdf"
+				}
+				out = append(out, contentPart{Type: "file", File: &fileField{Filename: filename, FileData: p.URL}})
+				continue
+			}
 			out = append(out, contentPart{Type: "image_url", ImageURL: &imageURLField{URL: p.URL}})
 		}
 	}

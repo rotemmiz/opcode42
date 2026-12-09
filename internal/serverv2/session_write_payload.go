@@ -90,9 +90,11 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 		panic(fmt.Errorf("register embedded session write schema: %w", err))
 	}
 	return map[string]*jsonschema.Schema{
-		"create": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/create"),
-		"import": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/import"),
-		"update": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/update"),
+		"create":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/create"),
+		"import":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/import"),
+		"update":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/update"),
+		"prompt":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/prompt"),
+		"delivery": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/delivery"),
 	}
 })
 

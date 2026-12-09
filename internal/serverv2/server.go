@@ -2,6 +2,7 @@
 package serverv2
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -29,16 +30,18 @@ import (
 
 // Options provides the daemon identity and the listener's actual bound address.
 type Options struct {
-	Version    string
-	Auth       auth.Config
-	Cwd        string
-	Address    *net.TCPAddr
-	Projects   *project.Catalog
-	Sessions   *session.Store
-	Runs       *runstate.RunState
-	Transcript *transcript.Store
-	CORS       []string
-	Stopping   <-chan struct{}
+	Version        string
+	Auth           auth.Config
+	Cwd            string
+	Address        *net.TCPAddr
+	Projects       *project.Catalog
+	Sessions       *session.Store
+	Runs           *runstate.RunState
+	Transcript     *transcript.Store
+	CORS           []string
+	Stopping       <-chan struct{}
+	PromptContext  context.Context
+	PromptResolver PromptResolver
 }
 
 type serverInfo struct {
@@ -51,8 +54,19 @@ type serverInfo struct {
 	} `json:"paths"`
 }
 
+// Server serves the native V2 API and owns its background prompt workers.
+type Server struct {
+	http.Handler
+	prompts *promptRuntime
+}
+
+// Wait waits for prompt workers after the daemon cancels their lifecycle context.
+func (server *Server) Wait(ctx context.Context) error {
+	return server.prompts.wait(ctx)
+}
+
 // New builds a listener that serves native V2 routes.
-func New(opts Options) (http.Handler, error) {
+func New(opts Options) (*Server, error) {
 	if opts.Projects == nil {
 		return nil, errors.New("V2 project catalog is required")
 	}
@@ -95,15 +109,23 @@ func New(opts Options) (http.Handler, error) {
 		cwd: opts.Cwd, version: opts.Version, projects: opts.Projects, sessions: opts.Sessions,
 		events: events, mutations: &sync.Mutex{},
 	}
+	prompts := newPromptRuntime(opts.PromptContext, writer, opts.Transcript, opts.PromptResolver)
+	writer.removeRuns = prompts.removeSession
+	inbox := promptInbox{writer: writer, wake: prompts.wake}
+	mux.Post("/api/session/{sessionID}/prompt", inbox.admit)
+	mux.Get("/api/session/{sessionID}/inbox", inbox.list)
+	mux.Patch("/api/session/{sessionID}/inbox/{inboxID}", inbox.changeDelivery)
+	mux.Delete("/api/session/{sessionID}/inbox/{inboxID}", inbox.cancel)
+	mux.Post("/api/session/{sessionID}/interrupt", prompts.interrupt)
 	mux.Post("/api/session", writer.create)
 	mux.Post("/api/experimental/session/import", writer.importSession)
 	mux.Get("/api/session", sessionListHandler(opts.Sessions))
-	mux.Get("/api/session/active", sessionActiveHandler(opts.Runs))
+	mux.Get("/api/session/active", sessionActiveHandler(opts.Runs, prompts))
 	mux.Get("/api/session/{sessionID}", sessionGetHandler(opts.Sessions))
 	mux.Patch("/api/session/{sessionID}", writer.update)
 	mux.Delete("/api/session/{sessionID}", writer.remove)
-	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript))
-	return withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS), nil
+	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
+	return &Server{Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS), prompts: prompts}, nil
 }
 
 func notFound(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }

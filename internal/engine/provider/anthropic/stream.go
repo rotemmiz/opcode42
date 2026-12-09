@@ -127,6 +127,10 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 	reader := bufio.NewReader(body)
 	for {
 		line, readErr := reader.ReadString('\n')
+		if c.requireFinish && readErr != nil && readErr != io.EOF {
+			emit(ctx, ch, llm.Event{Type: llm.EventProviderError, Message: "provider stream read failed"})
+			return
+		}
 		if data, ok := sseData(line); ok && data != "" {
 			var ev streamEvent
 			if json.Unmarshal([]byte(data), &ev) != nil {
@@ -140,6 +144,10 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 			}
 		}
 		if readErr != nil {
+			if c.requireFinish {
+				emit(ctx, ch, llm.Event{Type: llm.EventProviderError, Message: "provider stream ended without a completion marker"})
+				return
+			}
 			break
 		}
 	}

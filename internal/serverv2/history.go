@@ -110,7 +110,7 @@ type historyPage struct {
 	} `json:"cursor"`
 }
 
-func sessionHistoryHandler(store *transcript.Store) http.HandlerFunc {
+func sessionHistoryHandler(store *transcript.Store, prompts *promptRuntime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := sessionPathID(w, r)
 		if !ok {
@@ -138,6 +138,7 @@ func sessionHistoryHandler(store *transcript.Store) http.HandlerFunc {
 			filter.Order = cursor.Order
 			filter.Anchor = &transcript.Anchor{ID: cursor.ID, Direction: cursor.Direction}
 		}
+		live := prompts.liveText(id)
 		entries, err := store.List(r.Context(), id, filter)
 		if errors.Is(err, transcript.ErrSessionNotFound) {
 			writeSessionNotFound(w, id)
@@ -157,6 +158,9 @@ func sessionHistoryHandler(store *transcript.Store) http.HandlerFunc {
 					writeUnexpected(w, r, fmt.Errorf("project transcript entry %q: %w", entry.ID, err))
 					return
 				}
+			}
+			if entry.Type == "assistant" && entry.ID == live.messageID && live.text != "" {
+				raw = overlayLivePromptText(raw, live)
 			}
 			page.Data = append(page.Data, raw)
 		}
@@ -188,4 +192,30 @@ func encodeHistoryCursor(id, order, direction string) *string {
 	canonical := historyCursorLineSeparators.Replace(strings.TrimSuffix(encoded.String(), "\n"))
 	token := base64.RawURLEncoding.EncodeToString([]byte(canonical))
 	return &token
+}
+
+// History reads can see in-flight deltas. Only completed spans are projected
+// to SQLite, so a passive reopen preserves the committed transcript prefix.
+func overlayLivePromptText(record json.RawMessage, live livePromptText) json.RawMessage {
+	var row map[string]any
+	if err := json.Unmarshal(record, &row); err != nil {
+		return record
+	}
+	content, ok := row["content"].([]any)
+	if !ok || live.index >= len(content) {
+		return record
+	}
+	part, ok := content[live.index].(map[string]any)
+	if !ok {
+		return record
+	}
+	if persisted, _ := part["text"].(string); len(persisted) >= len(live.text) {
+		return record
+	}
+	part["text"] = live.text
+	wire, err := json.Marshal(row)
+	if err != nil {
+		return record
+	}
+	return wire
 }
