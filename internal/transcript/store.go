@@ -16,6 +16,9 @@ import (
 // ErrSessionNotFound is returned when the requested session does not exist.
 var ErrSessionNotFound = errors.New("transcript session not found")
 
+// ErrNativeRecordExists identifies a duplicate transcript ID in a strict batch.
+var ErrNativeRecordExists = errors.New("native transcript record already exists")
+
 // Store reads the durable session transcript.
 type Store struct{ db *storage.DB }
 
@@ -48,18 +51,9 @@ type Entry struct {
 // AppendNative persists a V2 record in arrival order. Repeating an identical
 // write succeeds without changing its position. A conflicting ID fails.
 func (s *Store) AppendNative(ctx context.Context, sessionID string, record json.RawMessage) error {
-	var envelope struct {
-		ID   string `json:"id"`
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(record, &envelope); err != nil {
-		return fmt.Errorf("decode native transcript record: %w", err)
-	}
-	if !strings.HasPrefix(envelope.ID, "msg_") {
-		return errors.New("native transcript record id must start with msg_")
-	}
-	if envelope.Type == "" {
-		return errors.New("native transcript record requires type")
+	entry, err := decodeNativeRecord(record)
+	if err != nil {
+		return err
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -67,31 +61,109 @@ func (s *Store) AppendNative(ctx context.Context, sessionID string, record json.
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	body := string(record)
-	result, err := tx.ExecContext(ctx, `
-		INSERT INTO session_transcript (id, session_id, type, native)
-		SELECT ?, ?, ?, ?
-		WHERE NOT EXISTS (SELECT 1 FROM session_transcript WHERE id = ?)`,
-		envelope.ID, sessionID, envelope.Type, body, envelope.ID)
-	if err != nil {
-		return fmt.Errorf("insert native transcript record %q: %w", envelope.ID, err)
-	}
-	inserted, err := result.RowsAffected()
+	inserted, err := insertNativeRecord(ctx, tx, sessionID, entry)
 	if err != nil {
 		return err
 	}
-	if inserted == 0 {
+	if !inserted {
 		var storedSession string
 		var storedBody sql.NullString
-		if err := tx.QueryRowContext(ctx, "SELECT session_id, native FROM session_transcript WHERE id = ?", envelope.ID).
+		if err := tx.QueryRowContext(ctx, "SELECT session_id, native FROM session_transcript WHERE id = ?", entry.ID).
 			Scan(&storedSession, &storedBody); err != nil {
 			return err
 		}
-		if storedSession != sessionID || !storedBody.Valid || storedBody.String != body {
-			return fmt.Errorf("native transcript record %q conflicts with an existing record", envelope.ID)
+		if storedSession != sessionID || !storedBody.Valid || storedBody.String != string(entry.Native) {
+			return fmt.Errorf("native transcript record %q conflicts with an existing record", entry.ID)
 		}
 	}
 	return tx.Commit()
+}
+
+// AppendNativeBatch inserts records in the given order in the caller's
+// transaction. The caller must roll back if any record cannot be inserted.
+func AppendNativeBatch(ctx context.Context, tx *sql.Tx, sessionID string, records []json.RawMessage) error {
+	for _, record := range records {
+		entry, err := decodeNativeRecord(record)
+		if err != nil {
+			return err
+		}
+		inserted, err := insertNativeRecord(ctx, tx, sessionID, entry)
+		if err != nil {
+			return err
+		}
+		if !inserted {
+			return fmt.Errorf("%w: %q", ErrNativeRecordExists, entry.ID)
+		}
+	}
+	return nil
+}
+
+// CheckNativeBatch checks IDs in the caller's transaction against the ledger
+// and the other records in the batch.
+func CheckNativeBatch(ctx context.Context, tx *sql.Tx, records []json.RawMessage) error {
+	if len(records) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(records))
+	seen := make(map[string]struct{}, len(records))
+	for _, record := range records {
+		entry, err := decodeNativeRecord(record)
+		if err != nil {
+			return err
+		}
+		if _, exists := seen[entry.ID]; exists {
+			return fmt.Errorf("%w: %q", ErrNativeRecordExists, entry.ID)
+		}
+		seen[entry.ID] = struct{}{}
+		ids = append(ids, entry.ID)
+	}
+
+	// A JSON array uses one SQL parameter even for a large import.
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM json_each(?) AS candidate
+			WHERE EXISTS (SELECT 1 FROM session_transcript WHERE id = candidate.value)
+		)`, string(encoded)).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return ErrNativeRecordExists
+	}
+	return nil
+}
+
+func decodeNativeRecord(record json.RawMessage) (Entry, error) {
+	var envelope struct {
+		ID   string `json:"id"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(record, &envelope); err != nil {
+		return Entry{}, fmt.Errorf("decode native transcript record: %w", err)
+	}
+	if !strings.HasPrefix(envelope.ID, "msg_") {
+		return Entry{}, errors.New("native transcript record id must start with msg_")
+	}
+	if envelope.Type == "" {
+		return Entry{}, errors.New("native transcript record requires type")
+	}
+	return Entry{ID: envelope.ID, Type: envelope.Type, Native: record}, nil
+}
+
+func insertNativeRecord(ctx context.Context, tx *sql.Tx, sessionID string, entry Entry) (bool, error) {
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO session_transcript (id, session_id, type, native)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(id) DO NOTHING`, entry.ID, sessionID, entry.Type, string(entry.Native))
+	if err != nil {
+		return false, fmt.Errorf("insert native transcript record %q: %w", entry.ID, err)
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 // List resolves the session and anchor and loads legacy parts in the same

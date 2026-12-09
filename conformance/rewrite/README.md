@@ -104,6 +104,22 @@ New messages retain their first committed sequence across updates. Legacy
 projection reads existing message and part data using the same snapshot as
 the page.
 
+## Session creation and import
+
+The paired fixture uses both daemons' native APIs to verify authenticated
+session creation and import, parent and workspace resolution, native and
+legacy transcript records, conflict precedence, and durable state after a
+restart. Conflicting imports leave sessions, transcripts, and the project
+catalog unchanged.
+
+```sh
+python3 -B conformance/rewrite/generate_session_write_schema.py --check
+python3 -B conformance/rewrite/v2_session_write_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/session-write-evidence.json
+```
+
 ## Server plugin feasibility
 
 The [server plugin probe](../../packages/opcode42-plugin-host/v2-probe/README.md)

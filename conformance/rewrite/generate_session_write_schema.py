@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Extract the schemas used to decode native session writes from the pinned OpenAPI."""
+
+import argparse
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = ROOT / "conformance/rewrite/openapi/v2.4.5.json"
+TARGET = ROOT / "internal/serverv2/session_write_schema.json"
+COMPONENT = "#/components/schemas/"
+DEFINITION = "#/$defs/"
+
+
+def generate():
+    api = json.loads(SOURCE.read_bytes())
+    components = api["components"]["schemas"]
+    definitions = {}
+
+    def include(name, schema):
+        if name not in definitions:
+            definitions[name] = None
+            definitions[name] = extract(schema)
+
+    def extract(value):
+        if isinstance(value, list):
+            return [extract(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        result = {}
+        for key, item in value.items():
+            if key == "$ref":
+                if not item.startswith(COMPONENT):
+                    raise ValueError(f"unsupported schema reference {item}")
+                name = item.removeprefix(COMPONENT)
+                include(name, components[name])
+                result[key] = DEFINITION + name
+            elif key == "properties":
+                result[key] = {name: extract(schema) for name, schema in item.items()}
+            elif key not in {"description", "examples", "example"}:
+                result[key] = extract(item)
+        # Effect strips extra keys and reports the first invalid field in declaration order.
+        # Keep the property list for projecting structs and preserving that error ordering.
+        if value.get("additionalProperties") is False:
+            result["$comment"] = ",".join(value["properties"])
+        return result
+
+    def request(path):
+        return api["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"]
+
+    create = request("/api/session")
+    imported = request("/api/experimental/session/import")
+    # The import wire schema allows any JSON here. After the legacy aliases are
+    # upgraded, the pinned protocol decodes those values as the public export union.
+    exported = components["SessionTransfer.Data"]["properties"]["messages"]
+    imported["properties"]["messages"] = exported
+    # The Effect runtime rejects null for this optional key even though the
+    # OpenAPI emitter represents the output schema as nullable.
+    location = components["Session.Message.LocationSwitched"]["properties"]
+    location["previous"] = {**location["previous"]["anyOf"][0], "title": "object | undefined"}
+    include("create", create)
+    include("import", imported)
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$comment": "Generated from conformance/rewrite/openapi/v2.4.5.json by generate_session_write_schema.py",
+        "$defs": definitions,
+    }
+    return json.dumps(schema, ensure_ascii=False, indent=2) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    content = generate()
+    if args.check:
+        if TARGET.read_text() != content:
+            parser.exit(1, f"{TARGET.relative_to(ROOT)} is stale. Run {Path(__file__).relative_to(ROOT)}.\n")
+    else:
+        TARGET.write_text(content)
+
+
+if __name__ == "__main__":
+    main()

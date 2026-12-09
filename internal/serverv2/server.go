@@ -86,6 +86,9 @@ func New(opts Options) (http.Handler, error) {
 	})
 	mux.Get("/api/location", locationHandler(opts.Cwd, opts.Projects))
 	mux.Get("/api/project", projectListHandler(opts.Projects))
+	writer := sessionWriter{cwd: opts.Cwd, projects: opts.Projects, sessions: opts.Sessions}
+	mux.Post("/api/session", writer.create)
+	mux.Post("/api/experimental/session/import", writer.importSession)
 	mux.Get("/api/session", sessionListHandler(opts.Sessions))
 	mux.Get("/api/session/active", sessionActiveHandler(opts.Runs))
 	mux.Get("/api/session/{sessionID}", sessionGetHandler(opts.Sessions))

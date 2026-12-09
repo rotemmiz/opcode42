@@ -59,28 +59,49 @@ func NewCatalog(db *storage.DB) *Catalog {
 
 // Discover records a resolved project and its checkout in the same transaction.
 func (c *Catalog) Discover(ctx context.Context, found Discovered) error {
+	return c.WithDiscovery(ctx, found, func(_ *sql.Tx, discover func() error) error {
+		return discover()
+	})
+}
+
+// WithDiscovery runs write in a catalog-owned transaction. Calling discover
+// records the resolved project in that transaction after any caller checks.
+// The catalog tracks activity only once the entire transaction commits.
+func (c *Catalog) WithDiscovery(ctx context.Context, found Discovered, write func(tx *sql.Tx, discover func() error) error) error {
+	// Both discovery entry points take the catalog mutex before acquiring a
+	// connection. Callers use the provided transaction for all database work.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	now := c.now()
 	last, seen := c.activated[found.ID]
 	activate := !seen || now.Sub(last) >= activateInterval
-	if err := c.discover(ctx, found, now.UnixMilli(), activate); err != nil {
-		return fmt.Errorf("discover project %q: %w", found.ID, err)
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin discovery for project %q: %w", found.ID, err)
 	}
-	if activate {
+	defer func() { _ = tx.Rollback() }()
+	discovered := false
+	discover := func() error {
+		if err := recordDiscovery(ctx, tx, found, now.UnixMilli(), activate); err != nil {
+			return fmt.Errorf("discover project %q: %w", found.ID, err)
+		}
+		discovered = true
+		return nil
+	}
+	if err := write(tx, discover); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit discovery for project %q: %w", found.ID, err)
+	}
+	if discovered && activate {
 		c.activated[found.ID] = now
 	}
 	return nil
 }
 
-func (c *Catalog) discover(ctx context.Context, found Discovered, now int64, activate bool) error {
-	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
+func recordDiscovery(ctx context.Context, tx *sql.Tx, found Discovered, now int64, activate bool) error {
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO project (id, worktree, time_created, time_updated)
 		VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
@@ -89,7 +110,7 @@ func (c *Catalog) discover(ctx context.Context, found Discovered, now int64, act
 	}
 
 	var canonical string
-	err = tx.QueryRowContext(ctx, `SELECT canonical FROM project_catalog WHERE project_id = ?`, found.ID).Scan(&canonical)
+	err := tx.QueryRowContext(ctx, `SELECT canonical FROM project_catalog WHERE project_id = ?`, found.ID).Scan(&canonical)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		canonical = found.Canonical
@@ -135,7 +156,7 @@ func (c *Catalog) discover(ctx context.Context, found Discovered, now int64, act
 			}
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func recordCheckout(ctx context.Context, tx *sql.Tx, id, directory, strategy string) error {

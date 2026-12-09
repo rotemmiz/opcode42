@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -18,23 +19,29 @@ import (
 const invalidSessionID = `Expected a string starting with "ses"`
 
 type sessionReadInfo struct {
-	ID        string          `json:"id"`
-	ParentID  string          `json:"parentID,omitempty"`
-	ProjectID string          `json:"projectID"`
-	Agent     *string         `json:"agent,omitempty"`
-	Model     *sessionModel   `json:"model,omitempty"`
-	Cost      float64         `json:"cost"`
-	Tokens    session.Tokens  `json:"tokens"`
-	Time      sessionReadTime `json:"time"`
-	Title     string          `json:"title"`
-	Subpath   string          `json:"subpath,omitempty"`
-	Location  sessionLocation `json:"location"`
+	ID          string          `json:"id"`
+	ParentID    string          `json:"parentID,omitempty"`
+	ProjectID   string          `json:"projectID"`
+	Agent       *string         `json:"agent,omitempty"`
+	Model       *sessionModel   `json:"model,omitempty"`
+	Cost        float64         `json:"cost"`
+	Tokens      session.Tokens  `json:"tokens"`
+	Time        sessionReadTime `json:"time"`
+	Title       *string         `json:"title,omitempty"`
+	Subpath     string          `json:"subpath,omitempty"`
+	Location    sessionLocation `json:"location"`
+	Metadata    json.RawMessage `json:"metadata,omitempty"`
+	Permissions json.RawMessage `json:"permissions,omitempty"`
+	Outcome     *string         `json:"outcome,omitempty"`
 }
 
 type sessionReadTime struct {
-	Created  int64  `json:"created"`
-	Updated  int64  `json:"updated"`
-	Archived *int64 `json:"archived,omitempty"`
+	Created  json.Number  `json:"created"`
+	Updated  int64        `json:"updated"`
+	Archived *json.Number `json:"archived,omitempty"`
+	Busy     *float64     `json:"busy,omitempty"`
+	Idle     *float64     `json:"idle,omitempty"`
+	Viewed   *float64     `json:"viewed,omitempty"`
 }
 
 type sessionLocation struct {
@@ -50,8 +57,8 @@ type sessionModel struct {
 func nativeSession(row session.ReadRow) sessionReadInfo {
 	info := sessionReadInfo{
 		ID: row.ID, ParentID: row.ParentID, ProjectID: row.ProjectID,
-		Cost: row.Cost, Tokens: row.Tokens, Title: row.Title, Subpath: row.Path,
-		Time:     sessionReadTime{Created: row.Time.Created, Updated: row.Time.Updated, Archived: row.Time.Archived},
+		Cost: row.Cost, Tokens: row.Tokens, Title: &row.Title, Subpath: row.Path,
+		Time:     sessionReadTime{Created: json.Number(strconv.FormatInt(row.Time.Created, 10)), Updated: row.Time.Updated},
 		Location: sessionLocation{Directory: row.Directory},
 	}
 	if row.HasAgent {
@@ -59,6 +66,27 @@ func nativeSession(row session.ReadRow) sessionReadInfo {
 	}
 	if row.HasModel {
 		info.Model = &sessionModel{ID: row.ModelID, ProviderID: row.ProviderID, Variant: "default"}
+	}
+	if row.Time.Archived != nil {
+		archived := json.Number(strconv.FormatInt(*row.Time.Archived, 10))
+		info.Time.Archived = &archived
+	}
+	if fields := row.Native; fields != nil {
+		if !fields.TitlePresent && row.Title == "" {
+			info.Title = nil
+		}
+		if info.Model != nil && fields.Variant != nil {
+			info.Model.Variant = *fields.Variant
+		}
+		info.Metadata, info.Permissions, info.Outcome = fields.Metadata, fields.Permissions, fields.Outcome
+		info.Time.Busy, info.Time.Idle, info.Time.Viewed = fields.Busy, fields.Idle, fields.Viewed
+		if fields.Created != nil {
+			info.Time.Created = json.Number(strconv.FormatFloat(*fields.Created, 'g', -1, 64))
+		}
+		if fields.Archived != nil {
+			archived := json.Number(strconv.FormatFloat(*fields.Archived, 'g', -1, 64))
+			info.Time.Archived = &archived
+		}
 	}
 	return info
 }
@@ -161,11 +189,15 @@ func sessionGetHandler(store *session.Store) http.HandlerFunc {
 		case err != nil:
 			writeUnexpected(w, r, err)
 		default:
-			writeJSON(w, http.StatusOK, struct {
-				Data sessionReadInfo `json:"data"`
-			}{Data: nativeSession(row)})
+			writeSession(w, row)
 		}
 	}
+}
+
+func writeSession(w http.ResponseWriter, row session.ReadRow) {
+	writeJSON(w, http.StatusOK, struct {
+		Data sessionReadInfo `json:"data"`
+	}{Data: nativeSession(row)})
 }
 
 type activeSession struct {
