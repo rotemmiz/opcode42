@@ -62,3 +62,119 @@ jobs:
         run: npm i -g "opencode-ai@${OPENCODE_VERSION}"
       - name: Conformance self-diff (opencode vs opencode)
         run: bash scripts/run-conformance.sh self
+      - name: Verify crash recovery on pinned OpenCode V2
+        run: |
+          archive_url=$(jq -er '."v2.4.5".archives["linux-x64"].url' conformance/rewrite/oracles.json)
+          archive="$RUNNER_TEMP/opencode-restart-v2.tar.gz"
+          curl --fail --location --silent --show-error --retry 3 --output "$archive" "$archive_url"
+          python3 conformance/rewrite/capture_v2_crash_restart.py "$archive" "$RUNNER_TEMP/v2-restart"
+      - name: Verify persistent PTY handoff on pinned OpenCode V2
+        run: |
+          python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            "$RUNNER_TEMP/v2-persistent-restart"
+      - name: Verify unattended automations on pinned OpenCode V2
+        run: |
+          python3 conformance/rewrite/capture_v2_automations.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            "$RUNNER_TEMP/v2-automations"
+      - name: Prepare Bun for unchanged V2 plugin fixtures
+        run: |
+          npm install --prefix "$RUNNER_TEMP/opencode-v2-bun" --no-audit --no-fund bun@1.4.4
+          echo "$RUNNER_TEMP/opencode-v2-bun/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Verify pinned V2 plugins, MCP, and both PTY modes at 1, 5, and 20 locations
+        run: |
+          python3 bench/run_session_events_pilot.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            "$RUNNER_TEMP/v2-full-install" --full-install-components
+      - name: Verify paired model fixtures with pinned OpenCode V2
+        run: |
+          image=$(PYTHONPATH=bench python3 -B -c 'from model_repair_runtime import IMAGE; print(IMAGE)')
+          platform=$(PYTHONPATH=bench python3 -B -c 'from model_repair_runtime import runtime_platform; print(runtime_platform())')
+          docker pull --platform "$platform" "$image"
+          python3 -B bench/run_paired_model_fixtures.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            "$RUNNER_TEMP/v2-model-pairs" --record-scripted-upstream --require-all-solved
+          for attempt in "$RUNNER_TEMP"/v2-model-pairs/*/attempts/*; do
+            python3 -B bench/model_pair_outcome.py "$attempt" > "$attempt/replayed-task-outcome.json"
+            cmp "$attempt/task-outcome.json" "$attempt/replayed-task-outcome.json"
+            python3 -B bench/model_tool_quality.py "$attempt" > "$attempt/replayed-tool-quality.json"
+            cmp "$attempt/tool-quality.json" "$attempt/replayed-tool-quality.json"
+          done
+      - name: Upload paired model fixture results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-model-pairs
+          path: |
+            ${{ runner.temp }}/v2-model-pairs/**/oracle.json
+            ${{ runner.temp }}/v2-model-pairs/**/plan.json
+            ${{ runner.temp }}/v2-model-pairs/**/attempts.jsonl
+            ${{ runner.temp }}/v2-model-pairs/**/evaluation.json
+            ${{ runner.temp }}/v2-model-pairs/**/report.json
+            ${{ runner.temp }}/v2-model-pairs/**/grade.json
+            ${{ runner.temp }}/v2-model-pairs/**/task-outcome.json
+            ${{ runner.temp }}/v2-model-pairs/**/replayed-task-outcome.json
+            ${{ runner.temp }}/v2-model-pairs/**/tool-quality.json
+            ${{ runner.temp }}/v2-model-pairs/**/replayed-tool-quality.json
+            ${{ runner.temp }}/v2-model-pairs/**/tool-quality-error.json
+            ${{ runner.temp }}/v2-model-pairs/**/shutdown.json
+            ${{ runner.temp }}/v2-model-pairs/**/settings.json
+            ${{ runner.temp }}/v2-model-pairs/**/provider-requests.jsonl
+            ${{ runner.temp }}/v2-model-pairs/**/provider-responses.jsonl
+            ${{ runner.temp }}/v2-model-pairs/**/provider-summary.json
+            ${{ runner.temp }}/v2-model-pairs/**/provider-replay-error.json
+            ${{ runner.temp }}/v2-model-pairs/**/error.json
+          if-no-files-found: ignore
+      - name: Verify independent loopback model with pinned OpenCode V2
+        run: |
+          python3 -B bench/run_neutral_model_control.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            "$RUNNER_TEMP/v2-neutral-model-pairs"
+      - name: Upload independent loopback model evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-neutral-model-pairs
+          path: |
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/plan.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/runner.log
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/source-requests.jsonl
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/evaluation.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/report.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/attempt.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/admission.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/session.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/history.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/task-outcome.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/replayed-task-outcome.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/tool-quality.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/provider-model.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/provider-requests.jsonl
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/provider-responses.jsonl
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/settings.json
+            ${{ runner.temp }}/v2-neutral-model-pairs/**/error.json
+          if-no-files-found: ignore
+      - name: Upload V2 restart evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-crash-restart
+          path: ${{ runner.temp }}/v2-restart/**/evidence.json
+          if-no-files-found: ignore
+      - name: Upload V2 persistent PTY handoff evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-persistent-restart
+          path: ${{ runner.temp }}/v2-persistent-restart/
+          if-no-files-found: ignore
+      - name: Upload V2 automation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-automations
+          path: ${{ runner.temp }}/v2-automations/**/evidence.json
+          if-no-files-found: ignore
+      - name: Upload V2 full-install component evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-full-install-components
+          path: ${{ runner.temp }}/v2-full-install/
+          if-no-files-found: ignore

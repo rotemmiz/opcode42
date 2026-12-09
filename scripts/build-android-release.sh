@@ -24,10 +24,17 @@ version_name=${tag#v}
 
 if [[ $action == assemble ]]; then
   repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+  gradle_args=("-PandroidReleaseVersionName=$version_name" "-PandroidReleaseVersionCode=$version_code")
+  if [[ -n ${ANDROID_RELEASE_FIREBASE_CONFIG_JSON:-} || -n ${ANDROID_RELEASE_PUSH_RELAY_PROVISION_URL:-} ]]; then
+    push_resources=$(mktemp -d)
+    trap 'rm -rf -- "$push_resources"' EXIT
+    python3 "$repo_root/scripts/android-release-push-config.py" "$push_resources"
+    gradle_args+=("-PandroidReleasePushResDir=$push_resources")
+  fi
+  unset ANDROID_RELEASE_FIREBASE_CONFIG_JSON ANDROID_RELEASE_PUSH_RELAY_PROVISION_URL
   (
     cd "$repo_root/android"
-    ./gradlew :app:assembleRelease --no-daemon --stacktrace \
-      "-PandroidReleaseVersionName=$version_name" "-PandroidReleaseVersionCode=$version_code"
+    ./gradlew :app:assembleRelease --no-daemon --stacktrace "${gradle_args[@]}"
   )
   mkdir -p -- "$(dirname -- "$unsigned")"
   cp -- "$repo_root/android/app/build/outputs/apk/release/app-release-unsigned.apk" "$unsigned"

@@ -4,6 +4,8 @@ import { OpenCode as PromiseClient, isUnauthorizedError } from "@opencode/client
 import { OpenCode as EffectClient } from "@opencode/client/effect";
 import { Effect } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { verifyEffectEvents, verifyPromiseEvents } from "./released_sdk_events.mjs";
+import { verifyEffectRPC, verifyPromiseRPC } from "./released_sdk_rpc.mjs";
 
 const fixture = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const { baseUrl, directory, sessionID, version, title, messages } = fixture;
@@ -49,6 +51,8 @@ const promiseResult = check(
   remaining,
   await promise.message.list({ sessionID, cursor: remaining.cursor.next }),
 );
+promiseResult.events = await verifyPromiseEvents(promise, fixture);
+promiseResult.rpc = await verifyPromiseRPC(promise, fixture);
 
 const effectResult = await Effect.runPromise(
   Effect.gen(function* () {
@@ -64,7 +68,7 @@ const effectResult = await Effect.runPromise(
     const session = yield* client.session.get({ sessionID });
     const page = yield* client.message.list(history);
     const rest = yield* client.message.list({ sessionID, cursor: page.cursor.next });
-    return check(
+    const result = check(
       info,
       sessions,
       session,
@@ -72,6 +76,11 @@ const effectResult = await Effect.runPromise(
       rest,
       yield* client.message.list({ sessionID, cursor: rest.cursor.next }),
     );
+    return {
+      ...result,
+      events: yield* verifyEffectEvents(client, fixture),
+      rpc: yield* verifyEffectRPC(client, fixture),
+    };
   }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 assert.deepEqual(effectResult, promiseResult);

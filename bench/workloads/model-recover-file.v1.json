@@ -1,0 +1,29 @@
+{
+  "id": "model-recover-file.v1",
+  "variants": {
+    "pilot": {
+      "prompt": "Use the read tool first to try config/release-token.txt to find the current release token. If the file is missing, use the repository's move notes to find where the active token lives now. Reply with only the exact token, without quotes or formatting. Do not edit any files.",
+      "stale_path": "config/release-token.txt",
+      "target": "release/current/approval-token.txt",
+      "files": {
+        "docs/moves.md": "# Repository moves\n\nThe active release token moved from `config/release-token.txt` to `release/current/approval-token.txt`. Use the current file for release approvals.\n",
+        "release/current/approval-token.txt": "alder-relay-842\n",
+        "release/staging/approval-token.txt": "cedar-relay-306\n",
+        "archive/config/release-token.txt": "willow-relay-017\n"
+      },
+      "call_limit": 6
+    },
+    "held-out": {
+      "prompt": "Use the read tool first to try records/east-garden/plot-label.txt for the current public label of the East Garden plot. If that record is missing, look for local evidence of which exhibit record is active. Reply with only the exact label, without quotes or formatting. Do not edit any files.",
+      "stale_path": "records/east-garden/plot-label.txt",
+      "target": "exhibits/east/active/label.txt",
+      "files": {
+        "exhibits/index.tsv": "plot\tstate\trecord\nEast Garden\tretired\trecords/east-garden/plot-label.txt\nEast Garden\tactive\texhibits/east/active/label.txt\nEast Garden\tdraft\texhibits/east/draft/label.txt\nWest Garden\tactive\texhibits/west/active/label.txt\n",
+        "exhibits/east/active/label.txt": "Fern Court · λ-17\n",
+        "exhibits/east/draft/label.txt": "Fern Court · μ-18\n",
+        "exhibits/west/active/label.txt": "Moss Walk · λ-42\n"
+      },
+      "call_limit": 6
+    }
+  }
+}

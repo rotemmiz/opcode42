@@ -281,20 +281,16 @@ func samplePhase(ctx context.Context, sampler treeSampler, interval time.Duratio
 			sample, err := take()
 			if err != nil {
 				cancel()
-				<-done
-				return phaseResult{}, err
+				result := <-done
+				return summarizePhase(samples, result.elapsed), errors.Join(err, result.err)
 			}
 			samples = append(samples, sample)
 		case result := <-done:
-			if result.err != nil {
-				return phaseResult{}, result.err
-			}
 			last, err := take()
-			if err != nil {
-				return phaseResult{}, err
+			if err == nil {
+				samples = append(samples, last)
 			}
-			samples = append(samples, last)
-			return summarizePhase(samples, result.elapsed), nil
+			return summarizePhase(samples, result.elapsed), errors.Join(result.err, err)
 		}
 	}
 }

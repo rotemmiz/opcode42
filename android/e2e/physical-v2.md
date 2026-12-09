@@ -88,8 +88,24 @@ oc() { curl --fail --silent --show-error --user "opencode:$password" "$@"; }
 Use the host and handset on the same test Wi-Fi network. Set `lan_ip` to the
 host's private IPv4 address on that network. The fixture verifies an
 authenticated OpenCode process and creates **Android V2 LAN discovery fixture**.
-The release rejects `serve --mdns`. On macOS, register the disposable endpoint
-separately through DNS-SD.
+On a macOS test host, run the automated journey with the isolated E2E app ID.
+
+```sh
+ANDROID_SERIAL="$serial" ANDROID_E2E_LAN_ADDRESS="$lan_ip" \
+  ANDROID_E2E_V2_ORACLE="$oracle" ANDROID_E2E_RECORD=1 \
+  scripts/android-e2e.sh v2-discovery
+```
+
+The runner uses the host's DNS-SD proxy because the released OpenCode server
+rejects `serve --mdns`. The test connects over Wi-Fi and verifies the
+advertised address, incorrect and correct passwords, the seeded session,
+and the V2 build badge. Its results include `physical-discovery.json`, the
+instrumentation and DNS-SD logs, the pinned server identity, and the recording.
+The runner stops the advertisement and backend and removes the temporary
+connection file on exit. Repeat with the normal debug APK using the steps
+below when verifying the app ID and build intended for manual signoff.
+
+### Manual verification
 
 ```sh
 start_fixture --profile lan --lan-address "$lan_ip" || exit 1
@@ -113,6 +129,32 @@ For host-only fixture validation, pass `--lan-address 127.0.0.1` and leave
 DNS-SD stopped. Keep `connections` local.
 
 ## Live dictation and TalkBack
+
+For the guided handset run, use an unlocked Android API 30 or newer handset
+with an English keyboard voice input service, app speech recognition, and
+TalkBack with its default gestures. Open a host terminal with someone at the
+handset.
+
+```sh
+ANDROID_SERIAL="$serial" ANDROID_E2E_V2_ORACLE="$oracle" ANDROID_E2E_RECORD=1 \
+  scripts/android-e2e.sh v2-dictation
+```
+
+Follow the prompts for the keyboard microphone, the app microphone, and the
+TalkBack swipes and double tap. Speak the phrases shown in the terminal. Answer
+`heard` only after using both microphones and hearing TalkBack announce Attach
+file, the composer, and Send. The test checks the recognized drafts, verifies
+actual accessibility focus, and reads both submitted messages from their
+separate V2 session histories.
+
+The results include `physical-usability.json`, the operator confirmation,
+the APK and pinned server identities, and the instrumentation log. Screen
+recording captures the visual interaction. The operator confirmation records
+what was heard. The runner restores the system settings it changes and revokes
+microphone permission from the isolated test app. Record the keyboard, speech
+recognizer, and TalkBack versions with the results.
+
+### Manual verification
 
 Start a scripted turn fixture and connect directly to its disposable reverse
 mapping.
@@ -152,9 +194,31 @@ provides repeatable large-font and keyboard evidence alongside this pass.
 
 ## Firebase delivery
 
-Use a Google Play Services handset with Android notification permission.
-Build the normal debug APK with the private test Firebase and HTTPS relay
-configuration from [Android build instructions](../BUILD.md#v2-push-notifications).
+Use a dedicated, unlocked handset with Google Play Services and only its
+default Android user. For signed release acceptance, use an APK built with the
+Firebase client for `dev.opcode42.app` and a configured test relay. Follow
+the [release configuration instructions](../BUILD.md#v2-push-notifications)
+and build the separate instrumentation driver from the tested revision.
+
+```sh
+(cd android && ./gradlew -PandroidE2e=true :app:assembleDebug :app:assembleDebugAndroidTest)
+python3 scripts/android-release-smoke.py "$signed_apk" "$oracle" "$results" \
+  --serial "$serial" --version-name "$version_name" --version-code "$version_code" --physical-push
+```
+
+Use a fresh results path and a handset without Opcode42 or its test driver
+installed. The runner installs the separate driver and signed APK, grants
+notification permission, and starts an authenticated, isolated OpenCode
+fixture. It verifies native registration, a notification delivered while the
+APK is backgrounded, the deep link to the seeded session, a silent clear, and
+revocation. On exit it removes its temporary ADB mapping and apps. Keep the
+relay's acceptance timestamps alongside the test evidence and omit tokens,
+callback URLs, and ciphertext.
+
+### Manual verification
+
+For a normal debug build, use the private test Firebase and HTTPS relay
+configuration from the [Android build instructions](../BUILD.md#v2-push-notifications).
 The test Firebase Android app must match `dev.opcode42.app.debug`. The app
 provisions with JSON `deviceID`, `token`, and `platform`. The relay must
 accept that request under the test configuration and forward the unchanged

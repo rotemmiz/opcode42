@@ -39,7 +39,7 @@ Local builds default to version name `0.1.0` and version code `1`. Java and Kotl
 
 ## GitHub release APK
 
-The `release` workflow builds `opcode42-android-vX.Y.Z.apk` for each version tag and attaches it to the GitHub release with its SHA-256 in `checksums.txt`. Android displays the tag version without `v`. Its version code is the release workflow run number, which increases for new runs and stays the same on retries. Push release tags in the order they should upgrade on Android. A retry can finish uploading to an existing draft whose title is still the tag. Promote the draft after the workflow succeeds.
+The `release` workflow builds `opcode42-android-vX.Y.Z.apk` for each version tag, verifies that signed APK against released OpenCode on an emulator, and attaches it to the GitHub release with its SHA-256 in `checksums.txt`. Android displays the tag version without `v`. Its version code is the release workflow run number, which increases for new runs and stays the same on retries. Push release tags in the order they should upgrade on Android. A retry can finish uploading to an existing draft whose title is still the tag. Promote the draft after the workflow succeeds.
 
 Configure these GitHub Actions secrets in the `android-release` environment and restrict that environment to tags matching `v*`. The build and signing jobs use separate runners. The signing job receives the unsigned APK and the release credentials.
 
@@ -67,12 +67,27 @@ For full app journeys on a device or visible emulator, run `scripts/android-e2e.
 
 ## V2 push notifications
 
-Add private Android string resources for `firebase_project_id`,
-`firebase_application_id`, `firebase_api_key`, `firebase_messaging_sender_id`,
-and `opcode42_push_relay_provision_url`. Register the exact APK application ID
-with Firebase. The Firebase plugin and private resource file can stay out of
-source control. Builds without a configured Firebase project and HTTPS relay
-leave the messaging service disabled.
+For the GitHub release APK, register `dev.opcode42.app` in Firebase and set both
+GitHub Actions repository variables. Release assembly reads them together.
+
+| Variable | Value |
+| --- | --- |
+| `ANDROID_RELEASE_FIREBASE_CONFIG_JSON` | The contents of the Firebase `google-services.json` for `dev.opcode42.app` |
+| `ANDROID_RELEASE_PUSH_RELAY_PROVISION_URL` | The HTTPS URL that provisions callback leases for the Android app |
+
+The five client settings are part of the APK. Keep Firebase Admin credentials
+on the relay and Android signing credentials in the `android-release`
+environment. [Firebase Android configuration](https://firebase.google.com/docs/android/google-services-plugin-and-file)
+
+For a local release with push, install Python 3.9 or newer and export the same two variables before invoking
+`scripts/build-android-release.sh assemble`. The build checks the app package
+in the Firebase configuration and rejects an incomplete setup. With both
+variables empty, the release still builds with push disabled.
+
+For a debug build, register the exact debug package in Firebase and override
+`firebase_project_id`, `firebase_application_id`, `firebase_api_key`,
+`firebase_messaging_sender_id`, and `opcode42_push_relay_provision_url` in a
+local `android/app/src/debug/res/values/firebase_config.xml`.
 
 The HTTPS provisioning service accepts a POST with `deviceID`, `token`, and
 `platform: "android"` and returns `callbackURL` and `expiresAt` (Unix

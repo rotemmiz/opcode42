@@ -479,6 +479,27 @@ def start_lan_fixture(stack, binary, config, state, output, fixture, address, pa
     return port, None
 
 
+def start_firebase_fixture(stack, binary, config, state, output, fixture, password):
+    title = "Android FCM physical fixture"
+    permissions = [{"action": "read", "resource": "*", "effect": "ask"}]
+    port, workspace, _ = stack.enter_context(server(
+        binary, config, state / "firebase", output / "firebase-backend.log", "firebase-project",
+        host=LOOPBACK, password=password,
+    ))
+    session = request(port, "POST", "/api/session", {
+        "title": title, "location": {"directory": str(workspace)}, "permissions": permissions,
+    }, password=password)["data"]
+    stored = request(port, "GET", f"/api/session/{session['id']}", password=password)["data"]
+    if (stored["id"] != session["id"] or stored["title"] != title
+            or stored["location"]["directory"] != str(workspace) or stored["permissions"] != permissions):
+        raise RuntimeError("The V2 server did not retain the Firebase fixture session and permission rules")
+    push = request(port, "GET", "/api/experimental/push", password=password)["data"]
+    if push["devices"] != [] or push["sessions"] != {}:
+        raise RuntimeError("The Firebase fixture started with existing V2 push state")
+    fixture["firebase"] = {"session_id": stored["id"], "session_title": title}
+    return port, None
+
+
 def lan_address(value):
     try:
         address = IPv4Address(value)
@@ -501,7 +522,7 @@ def main():
     parser.add_argument(
         "--profile",
         choices=("read", "stream", "catalog", "decisions", "workspace", "push", "media",
-                 "events", "events-tool", "media-active-fold", "lan"),
+                 "events", "events-tool", "media-active-fold", "lan", "firebase"),
         default="read",
     )
     parser.add_argument("--lan-address", type=lan_address,
@@ -522,11 +543,13 @@ def main():
             parser.error(str(error))
         binary, config = daemon.binary, daemon.settings
         fixture = daemon.evidence()
-        password = secrets.token_urlsafe(24) if args.profile == "lan" else PASSWORD
+        password = secrets.token_urlsafe(24) if args.profile in {"lan", "firebase"} else PASSWORD
         if args.profile == "lan":
             primary, secondary = start_lan_fixture(
                 stack, binary, config, state, output, fixture, args.lan_address, password,
             )
+        elif args.profile == "firebase":
+            primary, secondary = start_firebase_fixture(stack, binary, config, state, output, fixture, password)
         elif args.profile == "workspace":
             from v2_workspace_fixture import start_workspace_fixture, verify_workspace_fixture
 

@@ -54,7 +54,21 @@ Use `scripts/android-e2e.sh v2-persistent-pty` for the session-owned terminal on
 
 Use `scripts/android-e2e.sh v2-push` with the same environment to verify Android's notification shade, tap, and clear behavior. The APK replays the encrypted permission and silent clear captured from OpenCode 2.4.5 into its production delivery code using a synthetic test-only registration. Tapping the posted notification opens the matching transcript on the saved server that received it, even while a different server with the same session ID is active. Back opens a fresh draft on the notification's server. The test also clears a posted update and verifies that earlier copies stay suppressed after recreating the delivery handler. The host [capture recipe](../../conformance/rewrite/capture_android_push.py) verifies release callback delivery over trusted loopback HTTPS. The device replay uses no FCM project or external relay.
 
-Use the [physical-device runbook](physical-v2.md) for LAN discovery, live dictation, spoken TalkBack and native Firebase delivery.
+Use the [physical-device runbook](physical-v2.md) for LAN discovery, live
+dictation, spoken TalkBack, and native Firebase delivery. The
+`v2-dictation` selector guides both microphone paths and the spoken TalkBack
+check on a dedicated handset.
+
+On a dedicated Android API 34 or newer emulator, run `scripts/android-e2e.sh v2-discovery`
+with its `ANDROID_SERIAL` and the pinned release archive or a V2 candidate.
+Both supported DNS-SD service types advertise one guest endpoint. The test
+verifies the connection row stays visible after the first advertisement is
+withdrawn and disappears after the last one is gone. It then reconnects
+through the discovered guest address and verifies wrong and correct passwords,
+the seeded session, and the server version. On a dedicated handset, set
+`ANDROID_E2E_LAN_ADDRESS` to the fixture host's private address on the test
+Wi-Fi network to run the direct discovery journey instead. See the
+[physical runbook](physical-v2.md#lan-discovery) for setup and evidence.
 
 The API 35 Android E2E workflow gates the V2 connection, read, session-management, and streaming journeys. Download its `android-e2e-api35` artifact for the instrumentation logs, server logs, the binary and fixture digests, and the screen recording. For a local recording, set `ANDROID_E2E_RECORD=1` and open `screen.mp4` in the printed results directory.
 
@@ -103,6 +117,36 @@ For the workspace host recipe, pass the candidate executable in place of the
 archive and add `--candidate-config /path/to/daemon.json` to `v2_fixture.py`. The push journey replays stock
 captures. Use the physical procedure for configured relay and Firebase
 delivery on a candidate.
+
+## Signed release APK smoke
+
+The Android E2E job uses a disposable signer to build the normal minified
+release package. It tests the production package through a separate debug
+instrumentation driver on an empty emulator. The release workflow runs the
+same check on the signed artifact it will publish. The emulator job does not
+receive the signing credentials.
+
+To reproduce the smoke on a fresh emulator, build the separate test driver
+and sign a release fixture before running the host script. Use the pinned
+OpenCode 2.4.5 archive for the host.
+
+```sh
+(cd android && ./gradlew -PandroidE2e=true :app:assembleDebug :app:assembleDebugAndroidTest)
+scripts/build-android-release-fixture.sh v0.0.1-ci 1 /path/to/release-fixture
+python3 scripts/android-release-smoke.py /path/to/release-fixture/opcode42-android-v0.0.1-ci.apk \
+  /path/to/pinned-opencode-archive /path/to/new-result-directory \
+  --serial emulator-5554 --version-name 0.0.1-ci --version-code 1
+```
+
+The runner verifies package, version and signature before install. It records
+the APK and daemon digests, the verified server build screen, and test output
+for Basic authentication, project selection, session pagination, and history
+pagination. Keep the three Opcode42 packages absent on the emulator before the
+test. The runner removes the packages it installs. For a fixture built without
+Firebase settings, add `--verify-push-disabled` to check the unavailable state
+and the server's empty device list. Use the [signed physical Firebase
+journey](physical-v2.md#firebase-delivery) with a configured release APK and
+a dedicated handset.
 
 ## Historical V1 fixture suite
 
