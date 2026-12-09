@@ -2,8 +2,12 @@
 package serverv2
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,14 +19,16 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/rotemmiz/opcode42/internal/auth"
+	"github.com/rotemmiz/opcode42/internal/project"
 )
 
 // Options provides the daemon identity and the listener's actual bound address.
 type Options struct {
-	Version string
-	Auth    auth.Config
-	Cwd     string
-	Address *net.TCPAddr
+	Version  string
+	Auth     auth.Config
+	Cwd      string
+	Address  *net.TCPAddr
+	Projects *project.Catalog
 }
 
 type serverInfo struct {
@@ -37,6 +43,9 @@ type serverInfo struct {
 
 // New builds a listener that serves native V2 routes.
 func New(opts Options) (http.Handler, error) {
+	if opts.Projects == nil {
+		return nil, errors.New("V2 project catalog is required")
+	}
 	tmp := filepath.Join(os.TempDir(), "opencode")
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return nil, fmt.Errorf("create server temporary directory: %w", err)
@@ -62,7 +71,8 @@ func New(opts Options) (http.Handler, error) {
 		response.URLs = connectionURLs(opts.Address)
 		writeJSON(w, http.StatusOK, response)
 	})
-	mux.Get("/api/location", locationHandler(opts.Cwd))
+	mux.Get("/api/location", locationHandler(opts.Cwd, opts.Projects))
+	mux.Get("/api/project", projectListHandler(opts.Projects))
 	return authorize(opts.Auth, mux), nil
 }
 
@@ -126,6 +136,25 @@ func authorize(config auth.Config, next http.Handler) http.Handler {
 type apiError struct {
 	Tag     string `json:"_tag"`
 	Message string `json:"message"`
+}
+
+type unexpectedError struct {
+	apiError
+	Ref string `json:"ref"`
+}
+
+func writeUnexpected(w http.ResponseWriter, r *http.Request, err error) {
+	var bytes [4]byte
+	_, _ = rand.Read(bytes[:])
+	ref := "err_" + hex.EncodeToString(bytes[:])
+	slog.ErrorContext(r.Context(), "V2 request failed", "ref", ref, "error", err)
+	writeJSON(w, http.StatusInternalServerError, unexpectedError{
+		apiError: apiError{
+			Tag:     "UnknownError",
+			Message: "Server failed to handle the request. Check server logs for details.",
+		},
+		Ref: ref,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

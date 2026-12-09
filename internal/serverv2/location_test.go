@@ -60,6 +60,7 @@ func TestLocationReturnsCheckoutPathsAndFilesystemErrors(t *testing.T) {
 	if got := locationID("", "/sample/markerless"); got != "33fc87a8d7207bfed8c8e4c56fae4ba0b6f7ee68" {
 		t.Fatalf("directory ID = %q", got)
 	}
+	handler := locationHandler(root, testProjectCatalog(t))
 	for _, tc := range []struct {
 		name, query, requested, project string
 		status                          int
@@ -76,7 +77,7 @@ func TestLocationReturnsCheckoutPathsAndFilesystemErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			locationHandler(root).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/location?"+tc.query, nil))
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/location?"+tc.query, nil))
 			if got := w.Result().Header.Get("Content-Type"); got != "application/json" {
 				t.Fatalf("content type = %q", got)
 			}
@@ -104,7 +105,7 @@ func TestLocationReturnsCheckoutPathsAndFilesystemErrors(t *testing.T) {
 					t.Fatalf("unexpected missing response %#v", got)
 				}
 			case http.StatusInternalServerError:
-				var got locationFailure
+				var got unexpectedError
 				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 					t.Fatal(err)
 				}
@@ -141,7 +142,7 @@ func TestLocationGitIdentityAndCanonicalWorktree(t *testing.T) {
 	assertProject := func(directory, id, projectDirectory, canonical string) {
 		t.Helper()
 		got := resolveLocationProject(context.Background(), directory)
-		want := locationProject{ID: id, Directory: projectDirectory, Canonical: canonical}
+		want := locationProject{ID: id, Directory: projectDirectory, Canonical: canonical, VCS: "git"}
 		if got != want {
 			t.Fatalf("project for %s = %#v, want %#v", directory, got, want)
 		}

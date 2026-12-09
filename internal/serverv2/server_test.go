@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/rotemmiz/opcode42/internal/auth"
+	"github.com/rotemmiz/opcode42/internal/project"
+	"github.com/rotemmiz/opcode42/internal/storage"
 )
 
 func TestInfoReportsListenerAndProcess(t *testing.T) {
@@ -23,9 +25,10 @@ func TestInfoReportsListenerAndProcess(t *testing.T) {
 	}
 	setTemporaryRoot(t, alias)
 	h, err := New(Options{
-		Version: "test-build",
-		Address: &net.TCPAddr{IP: net.IPv6loopback, Port: 43128},
-		Cwd:     t.TempDir(),
+		Version:  "test-build",
+		Address:  &net.TCPAddr{IP: net.IPv6loopback, Port: 43128},
+		Cwd:      t.TempDir(),
+		Projects: testProjectCatalog(t),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -71,10 +74,11 @@ func TestDiscoveryAuthenticationAndRouting(t *testing.T) {
 	basic := "Basic " + token
 	encoded := url.QueryEscape(token)
 	h, err := New(Options{
-		Version: "test-build",
-		Auth:    auth.Config{Username: "opencode", Password: password},
-		Address: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 43129},
-		Cwd:     t.TempDir(),
+		Version:  "test-build",
+		Auth:     auth.Config{Username: "opencode", Password: password},
+		Address:  &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 43129},
+		Cwd:      t.TempDir(),
+		Projects: testProjectCatalog(t),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -138,4 +142,14 @@ func setTemporaryRoot(t *testing.T, directory string) {
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 		t.Setenv(name, directory)
 	}
+}
+
+func testProjectCatalog(t *testing.T) *project.Catalog {
+	t.Helper()
+	db, err := storage.Open(filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return project.NewCatalog(db)
 }

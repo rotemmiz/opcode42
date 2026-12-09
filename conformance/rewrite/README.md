@@ -60,6 +60,17 @@ For the Go development listener, set `arguments` to
 The paired fixture runs in the conformance workflow. The persistent PTY
 fixture verifies PTY capabilities separately.
 
+The project catalog fixture uses the same launch settings. It verifies lazy
+discovery, archived query validation, stable identity across linked checkouts
+and clones, and persisted catalog state across restart.
+
+```sh
+python3 -B conformance/rewrite/v2_project_catalog_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/project-catalog-evidence.json
+```
+
 ## Server plugin feasibility
 
 The [server plugin probe](../../packages/opcode42-plugin-host/v2-probe/README.md)

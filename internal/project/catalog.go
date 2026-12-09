@@ -1,0 +1,183 @@
+// Package project persists projects resolved by the native V2 location API.
+package project
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/rotemmiz/opcode42/internal/storage"
+)
+
+const activateInterval = time.Minute
+
+// Discovered describes a successfully resolved local project.
+type Discovered struct {
+	ID        string
+	Directory string
+	Canonical string
+	VCS       string
+}
+
+// Info is a native V2 catalog entry.
+type Info struct {
+	ID        string   `json:"id"`
+	Canonical string   `json:"canonical"`
+	VCS       *string  `json:"vcs,omitempty"`
+	Name      *string  `json:"name,omitempty"`
+	Time      Time     `json:"time"`
+	Sandboxes []string `json:"sandboxes"`
+}
+
+// Time holds milliseconds since the Unix epoch.
+type Time struct {
+	Created  int64  `json:"created"`
+	Updated  int64  `json:"updated"`
+	Active   int64  `json:"active"`
+	Archived *int64 `json:"archived,omitempty"`
+}
+
+// Catalog stores the projects discovered through the V2 listener.
+type Catalog struct {
+	db  *storage.DB
+	now func() time.Time
+
+	mu        sync.Mutex
+	activated map[string]time.Time
+}
+
+// NewCatalog constructs a catalog for the daemon's open database.
+func NewCatalog(db *storage.DB) *Catalog {
+	return &Catalog{db: db, now: time.Now, activated: make(map[string]time.Time)}
+}
+
+// Discover records a resolved project and its checkout in the same transaction.
+func (c *Catalog) Discover(ctx context.Context, found Discovered) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	now := c.now()
+	last, seen := c.activated[found.ID]
+	activate := !seen || now.Sub(last) >= activateInterval
+	if err := c.discover(ctx, found, now.UnixMilli(), activate); err != nil {
+		return fmt.Errorf("discover project %q: %w", found.ID, err)
+	}
+	if activate {
+		c.activated[found.ID] = now
+	}
+	return nil
+}
+
+func (c *Catalog) discover(ctx context.Context, found Discovered, now int64, activate bool) error {
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO project (id, worktree, time_created, time_updated)
+		VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+		found.ID, found.Canonical, now, now); err != nil {
+		return err
+	}
+
+	var canonical string
+	err = tx.QueryRowContext(ctx, `SELECT canonical FROM project_catalog WHERE project_id = ?`, found.ID).Scan(&canonical)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		canonical = found.Canonical
+	case err != nil:
+		return err
+	case canonical != found.Canonical:
+		// Keep a live main clone. Treat unreadable paths as present.
+		if _, err := os.Stat(canonical); errors.Is(err, fs.ErrNotExist) {
+			canonical = found.Canonical
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO project_catalog (project_id, canonical, vcs, time_created, time_updated, time_active)
+		VALUES (?, ?, NULLIF(?, ''), ?, ?, ?)
+		ON CONFLICT(project_id) DO UPDATE SET
+			canonical = excluded.canonical,
+			vcs = excluded.vcs,
+			time_updated = CASE
+				WHEN project_catalog.canonical <> excluded.canonical OR project_catalog.vcs IS NOT excluded.vcs
+				THEN excluded.time_updated ELSE project_catalog.time_updated END,
+			time_active = CASE WHEN ? THEN excluded.time_active ELSE project_catalog.time_active END,
+			time_archived = NULL
+		WHERE project_catalog.canonical <> excluded.canonical
+			OR project_catalog.vcs IS NOT excluded.vcs
+			OR project_catalog.time_archived IS NOT NULL
+			OR ?`,
+		found.ID, canonical, found.VCS, now, now, now, activate, activate); err != nil {
+		return err
+	}
+
+	if found.VCS != "" {
+		if err := recordCheckout(ctx, tx, found.ID, found.Canonical, ""); err != nil {
+			return err
+		}
+		if found.Directory != found.Canonical {
+			var strategy string
+			if found.VCS == "git" {
+				strategy = found.VCS
+			}
+			if err := recordCheckout(ctx, tx, found.ID, found.Directory, strategy); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+func recordCheckout(ctx context.Context, tx *sql.Tx, id, directory, strategy string) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO project_checkout (project_id, directory, strategy) VALUES (?, ?, NULLIF(?, ''))
+		ON CONFLICT(project_id, directory) DO NOTHING`, id, directory, strategy)
+	return err
+}
+
+// List returns the persisted V2 projects, most recently active first.
+func (c *Catalog) List(ctx context.Context, includeArchived bool) ([]Info, error) {
+	const selectProjects = `
+		SELECT p.id, c.canonical, c.vcs, p.name,
+		       c.time_created, c.time_updated, c.time_active, c.time_archived, c.sandboxes
+		FROM project_catalog AS c JOIN project AS p ON p.id = c.project_id`
+	const orderByActivity = ` ORDER BY c.time_active DESC, c.project_id ASC`
+
+	query := selectProjects + orderByActivity
+	if !includeArchived {
+		query = selectProjects + ` WHERE c.time_archived IS NULL` + orderByActivity
+	}
+	rows, err := c.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	projects := []Info{}
+	for rows.Next() {
+		var info Info
+		var sandboxes []byte
+		if err := rows.Scan(&info.ID, &info.Canonical, &info.VCS, &info.Name,
+			&info.Time.Created, &info.Time.Updated, &info.Time.Active, &info.Time.Archived, &sandboxes); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(sandboxes, &info.Sandboxes); err != nil {
+			return nil, fmt.Errorf("read project %q sandboxes: %w", info.ID, err)
+		}
+		if info.Sandboxes == nil {
+			info.Sandboxes = []string{}
+		}
+		projects = append(projects, info)
+	}
+	return projects, rows.Err()
+}
