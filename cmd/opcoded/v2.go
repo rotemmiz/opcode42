@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -12,12 +13,14 @@ import (
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/auth"
+	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 	"github.com/rotemmiz/opcode42/internal/engine/runstate"
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/serverv2"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/storage"
 	"github.com/rotemmiz/opcode42/internal/transcript"
+	"github.com/rotemmiz/opcode42/internal/v2provider"
 )
 
 func runV2(opts options) error {
@@ -65,16 +68,18 @@ func runV2(opts options) error {
 	stopping, stop := context.WithCancel(context.Background())
 	defer stop()
 	handler, err := serverv2.New(serverv2.Options{
-		Version:    version,
-		Auth:       authCfg,
-		Cwd:        cwd,
-		Address:    ln.Addr().(*net.TCPAddr),
-		Projects:   project.NewCatalog(db),
-		Sessions:   session.NewStore(db),
-		Runs:       runstate.New(),
-		Transcript: transcript.NewStore(db),
-		CORS:       opts.cors,
-		Stopping:   stopping.Done(),
+		Version:        version,
+		Auth:           authCfg,
+		Cwd:            cwd,
+		Address:        ln.Addr().(*net.TCPAddr),
+		Projects:       project.NewCatalog(db),
+		Sessions:       session.NewStore(db),
+		Runs:           runstate.New(),
+		Transcript:     transcript.NewStore(db),
+		CORS:           opts.cors,
+		Stopping:       stopping.Done(),
+		PromptContext:  stopping,
+		PromptResolver: v2provider.New(catalog.NewLive(""), nil),
 	})
 	if err != nil {
 		return err
@@ -88,7 +93,7 @@ func runV2(opts options) error {
 		mdnsSvc.Shutdown()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return srv.Shutdown(ctx)
+		return errors.Join(srv.Shutdown(ctx), handler.Wait(ctx))
 	})
 }
 

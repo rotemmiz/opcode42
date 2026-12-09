@@ -1,0 +1,239 @@
+package v2provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/rotemmiz/opcode42/internal/credstore"
+	"github.com/rotemmiz/opcode42/internal/engine/catalog"
+	"github.com/rotemmiz/opcode42/internal/engine/llm"
+	"github.com/rotemmiz/opcode42/internal/engine/provider/anthropic"
+	"github.com/rotemmiz/opcode42/internal/engine/provider/credresolve"
+	"github.com/rotemmiz/opcode42/internal/engine/provider/openai"
+)
+
+func (r *Resolver) client(ctx context.Context, providerID, canonical, wireModel string, provider catalog.Provider, model catalog.Model,
+	credentials map[string]credstore.Record, entry, modelConfig, variant, request map[string]any,
+) (llm.Provider, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	settings := object(entry["settings"])
+	options := object(entry["options"])
+	baseURL := firstNonempty(os.Getenv("OPCODE_PROVIDER_BASE_URL"), configuredBaseURL(entry), provider.API, builtinBaseURL(canonical))
+	if baseURL == "" {
+		return nil, fmt.Errorf("no base URL for provider %q", providerID)
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, fmt.Errorf("invalid base URL for provider %q", providerID)
+	}
+	apiKey := firstNonempty(text(settings["apiKey"]), text(options["apiKey"]), storedAPIKey(credentials, providerID),
+		firstEnv(stringList(entry["env"])), firstEnv(provider.Env), firstEnv(builtinEnv(canonical)), os.Getenv("OPCODE_PROVIDER_API_KEY"))
+	credential, err := credresolve.Resolve(ctx, r.oauth, providerID, apiKey)
+	if err != nil {
+		return nil, fmt.Errorf("resolve credentials for provider %q: %w", providerID, err)
+	}
+	headers := make(map[string]string)
+	for _, scope := range []map[string]any{options, settings, entry, modelConfig, variant, request} {
+		for key, value := range object(scope["headers"]) {
+			if value, ok := value.(string); ok {
+				headers[strings.ToLower(key)] = value
+			}
+		}
+	}
+	capability := llm.Capability{
+		ToolCalls: model.ToolCall, Reasoning: model.Reasoning,
+		Vision: model.HasModality("image"), PDFInput: model.HasModality("pdf"),
+	}
+	providerPackage := firstNonempty(text(modelConfig["package"]), text(entry["package"]), text(entry["npm"]), provider.NPM)
+	if isAnthropic(canonical, providerPackage) {
+		baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
+		opts := anthropic.Options{
+			BaseURL: baseURL, APIKey: credential.APIKey, Model: wireModel, Headers: headers, Capability: capability,
+			RequireFinish: true, EncodePDF: true,
+		}
+		if credential.OAuth {
+			opts.APIKey = ""
+			delete(headers, "x-api-key")
+			headers["authorization"] = "Bearer " + credential.APIKey
+		}
+		return anthropic.New(opts), nil
+	}
+	if credential.OAuth {
+		delete(headers, "authorization")
+	}
+	return openai.New(openai.Options{
+		BaseURL: baseURL, APIKey: credential.APIKey, Model: wireModel, Headers: headers, Capability: capability,
+		RequireFinish: true, EncodePDF: true,
+	}), nil
+}
+
+func configuredBaseURL(entry map[string]any) string {
+	return firstNonempty(text(object(entry["settings"])["baseURL"]), text(object(entry["options"])["baseURL"]), text(entry["api"]))
+}
+
+func isAnthropic(provider, providerPackage string) bool {
+	if providerPackage != "" {
+		return strings.Contains(providerPackage, "anthropic") && !strings.Contains(providerPackage, "bedrock") && !strings.Contains(providerPackage, "vertex")
+	}
+	return provider == "anthropic"
+}
+
+func builtinBaseURL(provider string) string {
+	switch provider {
+	case "anthropic":
+		return "https://api.anthropic.com"
+	case "google":
+		return "https://generativelanguage.googleapis.com/v1beta/openai"
+	case "openai":
+		return "https://api.openai.com/v1"
+	default:
+		return ""
+	}
+}
+
+func builtinEnv(provider string) []string {
+	switch provider {
+	case "anthropic":
+		return []string{"ANTHROPIC_API_KEY"}
+	case "google":
+		return []string{"GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"}
+	case "openai":
+		return []string{"OPENAI_API_KEY"}
+	default:
+		return nil
+	}
+}
+
+func storedAPIKey(records map[string]credstore.Record, providerID string) string {
+	var record struct{ Type, Key string }
+	if err := json.Unmarshal(records[strings.TrimRight(providerID, "/")], &record); err == nil && record.Type == "api" {
+		return record.Key
+	}
+	return ""
+}
+
+func withModelConfig(model catalog.Model, id string, entry map[string]any) catalog.Model {
+	model.ID = id
+	model.Name = firstNonempty(text(entry["name"]), model.Name, id)
+	capabilities := object(entry["capabilities"])
+	if tools, ok := capabilities["tools"].(bool); ok {
+		model.ToolCall = tools
+	}
+	if reasoning, ok := object(capabilities["reasoning"])["supported"].(bool); ok {
+		model.Reasoning = reasoning
+	}
+	if temperature, ok := capabilities["temperature"].(bool); ok {
+		model.Temperature = temperature
+	}
+	if input, output := stringList(capabilities["input"]), stringList(capabilities["output"]); input != nil || output != nil {
+		var modalities catalog.Modalities
+		if model.Modalities != nil {
+			modalities = *model.Modalities
+		}
+		if input != nil {
+			modalities.Input = input
+			model.Attachment = slices.Contains(input, "image") || slices.Contains(input, "pdf")
+		}
+		if output != nil {
+			modalities.Output = output
+		}
+		model.Modalities = &modalities
+	}
+	limit := object(entry["limit"])
+	if context, ok := limit["context"].(float64); ok {
+		model.Limit.Context = int(context)
+	}
+	if input, ok := limit["input"].(float64); ok {
+		model.Limit.Input = int(input)
+	}
+	if output, ok := limit["output"].(float64); ok {
+		model.Limit.Output = int(output)
+	}
+	if cost := object(entry["cost"]); cost != nil {
+		var pricing catalog.Cost
+		if model.Cost != nil {
+			pricing = *model.Cost
+		}
+		cache := object(cost["cache"])
+		pricing.Input = *firstNumber(cost["input"], pricing.Input)
+		pricing.Output = *firstNumber(cost["output"], pricing.Output)
+		pricing.CacheRead = *firstNumber(cache["read"], cost["cache_read"], pricing.CacheRead)
+		pricing.CacheWrite = *firstNumber(cache["write"], cost["cache_write"], pricing.CacheWrite)
+		model.Cost = &pricing
+	}
+	return model
+}
+
+func object(value any) map[string]any {
+	result, _ := value.(map[string]any)
+	return result
+}
+
+func list(value any) []any {
+	result, _ := value.([]any)
+	return result
+}
+
+func text(value any) string {
+	result, _ := value.(string)
+	return result
+}
+
+func boolean(value any) bool {
+	result, _ := value.(bool)
+	return result
+}
+
+func stringList(value any) []string {
+	items := list(value)
+	if items == nil {
+		return nil
+	}
+	result := make([]string, 0, len(items))
+	for _, item := range items {
+		if value, ok := item.(string); ok {
+			result = append(result, value)
+		}
+	}
+	return result
+}
+
+func firstNonempty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func firstEnv(names []string) string {
+	for _, name := range names {
+		if value := os.Getenv(name); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func firstNumber(values ...any) *float64 {
+	for _, value := range values {
+		switch number := value.(type) {
+		case float64:
+			return &number
+		case *float64:
+			if number != nil {
+				return number
+			}
+		}
+	}
+	return nil
+}

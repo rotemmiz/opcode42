@@ -217,6 +217,7 @@ jobs:
             export ANDROID_E2E_V2_CANDIDATE_CONFIG="$go_settings"
             export ANDROID_E2E_OUTPUT_DIR="$ANDROID_E2E_OUTPUT_DIR/go-candidate"
             scripts/android-e2e.sh v2 opensPagedHistoryAndSwitchesBetweenSavedV2Servers
+            scripts/android-e2e.sh v2-stream
           )
 
       - name: Upload screen recording and test logs

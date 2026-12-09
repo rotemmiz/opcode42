@@ -74,6 +74,10 @@ python3 tools/tui-shots/capture-native-v2-load.py /path/to/daemon /path/to/load-
 python3 tools/tui-shots/persistent-pty-v2-live.py /path/to/daemon /path/to/opcode-tui /path/to/pty-output --candidate-config /path/to/daemon.json
 ```
 
+Use `--journey text-stream` to exercise live text, resizing, reconnect and
+keyboard interruption with the scripted provider. The default run also checks
+the shell and PTY workflows.
+
 The connection runner keeps its `serve --mdns` CLI observation specific to
 released OpenCode. The same picker and authentication assertions run in both
 modes. LAN discovery has its own acceptance check.

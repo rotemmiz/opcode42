@@ -51,6 +51,9 @@ func (writer sessionWriter) applyMutation(mutate func() ([]session.V2MutationEve
 		return err
 	}
 	for _, event := range events {
+		if event.Type == "session.deleted" && writer.removeRuns != nil {
+			writer.removeRuns(event.Data.SessionID)
+		}
 		writer.events.publishSession(event.Type, event.Sequence, event.Version, "", event.Data, event.Data.SessionID, event.Created)
 	}
 	return nil

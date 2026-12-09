@@ -1,0 +1,90 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/rotemmiz/opcode42/internal/transcript"
+)
+
+// V2TurnChange projects a durable turn event and its transcript or session state
+// in the same transaction that advances the session sequence.
+type V2TurnChange struct {
+	Append    []json.RawMessage
+	Update    json.RawMessage
+	Started   *int64
+	Completed *int64
+	Outcome   string
+	Tokens    *Tokens
+	Cost      float64
+}
+
+// CommitV2TurnEvent is called before publishing each durable turn event.
+func (s *Store) CommitV2TurnEvent(ctx context.Context, sessionID string, change V2TurnChange) (int64, error) {
+	tx, err := s.beginV2Mutation(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM session WHERE id = ?)", sessionID).Scan(&exists); err != nil {
+		return 0, err
+	}
+	if !exists {
+		return 0, ErrNotFound
+	}
+	seq, err := currentV2Sequence(ctx, tx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+
+	if len(change.Update) > 0 {
+		if err := transcript.UpdateNative(ctx, tx, sessionID, change.Update); err != nil {
+			return 0, err
+		}
+	}
+	if err := transcript.AppendNativeBatch(ctx, tx, sessionID, change.Append); err != nil {
+		return 0, err
+	}
+
+	switch {
+	case change.Started != nil:
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO session_v2_fields (session_id, title_present, time_busy)
+			VALUES (?, 1, ?) ON CONFLICT(session_id) DO UPDATE SET time_busy = excluded.time_busy`,
+			sessionID, *change.Started); err != nil {
+			return 0, fmt.Errorf("project V2 execution start: %w", err)
+		}
+	case change.Completed != nil:
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO session_v2_fields (session_id, title_present, time_idle, outcome)
+			VALUES (?, 1, ?, ?)
+			ON CONFLICT(session_id) DO UPDATE SET time_idle = excluded.time_idle, outcome = excluded.outcome`,
+			sessionID, *change.Completed, change.Outcome); err != nil {
+			return 0, fmt.Errorf("project V2 execution completion: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE session SET time_updated = ? WHERE id = ?", *change.Completed, sessionID); err != nil {
+			return 0, err
+		}
+	}
+	if change.Tokens != nil {
+		tokens := change.Tokens
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE session SET cost = cost + ?, tokens_input = tokens_input + ?,
+				tokens_output = tokens_output + ?, tokens_reasoning = tokens_reasoning + ?,
+				tokens_cache_read = tokens_cache_read + ?, tokens_cache_write = tokens_cache_write + ?
+			WHERE id = ?`,
+			change.Cost, tokens.Input, tokens.Output, tokens.Reasoning, tokens.Cache.Read, tokens.Cache.Write, sessionID); err != nil {
+			return 0, fmt.Errorf("project V2 model usage: %w", err)
+		}
+	}
+	seq++
+	if err := recordV2Sequence(ctx, tx, sessionID, seq); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return seq, nil
+}

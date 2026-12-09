@@ -376,12 +376,12 @@ def main():
     parser.add_argument("archive", type=Path, help="pinned OpenCode archive or candidate executable")
     parser.add_argument("--candidate-config", type=Path, help="launch settings for a local daemon executable")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--journey", choices=("all", "stream", "shell", "scroll", "scroll-resize"), default="all")
+    parser.add_argument("--journey", choices=("all", "stream", "text-stream", "shell", "scroll", "scroll-resize"), default="all")
     parser.add_argument("--event-proxy", type=Path, default=REPO / "android" / "e2e" / "v2_event_proxy.py",
                         help="existing Android/host SSE-only loopback proxy module")
     args = parser.parse_args()
     proxy_fixture = None
-    if args.journey in {"all", "stream"}:
+    if args.journey in {"all", "stream", "text-stream"}:
         if not args.event_proxy.is_file():
             parser.error("pass --event-proxy with the path to the shared v2_event_proxy.py fixture")
         loader = importlib.util.spec_from_file_location("v2_event_proxy", args.event_proxy)
@@ -435,9 +435,10 @@ def main():
                             output / "stream", directory, executable, decoder, port, proxy, proxy_fixture, badge,
                         )
                     record["interrupt"] = prove_interrupt(output / "interrupt", directory, executable, decoder, port, badge)
-                    record["shell_ack"] = prove_shell_ack(output / "shell-ack", directory, executable, decoder, port, proxy_fixture, badge)
+                    if args.journey != "text-stream":
+                        record["shell_ack"] = prove_shell_ack(output / "shell-ack", directory, executable, decoder, port, proxy_fixture, badge)
                     save_evidence()
-                if args.journey != "stream":
+                if args.journey in {"all", "shell"}:
                     record["shell"] = prove_shell(output / "shell", directory, executable, decoder, port, badge)
                     save_evidence()
     print(output)
