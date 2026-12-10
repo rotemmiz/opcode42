@@ -9,6 +9,7 @@ on:
       - "internal/config/**"
       - "internal/engine/provider/**"
       - "internal/project/**"
+      - "internal/pty/**"
       - "internal/serverv2/**"
       - "internal/session/**"
       - "internal/storage/**"
@@ -41,6 +42,7 @@ on:
       - "internal/config/**"
       - "internal/engine/provider/**"
       - "internal/project/**"
+      - "internal/pty/**"
       - "internal/serverv2/**"
       - "internal/session/**"
       - "internal/storage/**"
@@ -228,6 +230,7 @@ jobs:
             scripts/android-e2e.sh v2-stream
             scripts/android-e2e.sh v2-decisions
             scripts/android-e2e.sh v2-events-tool
+            scripts/android-e2e.sh v2-pty
           )
 
       - name: Upload screen recording and test logs

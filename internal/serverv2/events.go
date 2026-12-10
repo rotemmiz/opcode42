@@ -69,8 +69,12 @@ func (feed *eventFeed) unsubscribe(sub *eventSubscriber) {
 }
 
 func (feed *eventFeed) publishSession(kind string, seq int64, version int, directory string, data any, sessionID string, created int64) {
+	feed.publishSessionID(id.Ascending(id.Event), kind, seq, version, directory, data, sessionID, created)
+}
+
+func (feed *eventFeed) publishSessionID(eventID, kind string, seq int64, version int, directory string, data any, sessionID string, created int64) {
 	event := wireEvent{
-		ID: id.Ascending(id.Event), Created: created, Type: kind, Data: data,
+		ID: eventID, Created: created, Type: kind, Data: data,
 		Durable: &eventSequence{AggregateID: sessionID, Seq: seq, Version: version},
 	}
 	if directory != "" || kind == "session.created" {

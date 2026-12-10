@@ -354,7 +354,7 @@ func (turn promptExecution) deliver(ctx context.Context, mode promptWake) (strin
 		return "", err
 	}
 	now := time.Now().UnixMilli()
-	record["id"], record["type"], record["time"] = item.ID, "user", session.InboxTime{Created: now}
+	record["id"], record["type"], record["time"] = item.ID, item.Type, session.InboxTime{Created: now}
 	native, err := json.Marshal(record)
 	if err != nil {
 		return "", err

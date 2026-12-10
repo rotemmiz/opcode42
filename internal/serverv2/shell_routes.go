@@ -122,6 +122,10 @@ func readShellCreate(w http.ResponseWriter, r *http.Request) (shellCreatePayload
 }
 
 func writeShellSpawnError(w http.ResponseWriter, command, shell string, err error) {
+	writeShellUnavailable(w, shellSpawnMessage(command, shell, err))
+}
+
+func shellSpawnMessage(command, shell string, err error) string {
 	reason := err.Error()
 	var errno syscall.Errno
 	if errors.As(err, &errno) {
@@ -129,10 +133,14 @@ func writeShellSpawnError(w http.ResponseWriter, command, shell string, err erro
 		first, length := utf8.DecodeRuneInString(msg)
 		reason = fmt.Sprintf("failed to spawn %s: %c%s (os error %d)", shell, unicode.ToUpper(first), msg[length:], errno)
 	}
+	return "Command failed: " + command + ": " + reason
+}
+
+func writeShellUnavailable(w http.ResponseWriter, message string) {
 	writeJSON(w, http.StatusServiceUnavailable, struct {
 		apiError
 		Service string `json:"service"`
-	}{apiError{Tag: "ServiceUnavailableError", Message: "Command failed: " + command + ": " + reason}, "shell"})
+	}{apiError{Tag: "ServiceUnavailableError", Message: message}, "shell"})
 }
 
 func (routes shellRoutes) get(w http.ResponseWriter, r *http.Request) {

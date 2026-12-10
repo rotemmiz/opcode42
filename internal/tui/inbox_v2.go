@@ -11,6 +11,7 @@ import (
 type nativeInboxState struct {
 	generation uint64
 	loading    bool
+	refresh    bool
 	items      []openv2.InboxItem
 	selected   openv2.InboxItem
 	err        error
@@ -63,7 +64,24 @@ func (m Model) nativeInboxResult(msg nativeInboxMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.nativeInbox.loading, m.nativeInbox.items, m.nativeInbox.err = false, msg.items, msg.err
+	if m.nativeInbox.refresh {
+		m.nativeInbox.refresh = false
+		return m.refreshNativeInbox()
+	}
 	return m.rerenderChrome(), nil
+}
+
+func (m Model) refreshNativeInbox() (Model, tea.Cmd) {
+	if m.modal != modalNativeInbox {
+		return m, nil
+	}
+	if m.nativeInbox.loading {
+		m.nativeInbox.refresh = true
+		return m, nil
+	}
+	m.nativeInbox.generation++
+	m.nativeInbox.loading = true
+	return m.rerenderChrome(), m.readNativeInbox("", false, "")
 }
 
 func (m Model) nativeInboxItems() (string, []string, string) {

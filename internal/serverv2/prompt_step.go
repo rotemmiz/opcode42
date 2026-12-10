@@ -389,6 +389,7 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 		return nil, err
 	}
 	messages := make([]llm.ModelMessage, 0, len(history))
+	synthetic := make(map[int]bool)
 	for _, entry := range history {
 		var record struct {
 			Text    string          `json:"text"`
@@ -403,7 +404,7 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 				Text string `json:"text"`
 			} `json:"skills"`
 		}
-		if entry.Type != "user" && entry.Type != "assistant" {
+		if entry.Type != "user" && entry.Type != "assistant" && entry.Type != "synthetic" {
 			continue
 		}
 		native := entry.Native
@@ -419,6 +420,9 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 		}
 		msg := llm.ModelMessage{Role: llm.RoleUser}
 		switch entry.Type {
+		case "synthetic":
+			synthetic[len(messages)] = true
+			msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: record.Text})
 		case "user":
 			for _, skill := range record.Skills {
 				msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: skill.Text})
@@ -447,7 +451,7 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 		}
 	}
 	if batchSize > 1 {
-		messages = combineSteeringBatch(messages, batchSize)
+		messages = combineSteeringBatch(messages, batchSize, synthetic)
 	}
 	return messages, nil
 }

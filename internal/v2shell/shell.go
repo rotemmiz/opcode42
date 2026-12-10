@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -92,18 +91,19 @@ type Manager struct {
 
 // Process is a location-scoped handle. Wait does not change its lifetime.
 type Process struct {
-	mu       sync.Mutex
-	manager  *Manager
-	info     Info
-	location string
-	session  string
-	path     string
-	original os.FileInfo
-	cmd      *exec.Cmd
-	done     chan struct{}
-	stop     Status
-	grace    *time.Timer
-	waitErr  error
+	mu                         sync.Mutex
+	manager                    *Manager
+	info                       Info
+	location                   string
+	session                    string
+	path                       string
+	original                   os.FileInfo
+	cmd                        *exec.Cmd
+	done                       chan struct{}
+	stop                       Status
+	grace                      *time.Timer
+	waitErr                    error
+	outputSize, outputNewlines int64
 }
 
 // NewManager opens a private directory for retained shell output. The exit
@@ -138,18 +138,18 @@ func NewManager(outputRoot string, onExit func(location string, info Info)) (*Ma
 // called before exit delivery and must return without waiting on the shell.
 // The context governs admission only. Remove and Close own process cancellation.
 func (m *Manager) Start(ctx context.Context, input StartOptions, onStart func(Info)) (*Process, error) {
-	p, file, started, err := m.start(ctx, input)
+	p, spool, started, err := m.start(ctx, input)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { go p.reap(file, started, input.Timeout) }()
+	defer func() { go p.reap(spool, started, input.Timeout) }()
 	if onStart != nil {
 		onStart(p.Info())
 	}
 	return p, nil
 }
 
-func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *os.File, time.Time, error) {
+func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *outputSpool, time.Time, error) {
 	if input.Location == "" || input.Timeout < 0 {
 		return nil, nil, time.Time{}, errors.New("invalid shell location or timeout")
 	}
@@ -188,12 +188,12 @@ func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *os.
 	if err != nil {
 		return nil, nil, time.Time{}, fmt.Errorf("create shell output file: %w", err)
 	}
+	spool := &outputSpool{file: file}
 	original, err := file.Stat()
 	if err == nil {
 		// exec copies a shared pipe into this writer. The pipe stays open when
 		// a background child inherits it, so the group remains addressable.
-		sink := struct{ io.Writer }{file}
-		cmd.Stdout, cmd.Stderr = sink, sink
+		cmd.Stdout, cmd.Stderr = spool, spool
 		err = cmd.Start()
 	}
 	if err != nil {
@@ -214,10 +214,10 @@ func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *os.
 			Time: Times{Started: started.UnixMilli()}},
 	}
 	m.processes[shellID] = p
-	return p, file, started, nil
+	return p, spool, started, nil
 }
 
-func (p *Process) reap(file *os.File, started time.Time, timeout time.Duration) {
+func (p *Process) reap(spool *outputSpool, started time.Time, timeout time.Duration) {
 	defer close(p.done)
 	if timeout > 0 {
 		timer := time.AfterFunc(time.Until(started.Add(timeout)), func() { p.terminate(TimedOut) })
@@ -228,7 +228,7 @@ func (p *Process) reap(file *os.File, started time.Time, timeout time.Duration) 
 	if errors.As(waitErr, &exitErr) {
 		waitErr = nil // a nonzero exit or signal belongs in Info
 	}
-	waitErr = errors.Join(waitErr, file.Close())
+	waitErr = errors.Join(waitErr, spool.file.Close())
 
 	p.mu.Lock()
 	if p.grace != nil {
@@ -244,6 +244,7 @@ func (p *Process) reap(file *os.File, started time.Time, timeout time.Duration) 
 	}
 	p.info.Exit, p.info.Signal = processOutcome(p.cmd.ProcessState)
 	p.waitErr = waitErr
+	p.outputSize, p.outputNewlines = spool.size, spool.newlines
 	info := cloneInfo(p.info)
 	p.mu.Unlock()
 	if p.manager.onExit != nil {
@@ -266,6 +267,11 @@ func (p *Process) terminate(status Status) {
 			signalGroup(p.cmd.Process, true)
 		}
 	})
+}
+
+// Stop terminates the process group and retains its output for later readers.
+func (p *Process) Stop() {
+	p.terminate(Killed)
 }
 
 // Info returns an owned snapshot of the shell's current state.

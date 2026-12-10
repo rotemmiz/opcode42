@@ -200,3 +200,28 @@ func TestIdleResumeDrainsSteeringBatchAndLeavesQueue(t *testing.T) {
 		t.Fatalf("steering resume altered the queue: %s", body)
 	}
 }
+
+func TestDirectShellNotificationWaitsForPromptAndSteersAsSynthetic(t *testing.T) {
+	handler, provider := newPromptRuntimeServer(t)
+	const sessionID = "ses_shell_notification"
+	const route = "/api/session/" + sessionID
+	callPromptAPI(t, handler, "POST", "/api/session", `{"id":"ses_shell_notification","title":"shell result"}`, http.StatusOK)
+	item := session.InboxItem{
+		ID: "msg_shell_notification", SessionID: sessionID, Type: "synthetic", Delivery: inboxSteer,
+		Time:    session.InboxTime{Created: time.Now().UnixMilli()},
+		Payload: json.RawMessage(`{"text":"Completed shell output","metadata":{"source":"shell"}}`),
+	}
+	if _, inserted, _, err := handler.prompts.writer.sessions.EnqueueV2(t.Context(), item); err != nil || !inserted {
+		t.Fatalf("enqueue shell notification: inserted=%t, error %v", inserted, err)
+	}
+	if active := callPromptAPI(t, handler, "GET", "/api/session/active", "", http.StatusOK); active != `{"data":{}}` {
+		t.Fatalf("an idle synthetic notification started execution: %s", active)
+	}
+	callPromptAPI(t, handler, "POST", route+"/prompt", `{"text":"Read the output"}`, http.StatusOK)
+	waitPromptCall(t, provider, "[User]: Completed shell output\n\n[User]: Read the output")
+	waitPromptIdle(t, handler)
+	history := callPromptAPI(t, handler, "GET", route+"/message?order=asc", "", http.StatusOK)
+	if !strings.Contains(history, `"type":"synthetic"`) || !strings.Contains(history, `"source":"shell"`) {
+		t.Fatalf("notification lost native type or metadata: %s", history)
+	}
+}

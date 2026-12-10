@@ -50,10 +50,10 @@ def event_path(query):
     return "/api/event" + ("?" + query if query else "")
 
 
-def read_event(response):
+def read_event(response, max_bytes=1 << 20):
     data = []
     event_name = b""
-    remaining = 1 << 20
+    remaining = max_bytes
     while remaining:
         line = response.readline(remaining)
         remaining -= len(line)

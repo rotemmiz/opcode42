@@ -7,12 +7,14 @@
 package pty
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
+	"sort"
 	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -33,15 +35,22 @@ const (
 // ErrNotFound is returned when a PTY id is unknown.
 var ErrNotFound = errors.New("pty session not found")
 
+// ErrExited is returned when a retained PTY has already exited.
+var ErrExited = errors.New("pty session exited")
+
+// ErrClosed is returned when the manager is closed to new sessions.
+var ErrClosed = errors.New("pty manager closed")
+
 // Info is the PTY wire shape (pty/index.ts:53-61).
 type Info struct {
-	ID      string   `json:"id"`
-	Title   string   `json:"title"`
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
-	Cwd     string   `json:"cwd"`
-	Status  string   `json:"status"` // "running" | "exited"
-	Pid     int      `json:"pid"`
+	ID       string   `json:"id"`
+	Title    string   `json:"title"`
+	Command  string   `json:"command"`
+	Args     []string `json:"args"`
+	Cwd      string   `json:"cwd"`
+	Status   string   `json:"status"` // "running" | "exited"
+	Pid      int      `json:"pid"`
+	ExitCode *int     `json:"exitCode,omitempty"`
 }
 
 // CreateInput is the POST /pty body (pty/index.ts:65-71).
@@ -82,17 +91,25 @@ type subscriber struct {
 }
 
 type session struct {
-	mu       sync.Mutex
-	info     Info
-	ptmx     *os.File
-	cmd      *exec.Cmd
-	buffer   []uint16 // last <=bufferLimit UTF-16 code units of output
-	bufCur   int      // absolute code-unit offset of buffer[0]
-	cursor   int      // total code units ever emitted
-	partial  []byte   // trailing incomplete UTF-8 bytes between reads
-	subs     map[int]*subscriber
-	nextSub  int
-	onExited func() // removes this session from its manager (set by Create)
+	mu      sync.Mutex
+	info    Info
+	ptmx    *os.File
+	cmd     *exec.Cmd
+	buffer  []uint16 // last <=bufferLimit UTF-16 code units of output
+	bufCur  int      // absolute code-unit offset of buffer[0]
+	cursor  int      // total code units ever emitted
+	partial []byte   // trailing incomplete UTF-8 bytes between reads
+	subs    map[int]*subscriber
+	nextSub int
+}
+
+// Lifecycle observes ordered terminal state transitions. Observers are called
+// with the manager lock held and must not call back into the manager.
+type Lifecycle struct {
+	Created func(Info)
+	Updated func(Info)
+	Exited  func(Info)
+	Deleted func(string)
 }
 
 // Manager owns the PTY sessions (and their connect tickets) for one instance.
@@ -102,6 +119,11 @@ type Manager struct {
 	configShell string
 	sessions    map[string]*session
 	tickets     *tickets
+	lifecycle   Lifecycle
+	retainExit  bool
+	closed      bool
+	workers     int
+	done        chan struct{}
 }
 
 // NewManager creates a PTY manager rooted at dir; configShell overrides the
@@ -112,11 +134,27 @@ func NewManager(dir, configShell string) *Manager {
 		configShell: configShell,
 		sessions:    make(map[string]*session),
 		tickets:     newTickets(),
+		done:        make(chan struct{}),
 	}
+}
+
+// NewRetainingManager preserves completed terminal info until explicit removal
+// and starts each terminal at the native 24-by-80 viewport.
+func NewRetainingManager(dir, configShell string, lifecycle Lifecycle) *Manager {
+	m := NewManager(dir, configShell)
+	m.retainExit = true
+	m.lifecycle = lifecycle
+	return m
 }
 
 // Create spawns a new PTY session.
 func (m *Manager) Create(in CreateInput) (Info, error) {
+	return m.CreateWithWorkingDirectory(in, "")
+}
+
+// CreateWithWorkingDirectory spawns a session with a resolved process cwd.
+// The request's cwd still appears in the session info as supplied.
+func (m *Manager) CreateWithWorkingDirectory(in CreateInput, processDirectory string) (Info, error) {
 	command := in.Command
 	if command == "" {
 		command = PreferredShell(m.configShell)
@@ -129,13 +167,25 @@ func (m *Manager) Create(in CreateInput) (Info, error) {
 	if cwd == "" {
 		cwd = m.dir
 	}
+	if processDirectory == "" {
+		processDirectory = cwd
+	}
 
 	ptyID := id.Ascending(id.PTY)
 	cmd := exec.Command(command, args...) //nolint:gosec // command is operator-chosen, like opencode
-	cmd.Dir = cwd
+	cmd.Dir = processDirectory
 	cmd.Env = buildEnv(in.Env)
 
-	ptmx, err := pty.Start(cmd)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return Info{}, ErrClosed
+	}
+	var initial *pty.Winsize
+	if m.retainExit {
+		initial = &pty.Winsize{Rows: 24, Cols: 80}
+	}
+	ptmx, err := pty.StartWithSize(cmd, initial)
 	if err != nil {
 		return Info{}, fmt.Errorf("spawn pty: %w", err)
 	}
@@ -159,20 +209,32 @@ func (m *Manager) Create(in CreateInput) (Info, error) {
 		subs: make(map[int]*subscriber),
 	}
 
-	// On process exit, opencode removes the session (pty/index.ts:264-270); mirror
-	// that so the ptmx fd is reclaimed and exited sessions don't accumulate.
-	s.onExited = func() {
-		m.mu.Lock()
-		delete(m.sessions, ptyID)
-		m.mu.Unlock()
-	}
-
-	m.mu.Lock()
 	m.sessions[ptyID] = s
-	m.mu.Unlock()
-
-	go s.readLoop()
-	return s.snapshot(), nil
+	m.workers++
+	info := s.snapshot()
+	if m.lifecycle.Created != nil {
+		m.lifecycle.Created(info)
+	}
+	// Wait independently of the output pump to reap the child even if a
+	// descendant still holds the slave terminal open.
+	exited := make(chan int, 1)
+	go func() {
+		_ = cmd.Wait()
+		code := -1
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+		}
+		// The native protocol represents a signal exit as code 1.
+		if code < 0 {
+			code = 1
+		}
+		exited <- code
+	}()
+	go func() {
+		s.readLoop()
+		m.exited(s, <-exited)
+	}()
+	return info, nil
 }
 
 // List returns every session's info.
@@ -183,12 +245,17 @@ func (m *Manager) List() []Info {
 	for _, s := range m.sessions {
 		out = append(out, s.snapshot())
 	}
+	if m.retainExit {
+		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	}
 	return out
 }
 
 // Get returns one session's info or ErrNotFound.
 func (m *Manager) Get(ptyID string) (Info, error) {
-	s := m.lookup(ptyID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.sessions[ptyID]
 	if s == nil {
 		return Info{}, ErrNotFound
 	}
@@ -197,7 +264,9 @@ func (m *Manager) Get(ptyID string) (Info, error) {
 
 // Update applies a title/size change.
 func (m *Manager) Update(ptyID string, in UpdateInput) (Info, error) {
-	s := m.lookup(ptyID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.sessions[ptyID]
 	if s == nil {
 		return Info{}, ErrNotFound
 	}
@@ -211,7 +280,11 @@ func (m *Manager) Update(ptyID string, in UpdateInput) (Info, error) {
 	if in.Size != nil && running {
 		_ = pty.Setsize(ptmx, &pty.Winsize{Rows: in.Size.Rows, Cols: in.Size.Cols})
 	}
-	return s.snapshot(), nil
+	info := s.snapshot()
+	if m.lifecycle.Updated != nil {
+		m.lifecycle.Updated(info)
+	}
+	return info, nil
 }
 
 // Remove terminates and forgets a session.
@@ -223,6 +296,9 @@ func (m *Manager) Remove(ptyID string) error {
 		return ErrNotFound
 	}
 	delete(m.sessions, ptyID)
+	if m.lifecycle.Deleted != nil {
+		m.lifecycle.Deleted(ptyID)
+	}
 	m.mu.Unlock()
 	s.kill()
 	return nil
@@ -230,7 +306,33 @@ func (m *Manager) Remove(ptyID string) error {
 
 // Shutdown terminates all sessions (called on instance teardown).
 func (m *Manager) Shutdown() {
+	m.shutdown(false)
+}
+
+// Close prevents new terminals, closes their masters, and waits for their
+// process and output workers to finish.
+func (m *Manager) Close(ctx context.Context) error {
+	m.shutdown(true)
+	select {
+	case <-m.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) shutdown(closeManager bool) {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	if closeManager {
+		m.closed = true
+		if m.workers == 0 {
+			close(m.done)
+		}
+	}
 	sessions := make([]*session, 0, len(m.sessions))
 	for _, s := range m.sessions {
 		sessions = append(sessions, s)
@@ -238,7 +340,30 @@ func (m *Manager) Shutdown() {
 	m.sessions = make(map[string]*session)
 	m.mu.Unlock()
 	for _, s := range sessions {
-		s.kill()
+		if closeManager {
+			go s.kill()
+		} else {
+			s.kill()
+		}
+	}
+}
+
+func (m *Manager) exited(s *session, exitCode int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if info := s.finish(m.retainExit, exitCode); m.sessions[info.ID] == s {
+		if !m.retainExit {
+			delete(m.sessions, info.ID)
+		}
+		if m.lifecycle.Exited != nil {
+			m.lifecycle.Exited(info)
+		}
+	}
+
+	m.workers--
+	if m.closed && m.workers == 0 {
+		close(m.done)
 	}
 }
 
@@ -292,14 +417,23 @@ func isDarwin() bool { return runtime.GOOS == "darwin" }
 func (s *session) snapshot() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.snapshotLocked()
+}
+
+func (s *session) snapshotLocked() Info {
 	info := s.info
 	info.Args = append([]string{}, s.info.Args...)
+	if info.ExitCode != nil {
+		code := *info.ExitCode
+		info.ExitCode = &code
+	}
 	return info
 }
 
 // readLoop pumps PTY output into the ring buffer and live subscribers until the
 // process exits or the master closes.
 func (s *session) readLoop() {
+	defer func() { _ = s.ptmx.Close() }()
 	buf := make([]byte, readChunk)
 	for {
 		n, err := s.ptmx.Read(buf)
@@ -307,7 +441,6 @@ func (s *session) readLoop() {
 			s.onData(buf[:n])
 		}
 		if err != nil {
-			s.onExit()
 			return
 		}
 	}
@@ -351,32 +484,30 @@ func (s *session) onData(raw []byte) {
 	s.mu.Unlock()
 }
 
-func (s *session) onExit() {
+func (s *session) finish(retainExit bool, exitCode int) Info {
 	s.mu.Lock()
-	if s.info.Status == "exited" {
-		s.mu.Unlock()
-		return
-	}
+	defer s.mu.Unlock()
 	s.info.Status = "exited"
+	if retainExit {
+		s.info.ExitCode = &exitCode
+	}
 	for key, sub := range s.subs {
 		delete(s.subs, key)
 		close(sub.ch)
 	}
-	ptmx := s.ptmx
-	s.mu.Unlock()
-
-	if ptmx != nil {
-		_ = ptmx.Close() // reclaim the fd; the process has already exited
-	}
-	if s.onExited != nil {
-		s.onExited()
-	}
+	// A retained exited record has an info endpoint but cannot be reattached.
+	s.buffer, s.partial = nil, nil
+	return s.snapshotLocked()
 }
 
 func (s *session) kill() {
 	s.mu.Lock()
 	ptmx, cmd := s.ptmx, s.cmd
+	exited := s.info.Status == "exited"
 	s.mu.Unlock()
+	if exited {
+		return
+	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
 	}

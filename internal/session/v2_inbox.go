@@ -201,7 +201,7 @@ func (s *Store) SetInboxDeliveryV2(ctx context.Context, sessionID, inboxID, deli
 // CancelInboxV2 cancels a pending item and reserves the cancel event sequence.
 // Unavailable items leave the session unchanged.
 func (s *Store) CancelInboxV2(ctx context.Context, sessionID, inboxID string) (bool, int64, error) {
-	return s.finishInboxV2(ctx, sessionID, inboxID, nil)
+	return s.finishInboxV2(ctx, sessionID, inboxID, nil, "")
 }
 
 // DeliverInboxV2 atomically removes a pending item, appends its native
@@ -214,13 +214,13 @@ func (s *Store) DeliverInboxV2(ctx context.Context, sessionID, inboxID string, r
 	if err := json.Unmarshal(record, &envelope); err != nil {
 		return false, 0, fmt.Errorf("decode V2 inbox delivery record: %w", err)
 	}
-	if envelope.ID != inboxID || envelope.Type != "user" {
-		return false, 0, errors.New("V2 inbox delivery requires a user record matching the inbox ID")
+	if envelope.ID != inboxID || (envelope.Type != "user" && envelope.Type != "synthetic") {
+		return false, 0, errors.New("V2 inbox delivery requires a user or synthetic record matching the inbox ID")
 	}
-	return s.finishInboxV2(ctx, sessionID, inboxID, record)
+	return s.finishInboxV2(ctx, sessionID, inboxID, record, envelope.Type)
 }
 
-func (s *Store) finishInboxV2(ctx context.Context, sessionID, inboxID string, record json.RawMessage) (bool, int64, error) {
+func (s *Store) finishInboxV2(ctx context.Context, sessionID, inboxID string, record json.RawMessage, recordType string) (bool, int64, error) {
 	tx, err := s.beginV2Mutation(ctx)
 	if err != nil {
 		return false, 0, err
@@ -241,7 +241,7 @@ func (s *Store) finishInboxV2(ctx context.Context, sessionID, inboxID string, re
 		return false, 0, fmt.Errorf("finish V2 inbox item: %w", err)
 	}
 	if record != nil {
-		if itemType != "user" {
+		if itemType != recordType {
 			return false, 0, ErrInboxIDConflict
 		}
 		if err := transcript.AppendNativeBatch(ctx, tx, sessionID, []json.RawMessage{record}); err != nil {
