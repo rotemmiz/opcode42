@@ -2763,6 +2763,30 @@
       },
       "additionalProperties": false,
       "$comment": "action,resource"
+    },
+    "shellCreate": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "metadata": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": false,
+      "$comment": "command,cwd,timeout,metadata"
     }
   }
 }

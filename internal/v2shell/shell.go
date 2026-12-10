@@ -150,17 +150,23 @@ func (m *Manager) Start(ctx context.Context, input StartOptions, onStart func(In
 }
 
 func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *os.File, time.Time, error) {
-	if !filepath.IsAbs(input.Location) || input.Timeout < 0 {
+	if input.Location == "" || input.Timeout < 0 {
 		return nil, nil, time.Time{}, errors.New("invalid shell location or timeout")
 	}
 	location := filepath.Clean(input.Location)
-	cwd := input.Cwd
+	cwd := filepath.Clean(input.Cwd)
 	if !filepath.IsAbs(cwd) {
 		cwd = filepath.Join(location, cwd)
+	}
+	if !filepath.IsAbs(cwd) {
+		return nil, nil, time.Time{}, errors.New("shell working directory must be absolute")
 	}
 	shell := pty.PreferredShell(input.Shell)
 	cmd := exec.Command(shell, "-c", input.Command) //nolint:gosec // the authorized shell command is user-supplied
 	cmd.Dir = cwd
+	if input.SessionID != "" {
+		cmd.Env = append(cmd.Environ(), "OPENCODE_SESSION_ID="+input.SessionID)
+	}
 	if err := configureProcessGroup(cmd); err != nil {
 		return nil, nil, time.Time{}, err
 	}

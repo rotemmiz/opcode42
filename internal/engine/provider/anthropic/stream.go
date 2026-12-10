@@ -152,11 +152,12 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 		}
 	}
 
-	if stopReason == "" {
-		stopReason = "stop"
+	reason := "stop"
+	if stopReason != "" {
+		reason = mapStopReason(stopReason)
 	}
 	u := usage
-	if !emit(ctx, ch, llm.Event{Type: llm.EventStepFinish, Reason: stopReason, Usage: &u}) {
+	if !emit(ctx, ch, llm.Event{Type: llm.EventStepFinish, Reason: reason, RawReason: stopReason, Usage: &u}) {
 		return
 	}
 	emit(ctx, ch, llm.Event{Type: llm.EventFinish})
@@ -177,7 +178,7 @@ func (c *Client) handleEvent(ctx context.Context, ch chan<- llm.Event, ev stream
 		return c.stopBlock(ctx, ch, ev, blocks)
 	case "message_delta":
 		if ev.Delta != nil && ev.Delta.StopReason != "" {
-			*stopReason = mapStopReason(ev.Delta.StopReason)
+			*stopReason = ev.Delta.StopReason
 		}
 		if ev.Usage != nil {
 			applyUsage(usage, ev.Usage)

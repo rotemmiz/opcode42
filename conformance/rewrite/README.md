@@ -198,6 +198,27 @@ python3 -B conformance/rewrite/v2_decision_fixture.py \
   --output /path/to/decision-evidence.json
 ~~~
 
+## Scoped shell routes and model shell tools
+
+Compare shell ownership, creation, exit and removal events, and retained
+UTF-8 output pages against the pinned release.
+
+~~~sh
+python3 -B conformance/rewrite/v2_shell_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/shell-evidence.json
+~~~
+
+Run the same scripted shell tool through the Opcode TUI and verify the event
+sequence, active state and final durable transcript. Add `--wire-only` on
+hosts dedicated to daemon conformance.
+
+~~~sh
+python3 -B tools/tui-shots/capture-native-v2-tools.py \
+  /path/to/opcoded /path/to/terminal-evidence --candidate-config /path/to/daemon.json
+~~~
+
 ## Crash and restart
 
 The [pinned restart contract](fixtures/v2-crash-restart-v2.4.5.json) records

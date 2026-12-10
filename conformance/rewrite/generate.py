@@ -34,6 +34,7 @@ CANDIDATE_FIXTURES = {
         "session.permission.list session.permission.create session.permission.get session.permission.reply"
     ),
     "v2_project_catalog_fixture.py": "project.list",
+    "v2_shell_fixture.py": "shell.list shell.create shell.get shell.remove shell.output",
     "v2_session_reads_fixture.py": "session.list session.get session.active",
     "v2_transcript_history_fixture.py": "session.message.list",
     "v2_session_write_fixture.py": "session.create experimental.session.import",

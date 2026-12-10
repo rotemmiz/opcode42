@@ -197,6 +197,26 @@ jobs:
           name: v2-go-decisions
           path: ${{ runner.temp }}/v2-decision-evidence.json
           if-no-files-found: ignore
+      - name: Compare scoped shell routes and verify the Go model tool round trip
+        run: |
+          python3 -B conformance/rewrite/v2_shell_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-shell-evidence.json"
+          python3 -B tools/tui-shots/capture-native-v2-tools.py \
+            "$RUNNER_TEMP/opcoded-v2-bootstrap" "$RUNNER_TEMP/v2-go-native-tool" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" --wire-only
+      - name: Upload V2 shell and tool evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-go-shell-tools
+          path: |
+            ${{ runner.temp }}/v2-shell-evidence.json
+            ${{ runner.temp }}/v2-go-native-tool/evidence.json
+            ${{ runner.temp }}/v2-go-native-tool/native-tool-events.jsonl
+          if-no-files-found: ignore
       - name: Verify persistent PTY handoff on pinned OpenCode V2
         run: |
           python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -26,6 +27,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/transcript"
+	"github.com/rotemmiz/opcode42/internal/v2shell"
 )
 
 // Options provides the daemon identity and the listener's actual bound address.
@@ -42,6 +44,7 @@ type Options struct {
 	Stopping       <-chan struct{}
 	PromptContext  context.Context
 	PromptResolver PromptResolver
+	ShellStateDir  string
 }
 
 type serverInfo struct {
@@ -58,11 +61,21 @@ type serverInfo struct {
 type Server struct {
 	http.Handler
 	prompts *promptRuntime
+	shells  *v2shell.Manager
 }
 
 // Wait waits for prompt workers after the daemon cancels their lifecycle context.
 func (server *Server) Wait(ctx context.Context) error {
 	return server.prompts.wait(ctx)
+}
+
+// Close finishes canceled prompt workers and stops all owned shell processes.
+func (server *Server) Close(ctx context.Context) error {
+	err := server.Wait(ctx)
+	if server.shells != nil {
+		return errors.Join(err, server.shells.Close(ctx))
+	}
+	return err
 }
 
 // New builds a listener that serves native V2 routes.
@@ -113,9 +126,36 @@ func New(opts Options) (*Server, error) {
 	writer.removeRuns = prompts.removeSession
 	forms := newV2Forms(writer)
 	permissions := newPermissionRuntime(writer)
+	var shells *v2shell.Manager
+	if opts.ShellStateDir != "" {
+		shells, err = v2shell.NewManager(opts.ShellStateDir, func(location string, info v2shell.Info) {
+			events.publishVolatile("shell.exited", location, struct {
+				ID     string         `json:"id"`
+				Status v2shell.Status `json:"status"`
+				Exit   *int           `json:"exit,omitempty"`
+			}{info.ID, info.Status, info.Exit})
+		})
+		if err != nil {
+			return nil, err
+		}
+		prompts.tools = &promptTools{shells: shells, permissions: permissions}
+		routes := shellRoutes{manager: shells, events: events, cwd: opts.Cwd}
+		mux.Get("/api/shell", routes.list)
+		mux.Post("/api/shell", routes.create)
+		mux.Get("/api/shell/{id}", routes.get)
+		mux.Delete("/api/shell/{id}", routes.remove)
+		mux.Get("/api/shell/{id}/output", routes.output)
+	}
 	writer.removeDecisions = func(sessionID, directory string) {
 		forms.sessionDeleted(sessionID, directory)
 		permissions.removeSession(sessionID)
+		if shells != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := shells.RemoveSession(ctx, sessionID); err != nil {
+				slog.Error("remove shells owned by deleted session", "session", sessionID, "error", err)
+			}
+		}
 	}
 	inbox := promptInbox{writer: writer, wake: prompts.wake}
 	mux.Post("/api/session/{sessionID}/prompt", inbox.admit)
@@ -146,7 +186,10 @@ func New(opts Options) (*Server, error) {
 	mux.Patch("/api/session/{sessionID}", writer.update)
 	mux.Delete("/api/session/{sessionID}", writer.remove)
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
-	return &Server{Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS), prompts: prompts}, nil
+	return &Server{
+		Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS),
+		prompts: prompts, shells: shells,
+	}, nil
 }
 
 func notFound(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }

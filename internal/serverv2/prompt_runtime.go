@@ -26,6 +26,7 @@ type promptRuntime struct {
 	writer   sessionWriter
 	history  *transcript.Store
 	resolver PromptResolver
+	tools    *promptTools
 	parent   context.Context
 
 	mu      sync.Mutex
@@ -407,6 +408,10 @@ func (turn promptExecution) emitDelta(messageID string, index int, kind, text st
 }
 
 func (turn promptExecution) commit(ctx context.Context, kind, directory string, created int64, fields map[string]any, change session.V2TurnChange) error {
+	return turn.commitVersion(ctx, kind, 1, directory, created, fields, change)
+}
+
+func (turn promptExecution) commitVersion(ctx context.Context, kind string, version int, directory string, created int64, fields map[string]any, change session.V2TurnChange) error {
 	writer := turn.runtime.writer
 	defer writer.lockMutations()()
 	if !turn.current() {
@@ -420,7 +425,7 @@ func (turn promptExecution) commit(ctx context.Context, kind, directory string, 
 		fields = make(map[string]any, 1)
 	}
 	fields["sessionID"] = turn.row.ID
-	writer.events.publishSession(kind, seq, 1, directory, fields, turn.row.ID, created)
+	writer.events.publishSession(kind, seq, version, directory, fields, turn.row.ID, created)
 	return nil
 }
 

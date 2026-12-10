@@ -183,6 +183,24 @@ func TestHardTimeoutRetainsPartialOutput(t *testing.T) {
 	}
 }
 
+func TestRelativeLocationOwnsShellIndependentlyOfAbsoluteCwd(t *testing.T) {
+	manager := newManager(t, nil)
+	directory := t.TempDir()
+	process := start(t, manager, StartOptions{
+		Location: "relative", Cwd: directory, Command: "printf cwd",
+	}, nil)
+	info := wait(t, process)
+	if info.Cwd != directory {
+		t.Fatalf("unexpected working directory: %q", info.Cwd)
+	}
+	if _, err := manager.Get("relative", info.ID); err != nil {
+		t.Errorf("relative location lookup: %v", err)
+	}
+	if _, err := manager.Get(directory, info.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("absolute working directory gained ownership of the shell: %v", err)
+	}
+}
+
 func TestRemoveSessionTerminatesExplicitlyBackgroundedChild(t *testing.T) {
 	manager := newManager(t, nil)
 	location := t.TempDir()

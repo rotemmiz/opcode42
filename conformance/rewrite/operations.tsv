@@ -185,11 +185,11 @@ v2.4.5	session.revert.stage	POST	/api/session/{sessionID}/revert/stage	Sessions	
 v2.4.5	session.shell	POST	/api/session/{sessionID}/shell	Sessions	standard	204,400,401,404,409,503				v2-listener-pending
 v2.4.5	session.synthetic	POST	/api/session/{sessionID}/synthetic	Sessions	standard	200,400,401,404,409				v2-listener-pending
 v2.4.5	session.view	POST	/api/session/{sessionID}/view	Sessions	standard	204,400,401,404				v2-listener-pending
-v2.4.5	shell.list	GET	/api/shell	Terminal	standard	200,400,401,404				v2-listener-pending
-v2.4.5	shell.create	POST	/api/shell	Terminal	standard	200,400,401,404,503				v2-listener-pending
-v2.4.5	shell.remove	DELETE	/api/shell/{id}	Terminal	standard	204,400,401,404				v2-listener-pending
-v2.4.5	shell.get	GET	/api/shell/{id}	Terminal	standard	200,400,401,404				v2-listener-pending
-v2.4.5	shell.output	GET	/api/shell/{id}/output	Terminal	standard	200,400,401,404				v2-listener-pending
+v2.4.5	shell.list	GET	/api/shell	Terminal	standard	200,400,401,404			v2_shell_fixture.py	v2-native-opt-in
+v2.4.5	shell.create	POST	/api/shell	Terminal	standard	200,400,401,404,503			v2_shell_fixture.py	v2-native-opt-in
+v2.4.5	shell.remove	DELETE	/api/shell/{id}	Terminal	standard	204,400,401,404			v2_shell_fixture.py	v2-native-opt-in
+v2.4.5	shell.get	GET	/api/shell/{id}	Terminal	standard	200,400,401,404			v2_shell_fixture.py	v2-native-opt-in
+v2.4.5	shell.output	GET	/api/shell/{id}/output	Terminal	standard	200,400,401,404			v2_shell_fixture.py	v2-native-opt-in
 v2.4.5	skill.list	GET	/api/skill	Tools	standard	200,400,401,404				v2-listener-pending
 v2.4.5	vcs.get	GET	/api/vcs	Workspace	standard	200,400,401,404				v2-listener-pending
 v2.4.5	vcs.base	GET	/api/vcs/base	Workspace	standard	200,400,401,404,503				v2-listener-pending

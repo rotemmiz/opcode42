@@ -78,6 +78,7 @@ def generate():
     include("permissionCreate", request("/api/session/{sessionID}/permission"))
     include("permissionReply", request("/api/session/{sessionID}/permission/{requestID}/reply"))
     include("permissionSavedUpdate", request("/api/permission/saved/{id}", "patch"))
+    include("shellCreate", request("/api/shell"))
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Generated from conformance/rewrite/openapi/v2.4.5.json by generate_session_write_schema.py",
