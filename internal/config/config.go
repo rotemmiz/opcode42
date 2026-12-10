@@ -30,19 +30,42 @@ var deprecatedKeys = []string{"theme", "keybinds", "tui"}
 //
 // dir is the symlink-resolved request directory (see internal/worktree.Resolve).
 func Load(dir string) (map[string]any, error) {
+	documents, err := LoadDocuments(dir)
+	if err != nil {
+		return nil, err
+	}
 	result := map[string]any{}
+	for _, document := range documents {
+		mergeInto(result, document)
+	}
+	postProcess(result)
+	return result, nil
+}
+
+// LoadDocuments reads the config layers in precedence order. Native permission
+// and policy rules need the original layers because their arrays are composed
+// across documents instead of being replaced by the last document.
+func LoadDocuments(dir string) ([]map[string]any, error) {
+	var documents []map[string]any
+	load := func(path string) error {
+		document, err := readDocument(path)
+		if document != nil {
+			documents = append(documents, document)
+		}
+		return err
+	}
 
 	// 1. Global layer: ~/.config/opencode/{config.json,opencode.json,opencode.jsonc}.
 	cfgHome := configHome()
 	for _, name := range []string{"config.json", "opencode.json", "opencode.jsonc"} {
-		if err := mergeFile(result, filepath.Join(cfgHome, name)); err != nil {
+		if err := load(filepath.Join(cfgHome, name)); err != nil {
 			return nil, err
 		}
 	}
 
 	// 2. OPENCODE_CONFIG: a single named file loaded after the global layer.
 	if p := os.Getenv("OPENCODE_CONFIG"); p != "" {
-		if err := mergeFile(result, p); err != nil {
+		if err := load(p); err != nil {
 			return nil, err
 		}
 	}
@@ -51,7 +74,7 @@ func Load(dir string) (map[string]any, error) {
 	//    directory (parent-most first so the child wins), unless disabled.
 	if os.Getenv("OPENCODE_DISABLE_PROJECT_CONFIG") == "" && dir != "" {
 		for _, p := range projectConfigFiles(dir) {
-			if err := mergeFile(result, p); err != nil {
+			if err := load(p); err != nil {
 				return nil, err
 			}
 		}
@@ -60,7 +83,7 @@ func Load(dir string) (map[string]any, error) {
 	// 4. OPENCODE_CONFIG_DIR: an extra config directory.
 	if d := os.Getenv("OPENCODE_CONFIG_DIR"); d != "" {
 		for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-			if err := mergeFile(result, filepath.Join(d, name)); err != nil {
+			if err := load(filepath.Join(d, name)); err != nil {
 				return nil, err
 			}
 		}
@@ -72,11 +95,9 @@ func Load(dir string) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		mergeInto(result, layer)
+		documents = append(documents, layer)
 	}
-
-	postProcess(result)
-	return result, nil
+	return documents, nil
 }
 
 // configHome returns ~/.config/opencode, honoring XDG_CONFIG_HOME. opencode uses
@@ -124,22 +145,16 @@ func projectConfigFiles(dir string) []string {
 	return files
 }
 
-// mergeFile loads one config file (a no-op when it is missing) and merges it
-// into result. Missing files are not an error.
-func mergeFile(result map[string]any, path string) error {
+// readDocument returns nil for a missing config file.
+func readDocument(path string) (map[string]any, error) {
 	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("read config %s: %w", path, err)
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
-	layer, err := parseJSONC(data, path)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
-	mergeInto(result, layer)
-	return nil
+	return parseJSONC(data, path)
 }
 
 // parseJSONC standardizes a JSONC document (strips comments and trailing commas)

@@ -14,8 +14,10 @@ The ledger records declaration status codes and authentication schemes.
 An empty authentication column means the OpenAPI operation declares no scheme.
 Fixture evidence can show additional runtime checks. Fixture links come from
 operation IDs explicitly recorded by the upstream capture. A linked capture
-documents one or more observed responses. Go implementation coverage and
-behavior remain pending until the native listener has route and live evidence.
+documents one or more observed responses. `v2-native-opt-in` identifies native
+Go routes with live candidate coverage. The candidate fixture column names the paired
+runner to reproduce that evidence. Release qualification still requires all
+applicable operation cases and client journeys.
 
 ## Behavior outside the OpenAPI operations
 
@@ -168,6 +170,8 @@ observation for fixture review.
 The paired runner drives both daemons over HTTP and SSE with the same local
 scripted provider. It checks ID retries, pending delivery modes, cancellation,
 attachment validation, consumed receipts, and the queue across a process restart.
+The wait probes compare an idle session, pending input without a worker, and a
+real turn held at the provider until interruption commits.
 
 ~~~sh
 python3 -B conformance/rewrite/v2_prompt_admission_fixture.py \
@@ -179,6 +183,19 @@ python3 -B conformance/rewrite/v2_prompt_admission_fixture.py \
 For these workflows, the Go candidate uses the shared launch arguments
 ~~~json
 ["--experimental-v2", "--hostname", "127.0.0.1", "--port", "<port>"]
+~~~
+
+## Forms and permissions
+
+The paired runner reuses the Android decision seeds on the released binary and
+the Go candidate. It compares form and permission ownership, typed conditional
+answers, settlement conflicts, and which decisions survive daemon restart.
+
+~~~sh
+python3 -B conformance/rewrite/v2_decision_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/decision-evidence.json
 ~~~
 
 ## Crash and restart

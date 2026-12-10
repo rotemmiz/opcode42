@@ -2,12 +2,14 @@
 """Compare V2 prompt admission, persistent inbox mutations, and optional execution."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import http.client
 import json
 from pathlib import Path
 import secrets
 import sys
 import tempfile
+from threading import Event
 
 sys.dont_write_bytecode = True
 from capture import probe, sha256
@@ -31,6 +33,7 @@ STARTED = "session.execution.started"
 SUCCEEDED = "session.execution.succeeded"
 INBOX_EVENTS = {ENQUEUED, CHANGED, CANCELLED, DELIVERED, STARTED, SUCCEEDED}
 UNSUPPORTED_URI = "https://example.invalid/attachment"
+HELD_TEXT = "Hold this turn while the client waits"
 
 
 def path(session, leaf):
@@ -154,7 +157,7 @@ def exercise(daemon, state, report, wake):
         selected = events_through(response, expected[-1] if marker is None else marker, observed, seen_ids, sequences)
         require(selected == expected, f"{label}: expected events {expected!r}, got {selected!r}")
 
-    with restart_model(state / "model", state / "provider.log", "Unused blocked input") as model:
+    with restart_model(state / "model", state / "provider.log", HELD_TEXT) as model:
         env = restart_environment(state / "home", workspace, daemon.settings, model.config, password)
 
         def start(log):
@@ -166,6 +169,10 @@ def exercise(daemon, state, report, wake):
                     "id": session, "title": "Prompt admission fixture", "location": {"directory": str(workspace)},
                 })
                 require(created["data"]["id"] == session, "Session creation changed the requested ID")
+            request("wait-missing-session", "POST", wait_path(MISSING), status=404, expected=missing(MISSING))
+            request("wait-invalid-session-id", "POST", wait_path("invalid"), status=400,
+                    expected=invalid('Expected a string starting with "ses"', '["sessionID"]', kind="Params"))
+            request("wait-idle", "POST", wait_path(SESSION), status=204)
             for method, leaf, body in (
                 ("POST", "prompt", {"text": "Fixture", "resume": False}), ("GET", "inbox", None),
                 ("PATCH", "inbox/msg_absent", {"delivery": "queue"}), ("DELETE", "inbox/msg_absent", None),
@@ -226,6 +233,7 @@ def exercise(daemon, state, report, wake):
             inbox("first-session-in-admission-order", SESSION, [default, queue])
             inbox("second-session-in-admission-order", OTHER, [rich, attachment, generated, null_id])
             dormant("initial-admissions", model)
+            request("wait-idle-with-pending-input", "POST", wait_path(SESSION), status=204)
             require(retry("same-session-changed-retry", default, delivery="steer") == default,
                     "Pending prompt retry changed its receipt")
             prompt_conflict("other-session-pending-conflict", OTHER, default["id"])
@@ -290,7 +298,43 @@ def exercise(daemon, state, report, wake):
                 cancel("cancel-delivered", SESSION, queue["id"])
                 inbox("delivered-retries-do-not-enqueue", SESSION, [])
                 require(model.calls() == [queue["payload"]["text"]], "Delivered retry started another provider call")
+                wait_checks(request, model)
+                require(model.calls() == [queue["payload"]["text"], HELD_TEXT],
+                        f"Wait changed provider activity: {model.calls()}")
             report["provider_calls"] = model.calls()
+
+
+def wait_path(session):
+    return f"/api/experimental/session/{session}/wait"
+
+
+def wait_checks(request, model):
+    request("start-held-turn", "POST", path(SESSION, "prompt"), {"id": "msg_wait_held", "text": HELD_TEXT})
+    require(model.blocked.wait(8), "The local provider never held the active turn")
+    waiting = Event()
+
+    def wait_for_turn():
+        waiting.set()
+        request("wait-active-until-interrupted", "POST", wait_path(SESSION), status=204)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(wait_for_turn)
+        require(waiting.wait(2), "The wait request did not start")
+        try:
+            request("wait-other-session-while-active", "POST", wait_path(OTHER), status=204)
+            try:
+                result.result(timeout=0.35)
+            except TimeoutError:
+                pass
+            else:
+                raise RuntimeError("The wait request returned before the active turn finished")
+        finally:
+            request("interrupt-waited-turn", "POST", path(SESSION, "interrupt"), expected={"interrupted": True})
+            model.release()
+        result.result(timeout=8)
+    history = request("waited-turn-history", "GET", path(SESSION, "message?order=asc"))["data"]
+    require(history[-1]["type"] == "idle" and history[-1]["outcome"] == "interrupted",
+            f"Wait returned before the interrupted turn was projected: {history}")
 
 
 def transcript_checks(request, prompt, prompt_conflict, workspace):

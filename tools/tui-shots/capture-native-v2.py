@@ -451,6 +451,8 @@ def main():
     workflows = parser.add_mutually_exclusive_group()
     workflows.add_argument("--only-workspace-picker", action="store_true")
     workflows.add_argument("--only-prompt-controls", action="store_true")
+    workflows.add_argument("--only-decisions", action="store_true",
+                           help="capture permission and form replies without other terminal workflows")
     options = parser.parse_args()
     output = options.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -463,14 +465,17 @@ def main():
         executable = root / "opcode-tui"
         subprocess.run(["go", "build", "-o", str(executable), "./cmd/opcode-tui"], cwd=REPO, check=True)
         result = {}
-        if not options.only_workspace_picker and not options.only_prompt_controls:
+        run_all = not (options.only_workspace_picker or options.only_prompt_controls or options.only_decisions)
+        if run_all:
             attach(output, root, executable, daemon.binary, daemon.settings)
             result.update(prompts(output, root, executable, daemon.binary, daemon.settings))
+        if run_all or options.only_decisions:
             result.update(decisions(output, root, executable, daemon.binary, daemon.settings))
+        if run_all:
             result.update(workspace_review(output, root, executable, daemon.binary, daemon.settings))
-        if not options.only_prompt_controls:
+        if run_all or options.only_workspace_picker:
             result.update(workspace_switch(output, root, executable, daemon.binary, daemon.settings))
-        if not options.only_workspace_picker:
+        if run_all or options.only_prompt_controls:
             result.update(prompt_controls(output, root, executable, daemon.binary, daemon.settings))
         (output / "evidence.json").write_text(json.dumps({**terminal_evidence(daemon, executable), **result}, indent=2) + "\n")
     print(output)

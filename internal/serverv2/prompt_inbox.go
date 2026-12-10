@@ -49,7 +49,7 @@ func (inbox promptInbox) admit(w http.ResponseWriter, r *http.Request) {
 	if !ok || !acceptJSON(w, r) {
 		return
 	}
-	value, ok := readInboxPayload(w, r, "prompt")
+	value, ok := readV2Payload(w, r, "prompt")
 	if !ok {
 		return
 	}
@@ -162,7 +162,7 @@ func (inbox promptInbox) changeDelivery(w http.ResponseWriter, r *http.Request) 
 	if !ok || !acceptJSON(w, r) {
 		return
 	}
-	value, ok := readInboxPayload(w, r, "delivery")
+	value, ok := readV2Payload(w, r, "delivery")
 	if !ok {
 		return
 	}
@@ -213,7 +213,7 @@ func (inbox promptInbox) change(ctx context.Context, sessionID, itemID, delivery
 	return changed, err
 }
 
-func readInboxPayload(w http.ResponseWriter, r *http.Request, schema string) (map[string]any, bool) {
+func readV2Payload(w http.ResponseWriter, r *http.Request, schema string) (map[string]any, bool) {
 	value, err := readSessionWritePayload(r, schema)
 	if err == nil {
 		return value, true

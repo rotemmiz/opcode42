@@ -111,12 +111,33 @@ func New(opts Options) (*Server, error) {
 	}
 	prompts := newPromptRuntime(opts.PromptContext, writer, opts.Transcript, opts.PromptResolver)
 	writer.removeRuns = prompts.removeSession
+	forms := newV2Forms(writer)
+	permissions := newPermissionRuntime(writer)
+	writer.removeDecisions = func(sessionID, directory string) {
+		forms.sessionDeleted(sessionID, directory)
+		permissions.removeSession(sessionID)
+	}
 	inbox := promptInbox{writer: writer, wake: prompts.wake}
 	mux.Post("/api/session/{sessionID}/prompt", inbox.admit)
 	mux.Get("/api/session/{sessionID}/inbox", inbox.list)
 	mux.Patch("/api/session/{sessionID}/inbox/{inboxID}", inbox.changeDelivery)
 	mux.Delete("/api/session/{sessionID}/inbox/{inboxID}", inbox.cancel)
 	mux.Post("/api/session/{sessionID}/interrupt", prompts.interrupt)
+	mux.Post("/api/experimental/session/{sessionID}/wait", prompts.waitSession)
+	mux.Get("/api/form", forms.listGlobalForms)
+	mux.Get("/api/session/{sessionID}/form", forms.listForms)
+	mux.Post("/api/session/{sessionID}/form", forms.createForm)
+	mux.Get("/api/session/{sessionID}/form/{formID}", forms.getForm)
+	mux.Delete("/api/session/{sessionID}/form/{formID}", forms.cancelForm)
+	mux.Post("/api/session/{sessionID}/form/{formID}/reply", forms.replyForm)
+	mux.Get("/api/permission/request", permissions.listRequests)
+	mux.Get("/api/permission/saved", permissions.listSaved)
+	mux.Patch("/api/permission/saved/{id}", permissions.updateSaved)
+	mux.Delete("/api/permission/saved/{id}", permissions.removeSaved)
+	mux.Get("/api/session/{sessionID}/permission", permissions.list)
+	mux.Post("/api/session/{sessionID}/permission", permissions.ask)
+	mux.Get("/api/session/{sessionID}/permission/{requestID}", permissions.get)
+	mux.Post("/api/session/{sessionID}/permission/{requestID}/reply", permissions.reply)
 	mux.Post("/api/session", writer.create)
 	mux.Post("/api/experimental/session/import", writer.importSession)
 	mux.Get("/api/session", sessionListHandler(opts.Sessions))

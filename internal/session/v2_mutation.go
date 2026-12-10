@@ -25,6 +25,8 @@ type V2MutationEvent struct {
 	Sequence int64
 	Version  int
 	Data     V2MutationData
+	// Directory is retained internally when deleting a session's decision state.
+	Directory string
 }
 
 // V2MutationData is the projected payload for a durable session change.
@@ -157,7 +159,7 @@ func (s *Store) RemoveV2(ctx context.Context, id string) ([]V2MutationEvent, err
 
 func v2DeleteEvents(ctx context.Context, tx *sql.Tx, root string) ([]V2MutationEvent, error) {
 	rows, err := tx.QueryContext(ctx, v2SessionDescendants+`
-		SELECT session.id, session.parent_id, `+v2LastSequence+` FROM session
+		SELECT session.id, session.parent_id, session.directory, `+v2LastSequence+` FROM session
 		JOIN descendants ON descendants.id = session.id
 		LEFT JOIN session_v2_sequence AS sequence ON sequence.session_id = session.id
 		ORDER BY time_updated DESC, session.id DESC`, root)
@@ -167,32 +169,37 @@ func v2DeleteEvents(ctx context.Context, tx *sql.Tx, root string) ([]V2MutationE
 	defer func() { _ = rows.Close() }()
 
 	children := make(map[string][]string)
-	sequences := make(map[string]int64)
+	type member struct {
+		directory string
+		sequence  int64
+	}
+	members := make(map[string]member)
 	for rows.Next() {
 		var id string
 		var parent sql.NullString
-		var seq int64
-		if err := rows.Scan(&id, &parent, &seq); err != nil {
+		var entry member
+		if err := rows.Scan(&id, &parent, &entry.directory, &entry.sequence); err != nil {
 			return nil, fmt.Errorf("read V2 session family member: %w", err)
 		}
 		if id != root {
 			children[parent.String] = append(children[parent.String], id)
 		}
-		sequences[id] = seq
+		members[id] = entry
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read V2 session family: %w", err)
 	}
-	if len(sequences) == 0 {
+	if len(members) == 0 {
 		return nil, ErrNotFound
 	}
 
-	events := make([]V2MutationEvent, 0, len(sequences))
+	events := make([]V2MutationEvent, 0, len(members))
 	var appendFamily func(string)
 	appendFamily = func(id string) {
+		entry := members[id]
 		events = append(events, V2MutationEvent{
-			Type: "session.deleted", Created: time.Now().UnixMilli(), Sequence: sequences[id] + 1, Version: 2,
-			Data: V2MutationData{SessionID: id},
+			Type: "session.deleted", Created: time.Now().UnixMilli(), Sequence: entry.sequence + 1, Version: 2,
+			Data: V2MutationData{SessionID: id}, Directory: entry.directory,
 		})
 		for _, child := range children[id] {
 			appendFamily(child)

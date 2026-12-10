@@ -178,6 +178,32 @@ func (runtime *promptRuntime) wait(ctx context.Context) error {
 	return nil
 }
 
+func (runtime *promptRuntime) waitSession(w http.ResponseWriter, r *http.Request) {
+	sessionID, ok := sessionPathID(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	if _, err := runtime.writer.sessions.GetV2(ctx, sessionID); err != nil {
+		writeInboxError(w, r, sessionID, "", err)
+		return
+	}
+	for {
+		runtime.mu.Lock()
+		run := runtime.runs[sessionID]
+		runtime.mu.Unlock()
+		if run == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		select {
+		case <-run.done:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 func (runtime *promptRuntime) interrupt(w http.ResponseWriter, r *http.Request) {
 	sessionID, ok := sessionPathID(w, r)
 	if !ok {
