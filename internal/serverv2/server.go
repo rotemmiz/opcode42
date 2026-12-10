@@ -135,6 +135,10 @@ func New(opts Options) (*Server, error) {
 	})
 	mux.Get("/api/location", locationHandler(opts.Cwd, opts.Projects))
 	mux.Get("/api/project", projectListHandler(opts.Projects))
+	files := filesystemRoutes{cwd: opts.Cwd}
+	mux.Get("/api/fs/list", files.list)
+	mux.Get("/api/fs/read", files.read)
+	mux.Get("/api/fs/read/*", files.read)
 	events := newEventFeed(opts.Stopping)
 	mux.Get("/api/event", events.serve)
 	terminals := newPTYRoutes(opts.Cwd, events)
