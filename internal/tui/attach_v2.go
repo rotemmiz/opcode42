@@ -376,6 +376,9 @@ func (m Model) nativeFrameResult(msg nativeFrameMsg) (tea.Model, tea.Cmd) {
 		m = m.rerenderNativeTranscript()
 	}
 	switch msg.frame.Type {
+	case "session.inbox.enqueued", "session.inbox.delivery.changed", "session.inbox.cancelled", "session.inbox.delivered":
+		next, refresh := m.refreshNativeInbox()
+		return next, tea.Batch(command, refresh)
 	case "session.execution.started":
 		return m.rerenderChrome(), command
 	case "session.execution.succeeded", "session.execution.interrupted", "session.execution.failed", "session.shell.started", "session.shell.ended":

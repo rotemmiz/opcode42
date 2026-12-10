@@ -71,7 +71,7 @@ func modelToolParts(span assistantSpan) (call, result llm.ContentPart, ok bool) 
 	return call, result, true
 }
 
-func combineSteeringBatch(messages []llm.ModelMessage, batchSize int) []llm.ModelMessage {
+func combineSteeringBatch(messages []llm.ModelMessage, batchSize int, synthetic map[int]bool) []llm.ModelMessage {
 	last := len(messages) - 1
 	for last >= 0 && messages[last].Role != llm.RoleUser {
 		last--
@@ -81,13 +81,41 @@ func combineSteeringBatch(messages []llm.ModelMessage, batchSize int) []llm.Mode
 		return messages
 	}
 	batch := messages[first : last+1]
-	for _, pending := range batch {
+	hasSynthetic := false
+	for index, pending := range batch {
 		if pending.Role != llm.RoleUser {
 			return messages
 		}
+		hasSynthetic = hasSynthetic || synthetic[first+index]
 	}
-	for _, pending := range batch[1:] {
-		messages[first].Content = append(messages[first].Content, pending.Content...)
+	if hasSynthetic {
+		messages[first].Content = joinSyntheticSteeringBatch(batch)
+	} else {
+		for _, pending := range batch[1:] {
+			messages[first].Content = append(messages[first].Content, pending.Content...)
+		}
 	}
 	return append(messages[:first+1], messages[last+1:]...)
+}
+
+func joinSyntheticSteeringBatch(batch []llm.ModelMessage) []llm.ContentPart {
+	var content []llm.ContentPart
+	for index, message := range batch {
+		prefix := "[User]: "
+		if index > 0 {
+			prefix = "\n\n" + prefix
+		}
+		for _, part := range message.Content {
+			if part.Kind == llm.ContentText {
+				part.Text = prefix + part.Text
+				prefix = ""
+				if last := len(content) - 1; last >= 0 && content[last].Kind == llm.ContentText {
+					content[last].Text += part.Text
+					continue
+				}
+			}
+			content = append(content, part)
+		}
+	}
+	return content
 }

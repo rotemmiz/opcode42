@@ -268,6 +268,11 @@ func (p *Process) terminate(status Status) {
 	})
 }
 
+// Stop terminates the process group and retains its output for later readers.
+func (p *Process) Stop() {
+	p.terminate(Killed)
+}
+
 // Info returns an owned snapshot of the shell's current state.
 func (p *Process) Info() Info {
 	p.mu.Lock()

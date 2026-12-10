@@ -15,6 +15,7 @@ type V2TurnChange struct {
 	Update    json.RawMessage
 	Started   *int64
 	Completed *int64
+	Updated   *int64
 	Outcome   string
 	Tokens    *Tokens
 	Cost      float64
@@ -79,6 +80,11 @@ func (s *Store) CommitV2TurnEvent(ctx context.Context, sessionID string, change 
 			return 0, fmt.Errorf("project V2 model usage: %w", err)
 		}
 	}
+	if change.Updated != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE session SET time_updated = MAX(time_updated, ?) WHERE id = ?", *change.Updated, sessionID); err != nil {
+			return 0, fmt.Errorf("update V2 session activity: %w", err)
+		}
+	}
 	seq++
 	if err := recordV2Sequence(ctx, tx, sessionID, seq); err != nil {
 		return 0, err
@@ -87,4 +93,20 @@ func (s *Store) CommitV2TurnEvent(ctx context.Context, sessionID string, change 
 		return 0, err
 	}
 	return seq, nil
+}
+
+// V2MessageIDReserved reports whether the inbox or transcript owns a V2
+// message ID. Callers hold the native mutation lock through admission.
+func (s *Store) V2MessageIDReserved(ctx context.Context, messageID string) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM session_transcript WHERE id = ?
+			UNION ALL
+			SELECT 1 FROM session_v2_inbox WHERE id = ?
+		)`, messageID, messageID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check V2 message ID reservation: %w", err)
+	}
+	return exists, nil
 }

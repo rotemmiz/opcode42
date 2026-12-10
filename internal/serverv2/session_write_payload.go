@@ -101,6 +101,9 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 		"permissionReply":       compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/permissionReply"),
 		"permissionSavedUpdate": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/permissionSavedUpdate"),
 		"shellCreate":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/shellCreate"),
+		"sessionShell":          compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/sessionShell"),
+		"ptyCreate":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/ptyCreate"),
+		"ptyUpdate":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/ptyUpdate"),
 	}
 })
 

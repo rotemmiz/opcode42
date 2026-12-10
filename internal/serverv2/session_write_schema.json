@@ -2787,6 +2787,88 @@
       ],
       "additionalProperties": false,
       "$comment": "command,cwd,timeout,metadata"
+    },
+    "sessionShell": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Session.Message.ID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": false,
+      "$comment": "id,command"
+    },
+    "ptyCreate": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "command,args,cwd,title,env"
+    },
+    "ptyUpdate": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "size": {
+          "type": "object",
+          "properties": {
+            "rows": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "exclusiveMinimum": 0
+            },
+            "cols": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "exclusiveMinimum": 0
+            }
+          },
+          "required": [
+            "rows",
+            "cols"
+          ],
+          "additionalProperties": false,
+          "$comment": "rows,cols"
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "title,size"
     }
   }
 }

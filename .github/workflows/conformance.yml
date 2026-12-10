@@ -217,6 +217,27 @@ jobs:
             ${{ runner.temp }}/v2-go-native-tool/evidence.json
             ${{ runner.temp }}/v2-go-native-tool/native-tool-events.jsonl
           if-no-files-found: ignore
+      - name: Compare the Go session shell and standard PTY with pinned V2
+        run: |
+          python3 -B conformance/rewrite/v2_session_shell_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-session-shell-evidence.json"
+          python3 -B conformance/rewrite/v2_pty_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-pty-evidence.json"
+      - name: Upload V2 session shell and PTY evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-go-terminal
+          path: |
+            ${{ runner.temp }}/v2-session-shell-evidence.json
+            ${{ runner.temp }}/v2-pty-evidence.json
+          if-no-files-found: ignore
       - name: Verify persistent PTY handoff on pinned OpenCode V2
         run: |
           python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \

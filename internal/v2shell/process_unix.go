@@ -34,4 +34,12 @@ func processOutcome(state *os.ProcessState) (*int, string) {
 	return &exit, ""
 }
 
+// SignalExitCode converts an observed signal name to the shell's process code.
+func SignalExitCode(signal string) (int, bool) {
+	if number := unix.SignalNum(signal); number > 0 {
+		return 128 + int(number), true
+	}
+	return 0, false
+}
+
 const outputReadFlags = os.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK

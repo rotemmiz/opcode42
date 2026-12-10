@@ -137,11 +137,11 @@ v2.4.5	project.list	GET	/api/project	Workspace	standard	200,400,401			v2_project
 v2.4.5	project.update	PATCH	/api/project/{projectID}	Workspace	standard	200,400,401,404				v2-listener-pending
 v2.4.5	provider.list	GET	/api/provider	Providers	standard	200,400,401,404,503				v2-listener-pending
 v2.4.5	provider.get	GET	/api/provider/{providerID}	Providers	standard	200,400,401,404,503				v2-listener-pending
-v2.4.5	pty.list	GET	/api/pty	Terminal	standard	200,400,401,404				v2-listener-pending
-v2.4.5	pty.create	POST	/api/pty	Terminal	standard	200,400,401,404,503				v2-listener-pending
-v2.4.5	pty.remove	DELETE	/api/pty/{ptyID}	Terminal	standard	204,400,401,404				v2-listener-pending
-v2.4.5	pty.get	GET	/api/pty/{ptyID}	Terminal	standard	200,400,401,404				v2-listener-pending
-v2.4.5	pty.update	PUT	/api/pty/{ptyID}	Terminal	standard	200,400,401,404				v2-listener-pending
+v2.4.5	pty.list	GET	/api/pty	Terminal	standard	200,400,401,404			v2_pty_fixture.py	v2-native-opt-in
+v2.4.5	pty.create	POST	/api/pty	Terminal	standard	200,400,401,404,503			v2_pty_fixture.py	v2-native-opt-in
+v2.4.5	pty.remove	DELETE	/api/pty/{ptyID}	Terminal	standard	204,400,401,404			v2_pty_fixture.py	v2-native-opt-in
+v2.4.5	pty.get	GET	/api/pty/{ptyID}	Terminal	standard	200,400,401,404			v2_pty_fixture.py	v2-native-opt-in
+v2.4.5	pty.update	PUT	/api/pty/{ptyID}	Terminal	standard	200,400,401,404			v2_pty_fixture.py	v2-native-opt-in
 v2.4.5	pty.connect	GET	/api/pty/{ptyID}/connect	Terminal	standard	200,400,401,403,404				v2-listener-pending
 v2.4.5	pty.connect.token	POST	/api/pty/{ptyID}/connect-token	Terminal	standard	200,400,401,403,404				v2-listener-pending
 v2.4.5	reference.list	GET	/api/reference	Workspace	standard	200,400,401,404				v2-listener-pending
@@ -182,7 +182,7 @@ v2.4.5	session.prompt	POST	/api/session/{sessionID}/prompt	Sessions	standard	200
 v2.4.5	session.revert.clear	DELETE	/api/session/{sessionID}/revert	Sessions	standard	204,400,401,404,409,500				v2-listener-pending
 v2.4.5	session.revert.commit	POST	/api/session/{sessionID}/revert/commit	Sessions	standard	204,400,401,404,409				v2-listener-pending
 v2.4.5	session.revert.stage	POST	/api/session/{sessionID}/revert/stage	Sessions	standard	200,400,401,404,409,500				v2-listener-pending
-v2.4.5	session.shell	POST	/api/session/{sessionID}/shell	Sessions	standard	204,400,401,404,409,503				v2-listener-pending
+v2.4.5	session.shell	POST	/api/session/{sessionID}/shell	Sessions	standard	204,400,401,404,409,503			v2_session_shell_fixture.py	v2-native-opt-in
 v2.4.5	session.synthetic	POST	/api/session/{sessionID}/synthetic	Sessions	standard	200,400,401,404,409				v2-listener-pending
 v2.4.5	session.view	POST	/api/session/{sessionID}/view	Sessions	standard	204,400,401,404				v2-listener-pending
 v2.4.5	shell.list	GET	/api/shell	Terminal	standard	200,400,401,404			v2_shell_fixture.py	v2-native-opt-in

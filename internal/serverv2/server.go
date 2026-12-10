@@ -60,8 +60,10 @@ type serverInfo struct {
 // Server serves the native V2 API and owns its background prompt workers.
 type Server struct {
 	http.Handler
-	prompts *promptRuntime
-	shells  *v2shell.Manager
+	prompts      *promptRuntime
+	shells       *v2shell.Manager
+	sessionShell *sessionShellRoutes
+	terminals    *ptyRoutes
 }
 
 // Wait waits for prompt workers after the daemon cancels their lifecycle context.
@@ -71,7 +73,11 @@ func (server *Server) Wait(ctx context.Context) error {
 
 // Close finishes canceled prompt workers and stops all owned shell processes.
 func (server *Server) Close(ctx context.Context) error {
-	err := server.Wait(ctx)
+	err := server.terminals.close(ctx)
+	if server.sessionShell != nil {
+		err = errors.Join(err, server.sessionShell.shutdown(ctx))
+	}
+	err = errors.Join(err, server.Wait(ctx))
 	if server.shells != nil {
 		return errors.Join(err, server.shells.Close(ctx))
 	}
@@ -118,6 +124,16 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/project", projectListHandler(opts.Projects))
 	events := newEventFeed(opts.Stopping)
 	mux.Get("/api/event", events.serve)
+	terminals := newPTYRoutes(opts.Cwd, events)
+	terminals.cors = opts.CORS
+	terminals.stopping = opts.Stopping
+	mux.Get("/api/pty", terminals.list)
+	mux.Post("/api/pty", terminals.create)
+	mux.Get("/api/pty/{ptyID}", terminals.get)
+	mux.Put("/api/pty/{ptyID}", terminals.update)
+	mux.Delete("/api/pty/{ptyID}", terminals.remove)
+	mux.Post("/api/pty/{ptyID}/connect-token", terminals.connectToken)
+	mux.Get("/api/pty/{ptyID}/connect", terminals.connect)
 	writer := sessionWriter{
 		cwd: opts.Cwd, version: opts.Version, projects: opts.Projects, sessions: opts.Sessions,
 		events: events, mutations: &sync.Mutex{},
@@ -127,6 +143,7 @@ func New(opts Options) (*Server, error) {
 	forms := newV2Forms(writer)
 	permissions := newPermissionRuntime(writer)
 	var shells *v2shell.Manager
+	var sessionShell *sessionShellRoutes
 	if opts.ShellStateDir != "" {
 		shells, err = v2shell.NewManager(opts.ShellStateDir, func(location string, info v2shell.Info) {
 			events.publishVolatile("shell.exited", location, struct {
@@ -139,6 +156,8 @@ func New(opts Options) (*Server, error) {
 			return nil, err
 		}
 		prompts.tools = &promptTools{shells: shells, permissions: permissions}
+		sessionShell = newSessionShellRoutes(writer, shells, opts.Stopping)
+		mux.Post("/api/session/{sessionID}/shell", sessionShell.execute)
 		routes := shellRoutes{manager: shells, events: events, cwd: opts.Cwd}
 		mux.Get("/api/shell", routes.list)
 		mux.Post("/api/shell", routes.create)
@@ -150,6 +169,7 @@ func New(opts Options) (*Server, error) {
 		forms.sessionDeleted(sessionID, directory)
 		permissions.removeSession(sessionID)
 		if shells != nil {
+			sessionShell.forgetSession(sessionID)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if err := shells.RemoveSession(ctx, sessionID); err != nil {
@@ -189,6 +209,7 @@ func New(opts Options) (*Server, error) {
 	return &Server{
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
+		sessionShell: sessionShell, terminals: terminals,
 	}, nil
 }
 
@@ -245,7 +266,7 @@ func authorize(config auth.Config, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if config.AuthorizesBasic(r.Header.Get("Authorization"), firstFormValue(r.URL.RawQuery, "auth_token")) {
+		if isTicketedNativePTYConnect(r) || config.AuthorizesBasic(r.Header.Get("Authorization"), firstFormValue(r.URL.RawQuery, "auth_token")) {
 			next.ServeHTTP(w, r)
 			return
 		}
