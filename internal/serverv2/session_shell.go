@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,7 +19,6 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/id"
-	"github.com/rotemmiz/opcode42/internal/pty"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/v2shell"
 )
@@ -47,6 +48,10 @@ type sessionShellRun struct {
 	done                 chan struct{}
 	err                  error
 }
+
+type sessionShellStartError struct{ message string }
+
+func (err *sessionShellStartError) Error() string { return err.message }
 
 // The writer mutation lock protects admissions and all run identities. A run
 // survives its HTTP request, but never the deletion of its owning session.
@@ -81,9 +86,13 @@ func (routes *sessionShellRoutes) execute(w http.ResponseWriter, r *http.Request
 	}
 	run, err := routes.admit(r.Context(), sessionID, input.ID, input.Command)
 	if err != nil {
-		if errors.Is(err, session.ErrNotFound) {
+		var start *sessionShellStartError
+		switch {
+		case errors.Is(err, session.ErrNotFound):
 			writeSessionNotFound(w, sessionID)
-		} else {
+		case errors.As(err, &start):
+			writeShellUnavailable(w, start.Error())
+		default:
 			writeUnexpected(w, r, err)
 		}
 		return
@@ -99,11 +108,29 @@ func (routes *sessionShellRoutes) execute(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(http.StatusNoContent)
 	case <-r.Context().Done():
 	case <-routes.stopping:
-		writeJSON(w, http.StatusServiceUnavailable, struct {
-			apiError
-			Service string `json:"service"`
-		}{apiError{Tag: "ServiceUnavailableError", Message: "Session shell service is stopping"}, "shell"})
+		writeShellUnavailable(w, "Session shell service is stopping")
 	}
+}
+
+func resolveSessionCommandShell(configured string) string {
+	if configured == "" {
+		configured = os.Getenv("SHELL")
+	}
+	if filepath.IsAbs(configured) {
+		// Stock selects an existing explicit file even if starting it will fail.
+		if info, err := os.Stat(configured); err == nil && info.Mode().IsRegular() {
+			return configured
+		}
+	} else if shell, err := exec.LookPath(configured); err == nil {
+		return shell
+	}
+	if runtime.GOOS == "darwin" {
+		return "/bin/zsh"
+	}
+	if shell, err := exec.LookPath("bash"); err == nil {
+		return shell
+	}
+	return "/bin/sh"
 }
 
 func sessionShellPathID(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -157,10 +184,11 @@ func (routes *sessionShellRoutes) admit(ctx context.Context, sessionID string, s
 		return nil, err
 	}
 	preferred, _ := cfg["shell"].(string)
+	shell := resolveSessionCommandShell(preferred)
 	run := &sessionShellRun{sessionID: sessionID, directory: directory, valid: true, done: make(chan struct{})}
 	var projectionErr error
 	process, err := routes.shells.Start(ctx, v2shell.StartOptions{
-		Location: directory, Cwd: cwd, Command: command, Shell: pty.PreferredShell(preferred), SessionID: sessionID,
+		Location: directory, Cwd: cwd, Command: command, Shell: shell, SessionID: sessionID,
 		Metadata: map[string]any{"sessionID": sessionID, "background": true},
 	}, func(info v2shell.Info) {
 		now := time.Now().UnixMilli()
@@ -181,7 +209,8 @@ func (routes *sessionShellRoutes) admit(ctx context.Context, sessionID string, s
 		routes.writer.events.publishSessionID(strings.Replace(messageID, "msg_", "evt_", 1), "session.shell.started", seq, 1, directory, map[string]any{"sessionID": sessionID, "shell": info}, sessionID, now)
 	})
 	if err != nil {
-		return nil, err
+		failure := &sessionShellStartError{message: shellSpawnMessage(command, shell, err)}
+		return nil, routes.recordStartFailure(ctx, run, command, failure)
 	}
 	if projectionErr != nil {
 		process.Stop()
@@ -193,37 +222,82 @@ func (routes *sessionShellRoutes) admit(ctx context.Context, sessionID string, s
 	return run, nil
 }
 
+func (routes *sessionShellRoutes) recordStartFailure(ctx context.Context, run *sessionShellRun, command string, failure *sessionShellStartError) error {
+	payload, err := json.Marshal(struct {
+		Text        string            `json:"text"`
+		Description string            `json:"description"`
+		Metadata    map[string]string `json:"metadata"`
+	}{
+		Text:        "User shell command failed to start:\n" + command + "\n\n" + failure.Error(),
+		Description: command,
+		Metadata:    map[string]string{"source": "shell", "state": "error"},
+	})
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	item := session.InboxItem{
+		ID: id.Ascending(id.Message), SessionID: run.sessionID, Type: "synthetic",
+		Delivery: inboxSteer, Time: session.InboxTime{Created: now}, Payload: payload,
+	}
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, inserted, seq, err := routes.writer.sessions.EnqueueV2(commitCtx, item)
+	if err != nil {
+		return errors.Join(err, errors.New(failure.Error()))
+	}
+	if inserted {
+		routes.writer.events.publishSession("session.inbox.enqueued", seq, 1, run.directory, inboxEventData{
+			SessionID: item.SessionID, InboxID: item.ID,
+			Item: &inboxPayload{Type: item.Type, Delivery: item.Delivery, Payload: item.Payload},
+		}, item.SessionID, now)
+	}
+	return failure
+}
+
 func (routes *sessionShellRoutes) complete(run *sessionShellRun) {
 	info, waitErr := run.process.Wait(context.Background())
+	const historyLimit = 1 << 20
+	const notificationLineLimit = 2000
+	const unavailable = "Shell command output is no longer available."
+	var output v2shell.Output
+	var captured string
+	var truncated bool
+	var readErr error
+	if info.Status != v2shell.Killed {
+		output, readErr = run.process.ReadOutput(0, historyLimit)
+		if readErr == nil {
+			captured, truncated, readErr = run.process.CaptureOutput(shellToolOutputLimit, notificationLineLimit)
+		}
+	}
+	// Removal invalidates the retained output even if the process and its
+	// completion worker observe the file just before it is unlinked.
+	if info.Status == v2shell.Killed || errors.Is(readErr, os.ErrNotExist) {
+		output = v2shell.Output{Output: unavailable, Cursor: int64(len(unavailable)), Size: int64(len(unavailable))}
+		captured = unavailable
+		readErr = nil
+	}
+	now := time.Now().UnixMilli()
+	record := run.record
+	record.Time.Completed = &now
+	record.Status, record.Exit, record.Output = info.Status, info.Exit, &output
+	raw, recordErr := json.Marshal(record)
+	payload, payloadErr := sessionShellNotification(info, captured, truncated)
+
+	// Potentially large file reads and rendering run without excluding other
+	// sessions. Only a still-owned run can commit the prepared result.
 	defer routes.writer.lockMutations()()
 	defer close(run.done)
 	defer delete(routes.runs, run)
 	if !run.valid {
 		return
 	}
-	output, readErr := run.process.ReadOutput(0, math.MaxInt64)
-	// Removal invalidates the retained output even if the process and its
-	// completion worker observe the file just before it is unlinked.
-	if info.Status == v2shell.Killed || errors.Is(readErr, os.ErrNotExist) {
-		const unavailable = "Shell command output is no longer available."
-		output = v2shell.Output{Output: unavailable, Cursor: int64(len(unavailable)), Size: int64(len(unavailable))}
-		readErr = nil
-	}
-	now := time.Now().UnixMilli()
-	run.record.Time.Completed = &now
-	run.record.Status, run.record.Exit, run.record.Output = info.Status, info.Exit, &output
-	raw, err := json.Marshal(run.record)
-	if err != nil {
+	if err := errors.Join(recordErr, payloadErr); err != nil {
 		run.err = err
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	payload, err := sessionShellNotification(info, output.Output)
-	if err != nil {
-		run.err = err
-		return
-	}
 	item := session.InboxItem{
 		ID: id.Ascending(id.Message), SessionID: run.sessionID, Type: "synthetic",
 		Delivery: inboxSteer, Time: session.InboxTime{Created: now}, Payload: payload,
@@ -233,6 +307,7 @@ func (routes *sessionShellRoutes) complete(run *sessionShellRun) {
 		run.err = err
 		return
 	}
+	run.record = record
 	run.err = errors.Join(waitErr, readErr)
 	if ended == 0 {
 		return
@@ -244,10 +319,9 @@ func (routes *sessionShellRoutes) complete(run *sessionShellRun) {
 	}, run.sessionID, now)
 }
 
-func sessionShellNotification(info v2shell.Info, text string) (json.RawMessage, error) {
+func sessionShellNotification(info v2shell.Info, text string, truncated bool) (json.RawMessage, error) {
 	state := "completed"
 	empty := text == ""
-	text, truncated := sessionShellTruncatedOutput(info.File, text)
 	meta := map[string]any{"source": "shell", "shellID": info.ID, "truncated": truncated}
 	if empty {
 		text = "(no output)"
@@ -278,64 +352,6 @@ func sessionShellNotification(info v2shell.Info, text string) (json.RawMessage, 
 		Text     string         `json:"text"`
 		Metadata map[string]any `json:"metadata"`
 	}{text, meta})
-}
-
-func sessionShellTruncatedOutput(file, text string) (string, bool) {
-	const lineLimit = 2000
-	const halfBytes = shellToolOutputLimit / 2
-	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	if len(lines) <= lineLimit && len(text) <= shellToolOutputLimit {
-		return text, false
-	}
-	headLines := sessionShellKeptLines(lines, lineLimit/2, halfBytes, false)
-	tailLines := sessionShellKeptLines(lines, lineLimit/2, halfBytes, true)
-	head := strings.Join(lines[:headLines], "\n")
-	tail := strings.Join(lines[len(lines)-tailLines:], "\n")
-	first, last := headLines+1, len(lines)-tailLines
-	span := fmt.Sprintf("lines %d-%d of %d", first, last, len(lines))
-	if headLines == 0 {
-		end := min(len(lines[0]), halfBytes)
-		for end < len(lines[0]) && !utf8.RuneStart(lines[0][end]) {
-			end--
-		}
-		head = lines[0][:end]
-	}
-	if tailLines == 0 {
-		line := lines[len(lines)-1]
-		start := max(0, len(line)-halfBytes)
-		for start < len(line) && !utf8.RuneStart(line[start]) {
-			start++
-		}
-		tail = line[start:]
-	}
-	if first == last {
-		if headLines == 0 || tailLines == 0 {
-			span = fmt.Sprintf("part of line %d of %d", first, len(lines))
-		} else {
-			span = fmt.Sprintf("line %d of %d", first, len(lines))
-		}
-	}
-	omitted := len(text) - len(head) - len(tail)
-	size := fmt.Sprintf("%d B", omitted)
-	if omitted >= 1024 {
-		size = fmt.Sprintf("%d KB", (omitted+512)/1024)
-	}
-	return fmt.Sprintf("%s\n\n[%s cut (%s); full output saved to %s]\n\n%s", head, span, size, file, tail), true
-}
-
-func sessionShellKeptLines(lines []string, maximum, budget int, reverse bool) int {
-	used := 0
-	for count := 0; count < min(maximum, len(lines)); count++ {
-		index := count
-		if reverse {
-			index = len(lines) - count - 1
-		}
-		if used+len(lines[index])+1 > budget {
-			return count
-		}
-		used += len(lines[index]) + 1
-	}
-	return min(maximum, len(lines))
 }
 
 // forgetSession runs under the shared mutation lock, before shell removal.

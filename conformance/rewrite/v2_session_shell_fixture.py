@@ -15,15 +15,24 @@ import threading
 import time
 
 sys.dont_write_bytecode = True
-from capture import normalize
+from capture import normalize, probe
 from capture_event_filters import read_event
 from released_process_fixture import isolated_environment
-from v2_bootstrap_fixture import HOST, credential, prepare, server
+from v2_bootstrap_fixture import HOST, PASSWORD, USER, credential, prepare, server
 from v2_daemon import select_daemon
 
 SESSION = 'ses_direct_shell_fixture'
 PATH = '/api/session/' + SESSION
 SHELL_EVENTS = ('shell.created', 'session.shell.started', 'shell.exited', 'session.shell.ended', 'session.inbox.enqueued')
+HISTORY_PAGE = 1 << 20
+OVERSIZE_HEAD = 'oversize head\n'
+OVERSIZE_BODY_SIZE = 1_200_000
+OVERSIZE_TAIL = '\noversize tail marker\n'
+OVERSIZE_COMMAND = (
+    "printf 'oversize head\\n'; "
+    f"head -c {OVERSIZE_BODY_SIZE} /dev/zero | tr '\\000' q; "
+    "printf '\\noversize tail marker\\n'"
+)
 
 
 def require(condition, message):
@@ -64,7 +73,11 @@ def collect(daemon, state, records, duplicate):
                 return {'decoded': stable(decoded)}
             except (ValueError, UnicodeDecodeError):
                 pass
-        return normalize(value, mappings, key)
+        value = normalize(value, mappings, key)
+        if key in ('output', 'text') and isinstance(value, str) and len(value) > 32 << 10:
+            content = value.encode()
+            return {'bytes': len(content), 'sha256': sha256(content).hexdigest()}
+        return value
 
     def record(label, value):
         records[label] = stable(value)
@@ -99,7 +112,7 @@ def collect(daemon, state, records, duplicate):
         def reader():
             try:
                 while True:
-                    event = read_event(stream)
+                    event = read_event(stream, max_bytes=2 << 20)
                     if event['type'] in (*SHELL_EVENTS, 'session.execution.started', 'session.inbox.delivered'):
                         frames.append(event)
             except Exception as error:
@@ -175,7 +188,27 @@ def collect(daemon, state, records, duplicate):
                         and {field: receipt[field] for field in ('type', 'delivery', 'payload')} == notice,
                         f'{label}: durable notice differs from SSE')
                 record(label + '-inbox', pending)
-                return message_id
+                return identifier, ended, receipt
+
+            def verify_oversize_output(identifier, ended, row, receipt):
+                expected = OVERSIZE_HEAD + 'q' * OVERSIZE_BODY_SIZE + OVERSIZE_TAIL
+                page = row['output']
+                require(page == ended['data']['output'], 'oversize output: history and SSE pages differ')
+                require(page['output'] == expected[:HISTORY_PAGE] and page['cursor'] == HISTORY_PAGE
+                        and page['size'] == len(expected) and page['truncated'] is False,
+                        'oversize output: wrong initial history page, cursor, size, or truncation flag')
+                tail = call('oversize-retained-tail', 'GET',
+                            f'/api/shell/{identifier}/output?cursor={page["cursor"]}&limit={HISTORY_PAGE}')
+                require(tail['status'] == 200, 'oversize output: failed to page retained output')
+                data = tail['body']['data']
+                require(data['output'] == expected[HISTORY_PAGE:] and data['cursor'] == data['size'] == len(expected)
+                        and data['truncated'] is False, 'oversize output: invalid retained tail')
+                notice = receipt['payload']
+                text = notice['text']
+                require(notice['metadata']['truncated'] is True and OVERSIZE_HEAD in text
+                        and OVERSIZE_TAIL in text and 'part of line 2 of 3 cut (1.1 MB)' in text
+                        and len(text.encode()) < 53 << 10,
+                        'oversize output: synthetic result lost exact cut marker, head, or tail')
 
             for label, command, extra, code in (
                 ('printf', "printf 'stdout\\n'; printf 'stderr\\n' >&2", {'id': 'msg_direct_printf'}, 0),
@@ -185,6 +218,7 @@ def collect(daemon, state, records, duplicate):
                 ('quoted-command', 'printf \'%s\' \'<&>"λ\';\nprintf "\\n"', {}, 0),
                 ('long-output', "printf 'head '; head -c 67777 /dev/zero | tr '\\000' z; printf ' tail'", {}, 0),
                 ('line-limit', """awk 'BEGIN {for(i=1;i<=2501;i++) printf "LINE %d\\n",i}'""", {}, 0),
+                ('oversize-output', OVERSIZE_COMMAND, {}, 0),
                 ('null-id', "printf 'null ID\\n'", {'id': None}, 0),
                 ('unknown-field', "printf 'unknown field\\n'", {'unknown': True}, 0),
                 ('archived', "printf 'archived\\n'", {}, 0),
@@ -194,11 +228,13 @@ def collect(daemon, state, records, duplicate):
                 start = len(frames)
                 response = call(label, 'POST', PATH + '/shell', {'command': command, **extra})
                 require(response == {'status': 204, 'media_type': None}, f'{label}: expected empty 204')
-                settle_events(label, start, extra.get('id'))
+                identifier, ended, receipt = settle_events(label, start, extra.get('id'))
                 history = call(label + '-history', 'GET', PATH + '/message?order=asc')
                 row = history['body']['data'][-1]
-                require(row['type'] == 'shell' and row['metadata'] == {'background': True} and row['command'] == command and row['status'] == 'exited', f'{label}: malformed typed shell row {row!r}')
+                require(row['type'] == 'shell' and row['metadata'] == {'background': True} and row['command'] == command and row['status'] == 'exited', f'{label}: malformed typed shell row')
                 require(row.get('exit') == code and 'signal' not in row, f'{label}: wrong exit in durable history')
+                if label == 'oversize-output':
+                    verify_oversize_output(identifier, ended, row, receipt)
             call('unarchive', 'PATCH', PATH, {'archived': False})
             start = len(frames)
             fault = []
@@ -250,6 +286,47 @@ def collect(daemon, state, records, duplicate):
             connection.close()
 
 
+def collect_shell_selection(daemon, root, records):
+    for label, spawn_error in (('missing-configured-shell', False), ('shell-start-error', True)):
+        state = root / label
+        env = isolated_environment(state)
+        env['SHELL'] = '/bin/sh'
+        workspace, *_ = prepare(state, env)
+        shell = workspace / 'fixture-shell'
+        if spawn_error:
+            shell.write_text('#!/definitely/missing/session-shell\nexit 0\n')
+            shell.chmod(0o700)
+        env['OPENCODE_CONFIG_CONTENT'] = json.dumps({'shell': str(shell)})
+        command = "printf 'fallback output'"
+        with server(daemon, state, workspace, env) as (port, _, _):
+            create = probe(port, 'POST', '/api/session', USER, {'id': SESSION}, password=PASSWORD)
+            require(create['status'] == 200, f'{label}: fixture session creation failed')
+            response = probe(port, 'POST', PATH + '/shell', USER, {'command': command}, password=PASSWORD)
+            if spawn_error:
+                require(response['status'] == 503 and response['body'] == {
+                    '_tag': 'ServiceUnavailableError', 'service': 'shell',
+                    'message': f'Command failed: {command}: failed to spawn {shell}: No such file or directory (os error 2)',
+                }, f'{label}: unexpected spawn error {response!r}')
+            else:
+                require(response['status'] == 204, f'{label}: failed to select a fallback shell')
+            history = probe(port, 'GET', PATH + '/message?order=asc', USER, password=PASSWORD)
+            inbox = probe(port, 'GET', PATH + '/inbox', USER, password=PASSWORD)
+            rows, pending = history['body']['data'], inbox['body']['data']
+            require(len(rows) == (0 if spawn_error else 1) and len(pending) == 1,
+                    f'{label}: incorrect durable writes')
+            if rows:
+                require(rows[0]['output']['output'] == 'fallback output', f'{label}: fallback output lost')
+            if spawn_error:
+                failure = pending[0]
+                require(failure['type'] == 'synthetic' and failure['delivery'] == 'steer' and failure['payload'] == {
+                    'text': f"User shell command failed to start:\n{command}\n\n{response['body']['message']}",
+                    'description': command,
+                    'metadata': {'source': 'shell', 'state': 'error'},
+                }, f'{label}: missing synthetic failure notice')
+            records[label] = {'response': normalize(response, {str(shell): '<configured-shell>'}),
+                              'history_count': len(rows), 'pending_count': len(pending)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--oracle', type=Path, required=True)
@@ -271,6 +348,7 @@ def main():
             results[label] = {**daemon.evidence(), 'observations': records, 'duplicate_process_evidence': duplicate}
             try:
                 collect(daemon, root / label, records, duplicate)
+                collect_shell_selection(daemon, root / label, records)
             except Exception as error:
                 failures.append(f'{label}: {type(error).__name__}: {error}')
     if 'candidate' in results and not failures:
