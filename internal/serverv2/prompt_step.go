@@ -60,18 +60,26 @@ type assistantTurnRecord struct {
 }
 
 type assistantSpan struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-	Time *struct {
-		Created   int64  `json:"created"`
-		Completed *int64 `json:"completed,omitempty"`
-	} `json:"time,omitempty"`
+	Type     string              `json:"type"`
+	Text     *string             `json:"text,omitempty"`
+	Time     *assistantSpanTime  `json:"time,omitempty"`
+	ID       string              `json:"id,omitempty"`
+	Name     string              `json:"name,omitempty"`
+	Executed *bool               `json:"executed,omitempty"`
+	State    *assistantToolState `json:"state,omitempty"`
+}
+
+type assistantSpanTime struct {
+	Created   int64  `json:"created"`
+	Ran       *int64 `json:"ran,omitempty"`
+	Completed *int64 `json:"completed,omitempty"`
 }
 
 type promptStep struct {
 	turn      promptExecution
 	assistant assistantTurnRecord
 	open      *openPromptSpan
+	toolCalls []promptToolCall
 }
 
 type openPromptSpan struct {
@@ -79,6 +87,15 @@ type openPromptSpan struct {
 }
 
 func (turn promptExecution) step(ctx context.Context, selected v2provider.Selection, batchSize int) error {
+	for {
+		continued, err := turn.runStep(ctx, selected, batchSize)
+		if !continued || err != nil {
+			return err
+		}
+	}
+}
+
+func (turn promptExecution) runStep(ctx context.Context, selected v2provider.Selection, batchSize int) (bool, error) {
 	now := time.Now().UnixMilli()
 	model := writeModel{ID: selected.ModelID, ProviderID: selected.ProviderID}
 	if selected.Variant != "" {
@@ -90,12 +107,12 @@ func (turn promptExecution) step(ctx context.Context, selected v2provider.Select
 	}}
 	initial, err := json.Marshal(step.assistant)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := turn.commit(ctx, "session.step.started", turn.directory(), now,
 		map[string]any{"assistantMessageID": step.assistant.ID, "agent": selected.Agent, "model": model, "started": now},
 		session.V2TurnChange{Append: []json.RawMessage{initial}}); err != nil {
-		return err
+		return false, err
 	}
 
 	history, err := turn.modelHistory(ctx, batchSize)
@@ -108,22 +125,26 @@ func (turn promptExecution) step(ctx context.Context, selected v2provider.Select
 		}
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		return errors.Join(err, step.flushAndFail(finishCtx, err))
+		return false, errors.Join(err, step.flushAndFail(finishCtx, err))
 	}
-	return nil
+	return step.assistant.Finish == "tool-calls" && len(step.toolCalls) > 0, nil
 }
 
 func (step *promptStep) stream(ctx context.Context, selected v2provider.Selection, history []llm.ModelMessage) error {
 	upstream, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := selected.Provider.Stream(upstream, &llm.Request{
+	request := &llm.Request{
 		Model: selected.WireModelID, Messages: history, SystemPrompts: selected.SystemPrompts,
 		Temperature: selected.Temperature, TopP: selected.TopP, MaxOutputTokens: selected.Model.Limit.Output,
-	})
+	}
+	if step.turn.runtime.tools != nil && selected.Provider.Capability().ToolCalls {
+		request.Tools = step.turn.runtime.tools.definitions()
+	}
+	stream, err := selected.Provider.Stream(upstream, request)
 	if err != nil {
 		return err
 	}
-	finish := ""
+	finish, rawFinish := "", ""
 	finished := false
 	var usage *llm.TokenUsage
 	for event := range stream {
@@ -144,11 +165,16 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 				return err
 			}
 		case llm.EventStepFinish:
-			finish, usage, finished = event.Reason, event.Usage, true
+			finish, rawFinish, usage, finished = event.Reason, event.RawReason, event.Usage, true
 		case llm.EventProviderError:
 			return promptFault{Type: "api", Message: event.Message, Status: event.StatusCode}
-		case llm.EventToolCall:
-			return promptFault{Type: "unknown", Message: "This V2 turn received an unavailable tool call"}
+		case llm.EventToolInputStart, llm.EventToolInputDelta, llm.EventToolInputEnd, llm.EventToolCall:
+			if step.turn.runtime.tools == nil {
+				return promptFault{Type: "unknown", Message: "This V2 turn received an unavailable tool call"}
+			}
+			if err := step.toolEvent(ctx, event); err != nil {
+				return err
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -160,10 +186,16 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 	if err := step.endSpan(ctx); err != nil {
 		return err
 	}
-	return step.complete(ctx, selected, finish, usage)
+	if err := step.markStreamed(ctx); err != nil {
+		return err
+	}
+	if err := step.runTools(ctx, selected.Agent); err != nil {
+		return err
+	}
+	return step.complete(ctx, selected, finish, rawFinish, usage)
 }
 
-func (step *promptStep) delta(ctx context.Context, kind, text string) error {
+func (step *promptStep) firstToken(ctx context.Context) error {
 	now := time.Now().UnixMilli()
 	if step.assistant.Time.FirstToken == nil {
 		step.assistant.Time.FirstToken = &now
@@ -172,18 +204,23 @@ func (step *promptStep) delta(ctx context.Context, kind, text string) error {
 			return err
 		}
 	}
+	return nil
+}
+
+func (step *promptStep) delta(ctx context.Context, kind, text string) error {
+	if err := step.firstToken(ctx); err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
 	if step.open != nil && step.assistant.Content[step.open.index].Type != kind {
 		if err := step.endSpan(ctx); err != nil {
 			return err
 		}
 	}
 	if step.open == nil {
-		span := assistantSpan{Type: kind}
+		span := assistantSpan{Type: kind, Text: new("")}
 		if kind == "reasoning" {
-			span.Time = &struct {
-				Created   int64  `json:"created"`
-				Completed *int64 `json:"completed,omitempty"`
-			}{Created: now}
+			span.Time = &assistantSpanTime{Created: now}
 		}
 		step.open = &openPromptSpan{index: len(step.assistant.Content)}
 		step.assistant.Content = append(step.assistant.Content, span)
@@ -206,7 +243,7 @@ func (step *promptStep) endSpan(ctx context.Context) error {
 	previousText := span.Text
 	live := step.turn.runtime.liveText(step.turn.row.ID)
 	if live.messageID == step.assistant.ID && live.index == index {
-		span.Text = live.text
+		span.Text = &live.text
 	}
 	if span.Time != nil {
 		span.Time.Completed = &now
@@ -222,13 +259,10 @@ func (step *promptStep) endSpan(ctx context.Context) error {
 	return nil
 }
 
-func (step *promptStep) complete(ctx context.Context, selected v2provider.Selection, finish string, usage *llm.TokenUsage) error {
-	if err := step.markStreamed(ctx); err != nil {
-		return err
-	}
+func (step *promptStep) complete(ctx context.Context, selected v2provider.Selection, finish, rawFinish string, usage *llm.TokenUsage) error {
 	now := time.Now().UnixMilli()
 	step.assistant.Time.Completed = &now
-	step.assistant.RawFinish = finish
+	step.assistant.RawFinish = rawFinish
 	switch finish {
 	case "stop", "length", "tool-calls", "content-filter", "error":
 		step.assistant.Finish = finish
@@ -239,8 +273,8 @@ func (step *promptStep) complete(ctx context.Context, selected v2provider.Select
 		"assistantMessageID": step.assistant.ID, "finish": step.assistant.Finish,
 		"tokens": session.Tokens{}, "cost": 0,
 	}
-	if finish != "" {
-		fields["rawFinish"] = finish
+	if rawFinish != "" {
+		fields["rawFinish"] = rawFinish
 	}
 	var change session.V2TurnChange
 	if usage != nil {
@@ -293,6 +327,9 @@ func (step *promptStep) flushAndFail(ctx context.Context, cause error) error {
 			return err
 		}
 	}
+	if err := step.failUnfinishedTools(ctx, cause); err != nil {
+		return err
+	}
 	return step.fail(ctx, cause)
 }
 
@@ -313,7 +350,11 @@ func (step *promptStep) project(ctx context.Context, kind string, now int64, fie
 	if err != nil {
 		return err
 	}
-	return step.turn.commit(ctx, kind, step.turn.directory(), now, fields, session.V2TurnChange{Update: record})
+	version := 1
+	if kind == "session.tool.success" || kind == "session.tool.failed" {
+		version = 2
+	}
+	return step.turn.commitVersion(ctx, kind, version, step.turn.directory(), now, fields, session.V2TurnChange{Update: record})
 }
 
 func (turn promptExecution) recoverUnfinished(ctx context.Context) error {
@@ -331,6 +372,9 @@ func (turn promptExecution) recoverUnfinished(ctx context.Context) error {
 		}
 		if record.Time.Completed == nil {
 			step := promptStep{turn: turn, assistant: record}
+			if err := step.failUnfinishedTools(ctx, context.Canceled); err != nil {
+				return err
+			}
 			if err := step.fail(ctx, context.Canceled); err != nil {
 				return err
 			}
@@ -393,26 +437,17 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 					MediaType: file.MIME, URL: "data:" + file.MIME + ";base64," + file.Data, Filename: file.Name})
 			}
 		case "assistant":
-			msg.Role = llm.RoleAssistant
-			if record.Error != nil && record.Error.Type != "aborted" {
-				continue
+			if record.Error == nil || record.Error.Type == "aborted" {
+				messages = append(messages, assistantModelMessages(record.Content)...)
 			}
-			for _, part := range record.Content {
-				if part.Type == "text" && part.Text != "" {
-					msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: part.Text})
-				}
-			}
+			continue
 		}
 		if len(msg.Content) > 0 {
 			messages = append(messages, msg)
 		}
 	}
-	if batchSize > 1 && batchSize <= len(messages) {
-		first := len(messages) - batchSize
-		for _, pending := range messages[first+1:] {
-			messages[first].Content = append(messages[first].Content, pending.Content...)
-		}
-		messages = messages[:first+1]
+	if batchSize > 1 {
+		messages = combineSteeringBatch(messages, batchSize)
 	}
 	return messages, nil
 }

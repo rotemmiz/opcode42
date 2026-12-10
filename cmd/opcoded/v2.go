@@ -59,7 +59,8 @@ func runV2(opts options) error {
 	}
 	defer func() { _ = ln.Close() }()
 
-	db, err := storage.Open(storage.DefaultPath())
+	dbPath := storage.DefaultPath()
+	db, err := storage.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("open V2 storage: %w", err)
 	}
@@ -80,6 +81,7 @@ func runV2(opts options) error {
 		Stopping:       stopping.Done(),
 		PromptContext:  stopping,
 		PromptResolver: v2provider.New(catalog.NewLive(""), nil),
+		ShellStateDir:  filepath.Join(filepath.Dir(dbPath), "shell"),
 	})
 	if err != nil {
 		return err
@@ -88,13 +90,17 @@ func runV2(opts options) error {
 	mdnsSvc := startMDNS(opts, ln, authCfg.Required())
 	defer mdnsSvc.Shutdown()
 	srv := newHTTPServer(handler)
-	return serveHTTP(srv, ln, func() error {
+	serveErr := serveHTTP(srv, ln, func() error {
 		stop()
 		mdnsSvc.Shutdown()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return errors.Join(srv.Shutdown(ctx), handler.Wait(ctx))
+		return srv.Shutdown(ctx)
 	})
+	stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return errors.Join(serveErr, handler.Close(ctx))
 }
 
 func nativeListenAddress(host string) (netip.Addr, error) {

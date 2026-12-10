@@ -182,7 +182,7 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 					}
 				}
 				if choice.FinishReason != "" {
-					finishReason = mapFinishReason(choice.FinishReason)
+					finishReason = choice.FinishReason
 				}
 			}
 		}
@@ -211,10 +211,11 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 			return
 		}
 	}
-	if finishReason == "" {
-		finishReason = "stop"
+	reason := "stop"
+	if finishReason != "" {
+		reason = mapFinishReason(finishReason)
 	}
-	if !emit(ctx, ch, llm.Event{Type: llm.EventStepFinish, Reason: finishReason, Usage: usage}) {
+	if !emit(ctx, ch, llm.Event{Type: llm.EventStepFinish, Reason: reason, RawReason: finishReason, Usage: usage}) {
 		return
 	}
 	emit(ctx, ch, llm.Event{Type: llm.EventFinish})

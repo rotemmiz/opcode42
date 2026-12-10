@@ -7,11 +7,14 @@ on:
       - "cmd/opcoded/**"
       - "internal/auth/**"
       - "internal/config/**"
+      - "internal/engine/provider/**"
       - "internal/project/**"
       - "internal/serverv2/**"
       - "internal/session/**"
       - "internal/storage/**"
       - "internal/transcript/**"
+      - "internal/v2provider/**"
+      - "internal/v2shell/**"
       - "internal/worktree/**"
       - "bench/cmd/scripted-model/**"
       - "bench/scripted/**"
@@ -36,11 +39,14 @@ on:
       - "cmd/opcoded/**"
       - "internal/auth/**"
       - "internal/config/**"
+      - "internal/engine/provider/**"
       - "internal/project/**"
       - "internal/serverv2/**"
       - "internal/session/**"
       - "internal/storage/**"
       - "internal/transcript/**"
+      - "internal/v2provider/**"
+      - "internal/v2shell/**"
       - "internal/worktree/**"
       - "bench/cmd/scripted-model/**"
       - "bench/scripted/**"
@@ -221,6 +227,7 @@ jobs:
             scripts/android-e2e.sh v2 opensPagedHistoryAndSwitchesBetweenSavedV2Servers
             scripts/android-e2e.sh v2-stream
             scripts/android-e2e.sh v2-decisions
+            scripts/android-e2e.sh v2-events-tool
           )
 
       - name: Upload screen recording and test logs

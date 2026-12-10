@@ -1,0 +1,93 @@
+package serverv2
+
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/rotemmiz/opcode42/internal/engine/llm"
+)
+
+type assistantToolState struct {
+	Status   string            `json:"status"`
+	Input    json.RawMessage   `json:"input"`
+	Content  []json.RawMessage `json:"content,omitempty"`
+	Metadata *map[string]any   `json:"metadata,omitempty"`
+	Error    *promptFault      `json:"error,omitempty"`
+}
+
+func assistantModelMessages(spans []assistantSpan) []llm.ModelMessage {
+	assistant := llm.ModelMessage{Role: llm.RoleAssistant}
+	var results []llm.ModelMessage
+	for _, span := range spans {
+		switch span.Type {
+		case "text":
+			if span.Text != nil && *span.Text != "" {
+				assistant.Content = append(assistant.Content, llm.ContentPart{Kind: llm.ContentText, Text: *span.Text})
+			}
+		case "tool":
+			call, result, ok := modelToolParts(span)
+			if ok {
+				assistant.Content = append(assistant.Content, call)
+				results = append(results, llm.ModelMessage{Role: llm.RoleTool, Content: []llm.ContentPart{result}})
+			}
+		}
+	}
+	if len(assistant.Content) == 0 {
+		return nil
+	}
+	return append([]llm.ModelMessage{assistant}, results...)
+}
+
+func modelToolParts(span assistantSpan) (call, result llm.ContentPart, ok bool) {
+	state := span.State
+	if span.ID == "" || span.Name == "" || state == nil || (span.Executed != nil && *span.Executed) ||
+		(state.Status != "completed" && state.Status != "error") {
+		return call, result, false
+	}
+	var input map[string]any
+	if json.Unmarshal(state.Input, &input) != nil {
+		return call, result, false
+	}
+	call = llm.ContentPart{Kind: llm.ContentToolCall, ToolCallID: span.ID, ToolName: span.Name, Input: input}
+	var output []string
+	for _, content := range state.Content {
+		var part struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(content, &part) == nil && part.Type == "text" {
+			output = append(output, part.Text)
+		} else {
+			output = append(output, string(content))
+		}
+	}
+	if state.Error != nil {
+		output = append(output, state.Error.Message)
+	}
+	result = llm.ContentPart{
+		Kind: llm.ContentToolResult, ToolCallID: span.ID, ToolName: span.Name,
+		Output: strings.Join(output, "\n"), IsError: state.Status == "error",
+	}
+	return call, result, true
+}
+
+func combineSteeringBatch(messages []llm.ModelMessage, batchSize int) []llm.ModelMessage {
+	last := len(messages) - 1
+	for last >= 0 && messages[last].Role != llm.RoleUser {
+		last--
+	}
+	first := last - batchSize + 1
+	if first < 0 {
+		return messages
+	}
+	batch := messages[first : last+1]
+	for _, pending := range batch {
+		if pending.Role != llm.RoleUser {
+			return messages
+		}
+	}
+	for _, pending := range batch[1:] {
+		messages[first].Content = append(messages[first].Content, pending.Content...)
+	}
+	return append(messages[:first+1], messages[last+1:]...)
+}
