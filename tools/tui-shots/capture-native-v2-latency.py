@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import contextmanager
+from copy import deepcopy
 import importlib.util
 import json
 import os
@@ -33,6 +34,9 @@ CHUNK_DELAYS_MS = [120] + [40] * 120 + [100]
 DRAFT = "Calibration draft "
 PROMPT = "Calibrate the rendered terminal while the reply streams"
 KEYS = "abcdefghjkmnpqrstuvwxyz23456789"
+STARTUP_MARKER = "Final seeded transcript line for startup timing"
+RESOURCE_WINDOW_SECONDS = 2
+RESOURCE_RESIZE_COUNT = 12
 PTY_HELPER = """\
 import json
 import os
@@ -63,7 +67,7 @@ def call(port, path, method="GET", body=None, wanted=200):
 
 
 @contextmanager
-def terminal(output, work, executable, decoder, port, session, upstream, config):
+def terminal(output, work, executable, decoder, port, session, upstream, config, *, animate=False):
     output.mkdir()
     home = work / f"{output.name}-client"
     home.mkdir()
@@ -76,13 +80,17 @@ def terminal(output, work, executable, decoder, port, session, upstream, config)
     if upstream:
         args = ["--server", endpoint, "--session", session, str(work)]
     else:
-        args = ["--no-anim", "--no-discover", "--url", endpoint, "--dir", str(work),
+        args = ["--no-discover", "--url", endpoint, "--dir", str(work),
                 "--session", session, "--theme", "opcode42-dark"]
+        if not animate:
+            args.insert(0, "--no-anim")
     with (output / "terminal.raw").open("wb") as raw, (output / "actions.jsonl").open("w") as steps, \
             subprocess.Popen([decoder], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as renderer:
+        launched_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
         child = pexpect.spawn(str(executable), args, env=env, dimensions=BASE_SIZE, echo=False)
         child.delaybeforesend = 0
         term = load.Terminal(child, renderer, raw, steps, output)
+        term.launched_ns = launched_ns
         term.size = BASE_SIZE
         term.render(rows=BASE_SIZE[0], columns=BASE_SIZE[1])
         try:
@@ -282,6 +290,82 @@ def summarize(samples):
     }
 
 
+def seed_startup_history(port, directory, session):
+    scope = urlencode({"location[directory]": str(directory)})
+    location = call(port, f"/api/location?{scope}")
+    fixture = load.seed_transcript(location["project"]["id"], str(directory))
+    examples = fixture["messages"][:2]
+    model = {"providerID": "fixture", "id": "scripted"}
+    fixture["messages"] = []
+    for index in range(24):
+        message = deepcopy(examples[index % 2])
+        timestamp = fixture["info"]["time"]["created"] + index + 1
+        message.update(id=f"msg_{session}_{index:02d}", time={"created": timestamp})
+        text = f"Seeded calibration transcript row {index + 1:02d}"
+        if message["type"] == "assistant":
+            message["time"]["completed"] = timestamp
+            message["model"] = model
+            message["content"] = [{"type": "text", "text": STARTUP_MARKER if index == 23 else text}]
+        else:
+            message["text"] = text
+        fixture["messages"].append(message)
+    fixture["info"].update(id=session, title="TUI performance fixture", model=model)
+    fixture["info"]["time"]["updated"] = fixture["messages"][-1]["time"]["created"]
+    imported = call(port, "/api/experimental/session/import", "POST", fixture)["data"]
+    if imported["id"] != session:
+        raise RuntimeError("startup transcript import changed the session ID")
+
+
+def sample_client_resources(term, sampler, name, resize=False):
+    pid = term.child.pid
+    if os.getpgid(pid) != pid:
+        raise RuntimeError("TUI is not the leader of its own process group")
+    artifact = term.output / f"{name}-resources.json"
+    resize_count = 0
+    with artifact.open("w") as output, subprocess.Popen(
+        [sampler, "-pid", str(pid), "-duration", f"{RESOURCE_WINDOW_SECONDS}s"],
+        stdout=output, stderr=subprocess.PIPE, text=True,
+    ) as process:
+        # Start resizing after the first process inventory. Keep draining the
+        # PTY throughout so writes never block on the measurement driver.
+        resize_due = time.monotonic() + 0.25
+        while process.poll() is None:
+            if resize and resize_count < RESOURCE_RESIZE_COUNT and time.monotonic() >= resize_due:
+                term.resize(*RESIZE_SIZES[(resize_count + 1) % len(RESIZE_SIZES)])
+                resize_count += 1
+                resize_due += 0.10
+            term.read()
+        _, diagnostic = process.communicate()
+    if process.returncode:
+        raise RuntimeError(f"client process sampling failed: {diagnostic.strip()}")
+    if resize and resize_count != RESOURCE_RESIZE_COUNT:
+        raise RuntimeError(f"only {resize_count} of {RESOURCE_RESIZE_COUNT} resizes were applied")
+    observed = json.loads(artifact.read_text())
+    observed.pop("samples")
+    return {**observed, "resizes": resize_count, "raw_report": str(artifact.relative_to(term.output.parent))}
+
+
+def resource_journeys(output, directory, opcode, upstream, decoder, sampler, port, config, order, report):
+    clients = [("opcode", opcode), ("released", upstream)]
+    if order == "released-first":
+        clients.reverse()
+    observations = report["client_resources"] = {}
+    for target, executable in clients:
+        session = f"ses_client_resources_{target}"
+        seed_startup_history(port, directory, session)
+        with terminal(output / f"{target}-resources", directory, executable, decoder, port, session,
+                      target == "released", config, animate=True) as term:
+            ready = observed_paint(term, lambda: None, STARTUP_MARKER)
+            startup_ms = (ready["observed_chunk_ns"] - term.launched_ns) / 1e6
+            term.record("seeded-history-ready", launch_ns=term.launched_ns, **ready)
+            term.capture("seeded-history")
+            idle = sample_client_resources(term, sampler, "idle")
+            with active_stream(port, session, term):
+                active = sample_client_resources(term, sampler, "streaming-resize", resize=True)
+            observations[target] = {"startup_ms": startup_ms, "idle": idle, "streaming_resize": active}
+        (output / "latency.json").write_text(json.dumps(report, indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="OpenCode 2.4.5 archive from the pinned manifest")
@@ -294,6 +378,8 @@ def main():
                         help="client order for matched conditions")
     parser.add_argument("--candidate", type=Path, help="local daemon executable for both clients to attach to")
     parser.add_argument("--candidate-config", type=Path, help="launch settings for --candidate")
+    parser.add_argument("--resources-only", action="store_true",
+                        help="measure seeded-history startup and client process trees without sampling key latency")
     args = parser.parse_args()
     if (args.candidate is None) != (args.candidate_config is None):
         parser.error("--candidate and --candidate-config must be provided together")
@@ -347,6 +433,19 @@ def main():
         subprocess.run(["go", "build", "-o", decoder, "./tools/tui-shots/terminal-screen"], cwd=REPO, check=True)
         report["release_executable_sha256"] = load.sha256(binary)
         report["decoder_sha256"] = load.sha256(decoder)
+        sampler = state / "tui-process-sample"
+        if args.resources_only:
+            subprocess.run(["go", "build", "-tags", "bench", "-o", sampler, "./bench/cmd/tui-process-sample"],
+                           cwd=REPO, check=True)
+            report["process_sampler_sha256"] = load.sha256(sampler)
+            report["profile"] = "client resources and seeded-history startup"
+            report["resource_window_seconds"] = RESOURCE_WINDOW_SECONDS
+            report["limitations"] = [
+                "Startup starts before launching the client in a fresh profile and ends at the first tty chunk with the seeded history marker.",
+                "Both clients share one daemon and paced model, using their default animation behavior.",
+                "CPU and RSS count the sampled client process tree and exclude the daemon, its PTY helper, the driver, and the renderer.",
+                "Snapshot CPU is a lower bound for short-lived descendants. RSS sums sampled resident memory and can include shared pages.",
+            ]
         workload = json.loads(v2_scripted_model.WORKLOAD.read_bytes())
         workload["script"]["chunks"] = (
             [{"delta": {"content": "scripted "}}] +
@@ -360,6 +459,10 @@ def main():
         with v2_scripted_model.scripted_model(state / "provider", output / "provider.log", chunk_delays_ms=CHUNK_DELAYS_MS) as config:
             with load.server(daemon.binary, daemon.settings, state / "daemon", output / "daemon.log",
                              "TUI local latency pilot", model_config=config, prepare=prepare) as (port, directory, _):
+                if args.resources_only:
+                    resource_journeys(output, directory, opcode, binary, decoder, sampler, port, config, args.order, report)
+                    print(output)
+                    return
                 journeys = [("opcode", opcode, False), ("opcode", opcode, True), ("released", binary, False)]
                 if args.pty_transport == "persistent":
                     journeys.append(("released", binary, True))
