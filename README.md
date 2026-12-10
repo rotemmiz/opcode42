@@ -96,6 +96,7 @@ The [conformance suite](conformance/) checks behavior against that baseline.
 git clone https://github.com/rotemmiz/opcode42
 cd opcode42
 make build          # outputs bin/opcoded
+bash scripts/stage-pty-helper.sh "$(go env GOOS)_$(go env GOARCH)" bin  # persistent terminals
 ./bin/opcoded       # flags: --host, --port, --mdns, --version, ...
 ```
 
@@ -105,7 +106,7 @@ By default the daemon binds loopback only. Binding a non-loopback interface (`--
 
 ## Deployment & Packaging
 
-Each tagged GitHub release includes a signed Android APK and a static, CGO-free daemon binary for each supported platform. The `release` workflow also builds multi-arch container images. PR CI verifies the Android release build and GoReleaser snapshot packaging. [Android release configuration](android/BUILD.md#github-release-apk)
+Each tagged GitHub release includes a signed Android APK and daemon archives for macOS and Linux on amd64 and arm64. Extract the archive and keep the executable `opencode-pty` beside `opcoded` when installing. The helper is bundled for persistent terminals. The `release` workflow also builds multi-arch container images. PR CI verifies the Android release build and GoReleaser snapshot packaging. [Android release configuration](android/BUILD.md#github-release-apk)
 
 ```sh
 # Container (binds 0.0.0.0, so a password is required):
@@ -113,7 +114,9 @@ docker run -d -p 4096:4096 -e OPENCODE_SERVER_PASSWORD=secret \
   ghcr.io/rotemmiz/opcode42:latest --host 0.0.0.0 --port 4096
 ```
 
-Service unit templates live under [`packaging/`](packaging/): a hardened systemd unit (`packaging/systemd/opcode42.service`) and a macOS launchd agent (`packaging/launchd/dev.opcode42.daemon.plist`). For remote access, prefer Tailscale, an SSH tunnel, or a TLS-terminating reverse proxy (SSE needs unbuffered proxying) over an open port — see [`plans/13-remote-ops.md`](plans/13-remote-ops.md).
+The container uses a shell-free image. To create a persistent terminal in a container, specify an executable available inside that container.
+
+Service unit templates live under [`packaging/`](packaging/): a hardened systemd unit (`packaging/systemd/opcoded.service`) and a macOS launchd agent (`packaging/launchd/dev.opcode42.daemon.plist`). For remote access, prefer Tailscale, an SSH tunnel, or a TLS-terminating reverse proxy (SSE needs unbuffered proxying) over an open port — see [`plans/13-remote-ops.md`](plans/13-remote-ops.md).
 
 ## Run Opcode TUI with OpenCode V2
 

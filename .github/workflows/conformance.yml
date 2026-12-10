@@ -242,6 +242,18 @@ jobs:
         run: |
           python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
             "$RUNNER_TEMP/v2-persistent-restart"
+      - name: Verify persistent PTY HTTP and restart on Go V2
+        run: |
+          bash scripts/stage-pty-helper.sh linux_amd64 "$RUNNER_TEMP/v2-persistent-go"
+          install -m 755 "$RUNNER_TEMP/opcoded-v2-bootstrap" "$RUNNER_TEMP/v2-persistent-go/opcoded"
+          OPCODE42_TEST_PTY_HELPER="$RUNNER_TEMP/v2-persistent-go/opencode-pty" go test -race ./internal/ptyhelper
+          python3 -B conformance/rewrite/v2_persistent_pty_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/v2-persistent-go/opcoded" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-persistent-restart/paired-http.json"
+          python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/v2-persistent-go/opcoded" \
+            "$RUNNER_TEMP/v2-persistent-restart" --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json"
       - name: Verify unattended automations on pinned OpenCode V2
         run: |
           python3 conformance/rewrite/capture_v2_automations.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \

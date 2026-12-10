@@ -28,6 +28,7 @@ type sessionWriter struct {
 	mutations       *sync.Mutex
 	removeRuns      func(string)
 	removeDecisions func(string, string)
+	removeTerminals func([]string)
 }
 
 func (writer sessionWriter) create(w http.ResponseWriter, r *http.Request) {

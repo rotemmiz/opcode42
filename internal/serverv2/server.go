@@ -45,14 +45,20 @@ type Options struct {
 	PromptContext  context.Context
 	PromptResolver PromptResolver
 	ShellStateDir  string
+	PersistentPTY  PersistentPTYOwner
+}
+
+type serverCapabilities struct {
+	PersistentPTY bool `json:"persistentPty"`
 }
 
 type serverInfo struct {
-	Version  string   `json:"version"`
-	PID      int      `json:"pid"`
-	Hostname string   `json:"hostname,omitempty"`
-	URLs     []string `json:"urls"`
-	Paths    struct {
+	Version      string              `json:"version"`
+	PID          int                 `json:"pid"`
+	Hostname     string              `json:"hostname,omitempty"`
+	URLs         []string            `json:"urls"`
+	Capabilities *serverCapabilities `json:"capabilities,omitempty"`
+	Paths        struct {
 		Tmp string `json:"tmp"`
 	} `json:"paths"`
 }
@@ -60,10 +66,11 @@ type serverInfo struct {
 // Server serves the native V2 API and owns its background prompt workers.
 type Server struct {
 	http.Handler
-	prompts      *promptRuntime
-	shells       *v2shell.Manager
-	sessionShell *sessionShellRoutes
-	terminals    *ptyRoutes
+	prompts       *promptRuntime
+	shells        *v2shell.Manager
+	sessionShell  *sessionShellRoutes
+	terminals     *ptyRoutes
+	persistentPTY PersistentPTYOwner
 }
 
 // Wait waits for prompt workers after the daemon cancels their lifecycle context.
@@ -73,6 +80,9 @@ func (server *Server) Wait(ctx context.Context) error {
 
 // Close finishes canceled prompt workers and stops all owned shell processes.
 func (server *Server) Close(ctx context.Context) error {
+	if server.persistentPTY != nil {
+		server.persistentPTY.Close()
+	}
 	err := server.terminals.close(ctx)
 	if server.sessionShell != nil {
 		err = errors.Join(err, server.sessionShell.shutdown(ctx))
@@ -110,6 +120,9 @@ func New(opts Options) (*Server, error) {
 
 	hostname, _ := os.Hostname()
 	info := serverInfo{Version: opts.Version, PID: os.Getpid(), Hostname: hostname}
+	if opts.PersistentPTY != nil {
+		info.Capabilities = &serverCapabilities{PersistentPTY: true}
+	}
 	info.Paths.Tmp = realTmp
 	mux := chi.NewRouter()
 	mux.Use(routeEscapedPath, middleware.GetHead)
@@ -134,9 +147,27 @@ func New(opts Options) (*Server, error) {
 	mux.Delete("/api/pty/{ptyID}", terminals.remove)
 	mux.Post("/api/pty/{ptyID}/connect-token", terminals.connectToken)
 	mux.Get("/api/pty/{ptyID}/connect", terminals.connect)
+	retained := &persistentPTYRoutes{
+		owner: opts.PersistentPTY, events: events, cwd: opts.Cwd, cors: opts.CORS,
+		stopping: opts.Stopping, tickets: newNativePTYTickets(), current: make(map[string]int64),
+	}
+	mux.Get("/api/experimental/session/{sessionID}/terminal", retained.list)
+	mux.Post("/api/experimental/session/{sessionID}/terminal", retained.create)
+	mux.Get("/api/experimental/session/{sessionID}/terminal/read", retained.read)
+	mux.Post("/api/experimental/persistent-pty/handoff", retained.handoff)
+	mux.Post("/api/experimental/persistent-pty/shutdown", retained.shutdown)
+	mux.Get("/api/experimental/persistent-pty/{ptyID}", retained.get)
+	mux.Put("/api/experimental/persistent-pty/{ptyID}", retained.update)
+	mux.Get("/api/experimental/persistent-pty/{ptyID}/snapshot", retained.snapshot)
+	mux.Delete("/api/experimental/persistent-pty/{ptyID}", retained.remove)
+	mux.Post("/api/experimental/persistent-pty/{ptyID}/connect-token", retained.connectToken)
+	mux.Get("/api/experimental/persistent-pty/{ptyID}/connect", retained.connect)
 	writer := sessionWriter{
 		cwd: opts.Cwd, version: opts.Version, projects: opts.Projects, sessions: opts.Sessions,
 		events: events, mutations: &sync.Mutex{},
+	}
+	if opts.PersistentPTY != nil {
+		writer.removeTerminals = retained.removeSessions
 	}
 	prompts := newPromptRuntime(opts.PromptContext, writer, opts.Transcript, opts.PromptResolver)
 	writer.removeRuns = prompts.removeSession
@@ -209,7 +240,7 @@ func New(opts Options) (*Server, error) {
 	return &Server{
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
-		sessionShell: sessionShell, terminals: terminals,
+		sessionShell: sessionShell, terminals: terminals, persistentPTY: opts.PersistentPTY,
 	}, nil
 }
 
@@ -266,7 +297,7 @@ func authorize(config auth.Config, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isTicketedNativePTYConnect(r) || config.AuthorizesBasic(r.Header.Get("Authorization"), firstFormValue(r.URL.RawQuery, "auth_token")) {
+		if isTicketedNativePTYConnect(r) || isTicketedPersistentPTYConnect(r) || config.AuthorizesBasic(r.Header.Get("Authorization"), firstFormValue(r.URL.RawQuery, "auth_token")) {
 			next.ServeHTTP(w, r)
 			return
 		}
