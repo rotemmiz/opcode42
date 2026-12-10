@@ -104,6 +104,8 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 		"sessionShell":          compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/sessionShell"),
 		"ptyCreate":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/ptyCreate"),
 		"ptyUpdate":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/ptyUpdate"),
+		"persistentPTYCreate":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/persistentPTYCreate"),
+		"persistentPTYUpdate":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/persistentPTYUpdate"),
 	}
 })
 
@@ -158,11 +160,18 @@ func readSessionWritePayload(r *http.Request, operation string) (map[string]any,
 			}
 		}
 	}
-	value, err = decodeSessionWriteValue(sessionWriteSchemas()[operation], value, "")
+	projected, err := decodeSessionWriteValue(sessionWriteSchemas()[operation], value, "")
 	if err != nil {
 		return nil, err
 	}
-	return value.(map[string]any), nil
+	result := projected.(map[string]any)
+	if operation == "persistentPTYUpdate" {
+		// A present null title clears the override; omission leaves it alone.
+		if title, present := value.(map[string]any)["title"]; present && title == nil {
+			result["title"] = nil
+		}
+	}
+	return result, nil
 }
 
 func decodeSessionWritePayload(value map[string]any, result any) *invalidRequestError {
@@ -429,6 +438,8 @@ func sessionWriteValidationError(schema *jsonschema.Schema, path string, err err
 			}
 		case *kind.Minimum:
 			return invalidSessionPayload(path, "Expected a value greater than or equal to "+issue.Want.RatString())
+		case *kind.ExclusiveMinimum:
+			return invalidSessionPayload(path, "Expected a value greater than "+issue.Want.RatString())
 		case *kind.Maximum:
 			return invalidSessionPayload(path, "Expected a value less than or equal to "+issue.Want.RatString())
 		}

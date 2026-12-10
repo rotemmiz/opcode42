@@ -156,6 +156,31 @@ jobs:
         with:
           version: "~> v2"
           args: release --snapshot --clean --skip=docker
+      - name: Verify packaged PTY helpers and licenses
+        run: |
+          python3 - <<'PYTHON'
+          import subprocess
+          import tarfile
+          import tempfile
+          from pathlib import Path
+
+          for platform in ("darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64"):
+              archive = Path("dist", f"opcode42_{platform}.tar.gz")
+              with tarfile.open(archive, "r:gz") as package:
+                  for name, mode in (("opcoded", 0o755), ("opencode-pty", 0o755), ("opencode-pty-LICENSE", 0o644)):
+                      members = [member for member in package.getmembers() if member.name == name]
+                      if len(members) != 1 or not members[0].isfile() or members[0].mode != mode:
+                          raise SystemExit(f"{archive}: expected a single regular {name} with mode {mode:o}")
+                  if platform == "linux_amd64":
+                      with tempfile.TemporaryDirectory() as directory:
+                          helper = Path(directory, "opencode-pty")
+                          with package.extractfile("opencode-pty") as executable:
+                              helper.write_bytes(executable.read())
+                          helper.chmod(0o755)
+                          version = subprocess.check_output([helper, "--version"], text=True).strip()
+                          if version != "opencode-pty 0.6.0 (protocol 9)":
+                              raise SystemExit(f"{archive}: unexpected helper version {version!r}")
+          PYTHON
       - name: Assert opcoded binary under 40MB
         run: |
           bin=$(find dist -type f -name opcoded | head -n1)

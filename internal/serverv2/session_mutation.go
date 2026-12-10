@@ -38,9 +38,21 @@ func (writer sessionWriter) remove(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var removed []string
 	err := writer.applyMutation(func() ([]session.V2MutationEvent, error) {
-		return writer.sessions.RemoveV2(r.Context(), id)
+		events, err := writer.sessions.RemoveV2(r.Context(), id)
+		if writer.removeTerminals != nil {
+			for _, event := range events {
+				if event.Type == "session.deleted" {
+					removed = append(removed, event.Data.SessionID)
+				}
+			}
+		}
+		return events, err
 	})
+	if err == nil && len(removed) > 0 {
+		writer.removeTerminals(removed)
+	}
 	writeMutationResult(w, r, id, err)
 }
 

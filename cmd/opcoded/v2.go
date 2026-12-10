@@ -68,6 +68,13 @@ func runV2(opts options) error {
 
 	stopping, stop := context.WithCancel(context.Background())
 	defer stop()
+	persistentPTY, err := nativePersistentPTY(stopping, dbPath)
+	if err != nil {
+		return err
+	}
+	if persistentPTY != nil {
+		defer persistentPTY.Close()
+	}
 	handler, err := serverv2.New(serverv2.Options{
 		Version:        version,
 		Auth:           authCfg,
@@ -82,6 +89,7 @@ func runV2(opts options) error {
 		PromptContext:  stopping,
 		PromptResolver: v2provider.New(catalog.NewLive(""), nil),
 		ShellStateDir:  filepath.Join(filepath.Dir(dbPath), "shell"),
+		PersistentPTY:  persistentPTY,
 	})
 	if err != nil {
 		return err

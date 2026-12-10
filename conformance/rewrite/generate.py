@@ -35,6 +35,13 @@ CANDIDATE_FIXTURES = {
     ),
     "v2_project_catalog_fixture.py": "project.list",
     "v2_pty_fixture.py": "pty.list pty.create pty.get pty.update pty.remove",
+    "v2_persistent_pty_fixture.py": (
+        "experimental.persistentPty.list experimental.persistentPty.create experimental.persistentPty.read "
+        "experimental.persistentPty.get experimental.persistentPty.update experimental.persistentPty.remove "
+        "experimental.persistentPty.snapshot experimental.persistentPty.connectToken "
+        "experimental.persistentPty.handoff experimental.persistentPty.shutdown"
+    ),
+    "capture_v2_persistent_restart.py": "experimental.persistentPty.connect",
     "v2_session_shell_fixture.py": "session.shell",
     "v2_shell_fixture.py": "shell.list shell.create shell.get shell.remove shell.output",
     "v2_session_reads_fixture.py": "session.list session.get session.active",
