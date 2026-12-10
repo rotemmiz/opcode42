@@ -1,12 +1,33 @@
 package tui
 
 import (
+	"image/color"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
+
+func TestNativeTerminalBackgroundReplyRespectsThemeLock(t *testing.T) {
+	original := NewV2(Config{URL: "http://127.0.0.1"})
+	t.Cleanup(original.Close)
+	if !original.termDark {
+		t.Fatal("expected the dark fallback before the terminal replies")
+	}
+	reply := tea.BackgroundColorMsg{Color: color.White}
+	updated, _ := original.Update(reply)
+	auto := updated.(Model)
+	if auto.termDark || auto.nativeTerminalDark || auto.themeName != "opcode42-light" {
+		t.Fatalf("light response left automatic theme %s (dark=%t)", auto.themeName, auto.termDark)
+	}
+	original.themeModeLocked = true
+	updated, _ = original.Update(reply)
+	locked := updated.(Model)
+	if !locked.termDark || locked.nativeTerminalDark || locked.themeName != "opcode42-dark" {
+		t.Fatalf("light response changed the locked theme %s (dark=%t)", locked.themeName, locked.termDark)
+	}
+}
 
 // Tests for plan 08f H7 (G.11 display-toggle palette entries + G.12 theme
 // mode/lock).
