@@ -635,10 +635,13 @@ func newModel(cfg Config, native bool) Model {
 			m.view.bgPulse = false
 		}
 	}
-	// Auto-pick light vs dark by terminal background — mirrors opencode's
-	// theme_mode_lock behaviour. Restore() will override with any pinned KV theme.
-	// cfg.Theme (--theme flag) wins over both auto-pick and KV.
-	m.termDark = lipgloss.HasDarkBackground(os.Stdin, os.Stdout)
+	// Native startup paints with the dark fallback while Bubble Tea requests
+	// the actual terminal background. A terminal that omits the reply can
+	// still display the first session immediately.
+	m.termDark = true
+	if !native {
+		m.termDark = lipgloss.HasDarkBackground(os.Stdin, os.Stdout)
+	}
 	m.nativeTerminalDark = m.termDark
 	defName := pickDefaultTheme(m.termDark)
 	if cfg.Theme != "" {
@@ -843,8 +846,14 @@ func (m Model) applyThemeForMode(name string, dark bool) Model {
 
 // Init kicks off the daemon health check.
 func (m Model) Init() tea.Cmd {
-	if m.native != nil {
-		return tea.Batch(readNativeStartupCmd(m.ctx, m.native, m.cfg), m.maybeKickAnim())
+	if m.nativeMode {
+		if m.native != nil {
+			return tea.Batch(readNativeStartupCmd(m.ctx, m.native, m.cfg), tea.RequestBackgroundColor, m.maybeKickAnim())
+		}
+		if m.modal == modalConnect && m.discoverCtx != nil {
+			return tea.Batch(startDiscoverCmd(m.discoverCtx), tea.RequestBackgroundColor, m.maybeKickAnim())
+		}
+		return tea.RequestBackgroundColor
 	}
 	if m.client == nil {
 		if m.modal == modalConnect && m.discoverCtx != nil {
@@ -892,6 +901,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		if m.nativeMode && msg.Color != nil {
+			m.nativeTerminalDark = msg.IsDark()
+			if !m.themeModeLocked && m.termDark != m.nativeTerminalDark {
+				m.termDark = m.nativeTerminalDark
+				return m.applyThemeForMode(m.themeName, m.termDark).rerenderFull(), nil
+			}
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
 		return m.applyWindowSize(msg)
 

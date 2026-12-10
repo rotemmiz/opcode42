@@ -125,6 +125,27 @@ observed in the host terminal stream. Each run is a small calibration sample.
 A failed journey makes the command exit nonzero. Its raw traces are retained
 for diagnosis and the summary includes completed journeys only.
 
+Run a separate resource capture with `--resources-only` to measure the client
+process trees. It attaches each client from a fresh profile to the same
+24-message transcript and records launch to its last visible marker. The
+sampler then measures a two-second idle window and a two-second streaming
+window with twelve resizes. CPU and RSS exclude the daemon and terminal driver.
+Run equal numbers of both client orders and keep each raw report.
+
+~~~sh
+python3 tools/tui-shots/capture-native-v2-latency.py /path/to/archive /path/to/opcode-tui /path/to/resources-first \
+  --resources-only --order opcode-first
+python3 tools/tui-shots/capture-native-v2-latency.py /path/to/archive /path/to/opcode-tui /path/to/resources-second \
+  --resources-only --order released-first
+python3 tools/tui-shots/compare-native-v2-latency.py /path/to/resources-{first,second}/latency.json
+~~~
+
+The comparator checks workload and binary identity and client-order balance.
+At ten or more pairs it adds an order-statistic interval for median paired
+ratios. Compare startup traces on both terminals that answer the background
+query and PTYs that leave it unanswered. Treat sampled CPU as a lower bound
+when short-lived child processes can escape observation.
+
 ## Native OpenTUI widget
 
 Run the widget fixture with Python, Pexpect, and the pinned release archive.
