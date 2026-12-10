@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const protocol = 9
@@ -72,19 +75,48 @@ func (m *Manager) Client(ctx context.Context, start bool) (*Client, error) {
 	if m.closed {
 		return nil, errors.New("PTY helper manager is closed")
 	}
-	if active := m.active; active != nil {
-		select {
-		case <-active.exited:
-			_ = active.owner.Close()
-			m.active = nil
-		default:
-			return active.client, nil
-		}
+	if active := m.current(); active != nil {
+		return active.client, nil
 	}
 	if !start {
 		return nil, nil
 	}
 	return m.start(ctx)
+}
+
+// current checks liveness while m.mu is held.
+func (m *Manager) current() *instance {
+	active := m.active
+	if active == nil {
+		return nil
+	}
+	select {
+	case <-active.exited:
+	default:
+		// An adopted helper has no local Wait handle. Inspect the owner
+		// connection without consuming a pending protocol response.
+		if !ownerDisconnected(active.owner) {
+			return active
+		}
+	}
+	_ = active.owner.Close()
+	m.active = nil
+	return nil
+}
+
+func ownerDisconnected(owner *Conn) bool {
+	socket := owner.socket.(*net.UnixConn)
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		return errors.Is(err, net.ErrClosed)
+	}
+	var disconnected bool
+	err = raw.Control(func(fd uintptr) {
+		var probe [1]byte
+		read, _, err := unix.Recvfrom(int(fd), probe[:], unix.MSG_DONTWAIT|unix.MSG_PEEK)
+		disconnected = (err == nil && read == 0) || errors.Is(err, unix.ECONNRESET) || errors.Is(err, unix.ENOTCONN)
+	})
+	return disconnected || errors.Is(err, net.ErrClosed)
 }
 
 func (m *Manager) start(ctx context.Context) (*Client, error) {
@@ -155,7 +187,7 @@ func waitRegistration(ctx context.Context, directory string, exited <-chan struc
 func (m *Manager) Adopt(ctx context.Context, handoff Handoff) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.active != nil {
+	if m.closed || m.current() != nil {
 		return errors.New("PTY helper manager cannot adopt another owner")
 	}
 	directory := filepath.Clean(handoff.Directory)
@@ -248,7 +280,8 @@ func privateOwnedPath(path string, kind os.FileMode) error {
 func (m *Manager) PrepareHandoff(ctx context.Context) (*Handoff, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.active == nil {
+	active := m.current()
+	if active == nil {
 		return nil, nil
 	}
 	var reply struct {
@@ -256,7 +289,6 @@ func (m *Manager) PrepareHandoff(ctx context.Context) (*Handoff, error) {
 		Ticket    string `json:"ticket"`
 		ExpiresAt int64  `json:"expires_at"`
 	}
-	active := m.active
 	if err := active.owner.Exchange(ctx, map[string]string{"op": "prepare_handoff"}, &reply); err != nil {
 		return nil, err
 	}
@@ -270,17 +302,18 @@ func (m *Manager) PrepareHandoff(ctx context.Context) (*Handoff, error) {
 func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.active == nil {
+	active := m.current()
+	if active == nil {
 		return nil
 	}
 	var reply struct{ Type string }
-	if err := m.active.owner.Exchange(ctx, map[string]string{"op": "shutdown"}, &reply); err != nil {
+	if err := active.owner.Exchange(ctx, map[string]string{"op": "shutdown"}, &reply); err != nil {
 		return err
 	}
 	if reply.Type != "ok" {
 		return errors.New("PTY helper rejected explicit shutdown")
 	}
-	_ = m.active.owner.Close()
+	_ = active.owner.Close()
 	m.active = nil
 	return nil
 }

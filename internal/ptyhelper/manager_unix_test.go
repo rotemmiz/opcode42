@@ -89,3 +89,61 @@ func TestPinnedHelperOwnership(t *testing.T) {
 		t.Fatal("explicit shutdown did not stop the helper")
 	}
 }
+
+func TestManagerRecoversAfterAdoptedHelperDies(t *testing.T) {
+	binary := os.Getenv("OPCODE42_TEST_PTY_HELPER")
+	if binary == "" {
+		t.Skip("set OPCODE42_TEST_PTY_HELPER to the verified opencode-pty 0.6.0 binary")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	root := filepath.Join(t.TempDir(), "helpers")
+	first, err := NewManager(binary, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(first.Close)
+	if _, err := first.Client(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	exited := first.active.exited
+	handoff, err := first.PrepareHandoff(ctx)
+	if err != nil || handoff == nil {
+		t.Fatalf("prepare handoff: %v", err)
+	}
+	reg, err := readRegistration(handoff.Directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewManager(binary, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(second.Close)
+	if err := second.Adopt(ctx, *handoff); err != nil {
+		t.Fatal(err)
+	}
+	first.Close()
+	old := second.active.client
+	child, err := os.FindProcess(reg.PID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-ctx.Done():
+		t.Fatal("helper did not exit")
+	}
+	if client, err := second.Client(ctx, false); client != nil || err != nil {
+		t.Fatalf("dead adopted instance was still active: %v", err)
+	}
+	if replacement, err := second.Client(ctx, true); err != nil || replacement == nil || replacement == old {
+		t.Fatalf("start helper after adopted instance died: %v", err)
+	}
+	if err := second.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
