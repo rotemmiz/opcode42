@@ -49,7 +49,8 @@ def latency(report, role):
 def compare(paths):
     parsers = {"latency": latency, "client resources and seeded-history startup": resources}
     provenance = ("oracle", "host", "archive_sha256", "release_executable_sha256", "opcode_tui_sha256",
-                  "binary_sha256", "paced_workload_sha256", "resize_dimensions_rows_cols")
+                  "binary_sha256", "decoder_sha256", "paced_workload_sha256", "scripted_chunk_delays_ms",
+                  "resize_dimensions_rows_cols")
     baseline = None
     pairs = []
     digests = set()
