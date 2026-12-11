@@ -22,7 +22,7 @@ from capture_tui_bootstrap import (
 )
 from v2_daemon import select_daemon
 from v2_fixture import initialize_workspace
-from v2_workspace_fixture import start_workspace_fixture
+from v2_workspace_fixture import DIRTY_BASE, DIRTY_TEXT, start_workspace_fixture
 
 
 def capture(output, run, executable, url, directory, name, extra_args, keys):
@@ -209,7 +209,7 @@ Screenshot native-form-settled.png''')
         return {"form_answer": settled["answer"], "permission_owner_checked": True}
 
 
-def workspace_review(output, root, executable, binary, settings):
+def workspace_review(output, root, executable, binary, settings, *, working_tree_only=False):
     fixture = {}
     with ExitStack() as stack:
         port, _ = start_workspace_fixture(stack, server, binary, settings, root, output, fixture)
@@ -217,11 +217,19 @@ def workspace_review(output, root, executable, binary, settings):
         directory = Path(workspace["directory"])
         session = workspace["session_id"]
         path = f"/api/session/{session}"
-        capture(output, root / "workspace-client", executable, f"http://127.0.0.1:{port}", directory,
-                "native-workspace", ["--session", session], '''Type "/diff"
+        working_tree = '''Type "/diff"
 Enter
 Sleep 600ms
-Screenshot native-working-diff.png
+Screenshot native-working-diff.png'''
+        if working_tree_only:
+            capture(output, root / "workspace-client", executable, f"http://127.0.0.1:{port}", directory,
+                    "native-workspace", ["--session", session], working_tree)
+            assert_rendered(output / "native-workspace.ascii", workspace["dirty_file"],
+                            DIRTY_BASE.strip(), DIRTY_TEXT.strip())
+            assert (directory / workspace["dirty_file"]).read_text() == DIRTY_TEXT
+            return {"working_tree_diff_rendered": True, "workspace_edit_preserved": workspace["dirty_file"]}
+        capture(output, root / "workspace-client", executable, f"http://127.0.0.1:{port}", directory,
+                "native-workspace", ["--session", session], working_tree + '''
 Escape
 Type "/review-fixture"
 Enter
@@ -450,6 +458,8 @@ def main():
     parser.add_argument("output", type=Path)
     workflows = parser.add_mutually_exclusive_group()
     workflows.add_argument("--only-workspace-picker", action="store_true")
+    workflows.add_argument("--only-working-tree", action="store_true",
+                           help="capture a linked worktree diff without editing the checkout")
     workflows.add_argument("--only-prompt-controls", action="store_true")
     workflows.add_argument("--only-decisions", action="store_true",
                            help="capture permission and form replies without other terminal workflows")
@@ -465,14 +475,16 @@ def main():
         executable = root / "opcode-tui"
         subprocess.run(["go", "build", "-o", str(executable), "./cmd/opcode-tui"], cwd=REPO, check=True)
         result = {}
-        run_all = not (options.only_workspace_picker or options.only_prompt_controls or options.only_decisions)
+        run_all = not (options.only_workspace_picker or options.only_working_tree
+                       or options.only_prompt_controls or options.only_decisions)
         if run_all:
             attach(output, root, executable, daemon.binary, daemon.settings)
             result.update(prompts(output, root, executable, daemon.binary, daemon.settings))
         if run_all or options.only_decisions:
             result.update(decisions(output, root, executable, daemon.binary, daemon.settings))
-        if run_all:
-            result.update(workspace_review(output, root, executable, daemon.binary, daemon.settings))
+        if run_all or options.only_working_tree:
+            result.update(workspace_review(output, root, executable, daemon.binary, daemon.settings,
+                                           working_tree_only=options.only_working_tree))
         if run_all or options.only_workspace_picker:
             result.update(workspace_switch(output, root, executable, daemon.binary, daemon.settings))
         if run_all or options.only_prompt_controls:

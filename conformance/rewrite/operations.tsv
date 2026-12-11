@@ -194,9 +194,9 @@ v2.4.5	skill.list	GET	/api/skill	Tools	standard	200,400,401,404				v2-listener-p
 v2.4.5	vcs.get	GET	/api/vcs	Workspace	standard	200,400,401,404			v2_vcs_metadata_fixture.py	v2-native-opt-in
 v2.4.5	vcs.base	GET	/api/vcs/base	Workspace	standard	200,400,401,404,503			v2_vcs_metadata_fixture.py	v2-native-opt-in
 v2.4.5	vcs.branch.list	GET	/api/vcs/branch	Workspace	standard	200,400,401,404			v2_vcs_metadata_fixture.py	v2-native-opt-in
-v2.4.5	vcs.diff	GET	/api/vcs/diff	Workspace	standard	200,400,401,404,503				v2-listener-pending
+v2.4.5	vcs.diff	GET	/api/vcs/diff	Workspace	standard	200,400,401,404,503			v2_vcs_changes_fixture.py	v2-native-opt-in
 v2.4.5	vcs.init	POST	/api/vcs/init	Workspace	standard	204,400,401,404,409,501,503				v2-listener-pending
-v2.4.5	vcs.status	GET	/api/vcs/status	Workspace	standard	200,400,401,404				v2-listener-pending
+v2.4.5	vcs.status	GET	/api/vcs/status	Workspace	standard	200,400,401,404			v2_vcs_changes_fixture.py	v2-native-opt-in
 v2.4.5	websearch.query	POST	/api/websearch	Tools	standard	200,400,401,404,503				v2-listener-pending
 v2.4.5	websearch.providers	GET	/api/websearch/provider	Tools	standard	200,400,401,404,503				v2-listener-pending
 v2.4.5	worktree.remove	DELETE	/api/worktree	Workspace	standard	204,400,401,404				v2-listener-pending
