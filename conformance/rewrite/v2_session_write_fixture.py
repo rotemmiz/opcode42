@@ -298,6 +298,22 @@ def collect(daemon, state):
             payload["location"] = {"directory": str(directory)}
         return payload
 
+    selection_id = "ses_write_selection"
+    selection_path = f"{SESSION}/{selection_id}"
+    changed_model = {"id": "selected", "providerID": "fixture-provider"}
+    selected = {"agent": "plan", "model": {**changed_model, "variant": "default"}, "viewed": 20}
+
+    def read_selection(label, port):
+        row = payload_data(request(port, selection_path, BASIC)) or {}
+        record(label, {"agent": row.get("agent"), "model": row.get("model"), "viewed": row.get("time", {}).get("viewed")},
+               selected)
+        history = payload_data(request(port, f"{selection_path}/message?order=asc", BASIC)) or []
+        projected = [{key: value for key, value in entry.items() if key not in ("id", "time")} for entry in history]
+        record(f"{label}-transcript", data(projected), data([
+            {"type": "agent-switched", "agent": "plan", "previous": "build"},
+            {"type": "model-switched", "model": changed_model, "previous": MODEL},
+        ]))
+
     with server(daemon, state, workspace, env) as (port, pid, discovery):
         ready("startup", pid, discovery)
         record("startup-location", request(port, LOCATION, BASIC),
@@ -540,6 +556,23 @@ def collect(daemon, state):
                    missing(session_id))
         messages("conflicts-did-not-alter-original-history", port, IMPORT_ID, rows)
 
+        selection_info = {**source, "id": selection_id, "agent": "build", "model": MODEL,
+                          "time": {"created": 10, "updated": 20, "idle": 20}}
+        check(post(port, IMPORT, transfer(selection_info, []))["status"] == 200,
+              "selection fixture", "unable to import starting state")
+        no_content = {"status": 204, "media_type": None}
+        for label, endpoint, selection_payload in (
+            ("agent", "agent", {"agent": "plan"}),
+            ("agent-retry", "agent", {"agent": "plan"}),
+            ("model", "model", {"model": changed_model}),
+            ("model-retry", "model", {"model": {**changed_model, "variant": "default"}}),
+            ("view-fractional", "view", {"idle": 20.9}),
+            ("view-stale", "view", {"idle": 19}),
+        ):
+            record(f"select-{label}", post(port, f"{selection_path}/{endpoint}", selection_payload), no_content)
+        record("select-agent-missing-field", post(port, f"{selection_path}/agent", {}), invalid("Missing key", "agent"))
+        read_selection("selection-after-mutations", port)
+
         secondary = state / "secondary daemon"
         secondary_env = isolated_environment(secondary)
         secondary_workspace, _, _, _, _, _, _ = prepare(secondary, secondary_env)
@@ -557,6 +590,7 @@ def collect(daemon, state):
     with server(daemon, state, workspace, env) as (port, restarted_pid, discovery):
         ready("restart", restarted_pid, discovery)
         check(restarted_pid != pid, "restart", "discovery reported the original PID")
+        read_selection("restart-selection-restored", port)
         detail("restart-parent-detail", port, CREATE_ID, expected_parent, parent_result)
         detail("restart-child-detail", port, child_id, expected_child, child_result)
         detail("restart-empty-title-detail", port, "ses", empty_title, empty_result)

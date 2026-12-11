@@ -1935,6 +1935,19 @@
       "additionalProperties": false,
       "$comment": "title,metadata,permissions,archived"
     },
+    "selectAgent": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/Agent.ID"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "additionalProperties": false,
+      "$comment": "agent"
+    },
     "selectModel": {
       "type": "object",
       "properties": {

@@ -21,6 +21,18 @@ func (writer sessionWriter) update(w http.ResponseWriter, r *http.Request) {
 	writeMutationResult(w, r, id, err)
 }
 
+func (writer sessionWriter) selectAgent(w http.ResponseWriter, r *http.Request) {
+	var payload struct{ Agent string }
+	id, ok := sessionPathID(w, r)
+	if !ok || !decodeMutation(w, r, "selectAgent", &payload) {
+		return
+	}
+	err := writer.applyMutation(func() ([]session.V2MutationEvent, error) {
+		return writer.sessions.SelectV2Agent(r.Context(), id, payload.Agent)
+	})
+	writeMutationResult(w, r, id, err)
+}
+
 func (writer sessionWriter) selectModel(w http.ResponseWriter, r *http.Request) {
 	var payload struct{ Model writeModel }
 	id, ok := sessionPathID(w, r)

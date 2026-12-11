@@ -39,10 +39,11 @@ type V2ModelRef struct {
 
 // V2MutationData is the projected payload for a durable session change.
 type V2MutationData struct {
-	SessionID   string          `json:"sessionID"`
+	SessionID   string          `json:"sessionID,omitempty"`
 	Title       *string         `json:"title,omitempty"`
 	Model       *V2ModelRef     `json:"model,omitempty"`
-	Previous    *V2ModelRef     `json:"previous,omitempty"`
+	Agent       *string         `json:"agent,omitempty"`
+	Previous    any             `json:"previous,omitempty"`
 	Idle        *float64        `json:"idle,omitempty"`
 	Metadata    json.RawMessage `json:"metadata,omitempty"`
 	Permissions json.RawMessage `json:"permissions,omitempty"`

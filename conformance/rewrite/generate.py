@@ -27,6 +27,7 @@ OWNERS = {group: team for team, groups in GROUPS.items() for group in groups.spl
 # These runners compare the Go listener with the release. A listed operation
 # has live candidate coverage and may still have open release cases.
 CANDIDATE_FIXTURES = {
+    "../../android/e2e/v2_fixture.py": "agent.list model.list model.default provider.list",
     "v2_bootstrap_fixture.py": "server.info location.get",
     "v2_pairing_fixture.py": "server.pair server.connect",
     "v2_decision_fixture.py": (
@@ -50,7 +51,7 @@ CANDIDATE_FIXTURES = {
     "v2_shell_fixture.py": "shell.list shell.create shell.get shell.remove shell.output",
     "v2_session_reads_fixture.py": "session.list session.get session.active",
     "v2_transcript_history_fixture.py": "session.message.list session.message.get",
-    "v2_session_write_fixture.py": "session.create experimental.session.import",
+    "v2_session_write_fixture.py": "session.create experimental.session.import session.switchAgent session.switchModel session.view",
     "v2_event_bootstrap_fixture.py": "event.subscribe session.update session.remove",
     "v2_prompt_admission_fixture.py": (
         "session.prompt session.inbox.list session.inbox.update session.inbox.cancel "
