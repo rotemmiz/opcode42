@@ -171,7 +171,7 @@ v2.4.5	session.inbox.cancel	DELETE	/api/session/{sessionID}/inbox/{inboxID}	Sess
 v2.4.5	session.inbox.update	PATCH	/api/session/{sessionID}/inbox/{inboxID}	Sessions	standard	204,400,401,404,409		fixtures/v2-crash-restart-v2.4.5.json	v2_prompt_admission_fixture.py	v2-native-opt-in
 v2.4.5	session.interrupt	POST	/api/session/{sessionID}/interrupt	Sessions	standard	200,400,401,404			v2_prompt_admission_fixture.py	v2-native-opt-in
 v2.4.5	session.message.list	GET	/api/session/{sessionID}/message	Sessions	standard	200,400,401,404,500		fixtures/v2-crash-restart-v2.4.5.json	v2_transcript_history_fixture.py	v2-native-opt-in
-v2.4.5	session.message.get	GET	/api/session/{sessionID}/message/{messageID}	Sessions	standard	200,400,401,404				v2-listener-pending
+v2.4.5	session.message.get	GET	/api/session/{sessionID}/message/{messageID}	Sessions	standard	200,400,401,404			v2_transcript_history_fixture.py	v2-native-opt-in
 v2.4.5	session.switchModel	POST	/api/session/{sessionID}/model	Sessions	standard	204,400,401,404				v2-listener-pending
 v2.4.5	session.move	POST	/api/session/{sessionID}/move	Sessions	standard	204,400,401,404				v2-listener-pending
 v2.4.5	session.permission.list	GET	/api/session/{sessionID}/permission	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in

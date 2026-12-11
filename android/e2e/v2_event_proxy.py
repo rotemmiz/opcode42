@@ -19,13 +19,15 @@ CONNECTION_HEADERS = {"connection", "keep-alive", "proxy-connection", "transfer-
 @contextmanager
 def event_proxy(upstream_port, password, evidence, tool_frames=None, drop_ack_for=None):
     authorization = "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode()
+    shell_session = drop_ack_for.split("/")[-2] if drop_ack_for else None
+    shell_message_id = None
     lock = Lock()
     streams = set()
     state = {"paused": False, "opened": 0, "closed": 0, "rejected": 0}
 
-    def record(action):
+    def record(action, **fields):
         with evidence.open("a", encoding="utf-8") as log:
-            log.write(json.dumps({"action": action, "monotonic": time.monotonic(), **state}) + "\n")
+            log.write(json.dumps({"action": action, "monotonic": time.monotonic(), **state, **fields}) + "\n")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -63,6 +65,7 @@ def event_proxy(upstream_port, password, evidence, tool_frames=None, drop_ack_fo
             self.json_response(200, result)
 
         def forward(self):
+            nonlocal shell_message_id
             path = urlsplit(self.path).path
             if path == CONTROL or path.startswith(CONTROL + "/"):
                 self.control(path)
@@ -86,14 +89,15 @@ def event_proxy(upstream_port, password, evidence, tool_frames=None, drop_ack_fo
                 response = connection.getresponse()
                 if self.command == "POST" and path == drop_ack_for and response.status == 204:
                     with lock:
-                        record("ack-dropped")
+                        shell_message_id = json.loads(body)["id"]
+                        record("ack-dropped", message_id=shell_message_id)
                     self.close_connection = True
                     return
-                if drop_ack_for and self.command == "GET" and response.status == 200:
-                    message_prefix = drop_ack_for.rsplit("/", 1)[0] + "/message/"
-                    if path.startswith(message_prefix):
-                        with lock:
-                            record("durable-message-read")
+                if shell_session is not None and self.command == "GET" and response.status == 200:
+                    with lock:
+                        expected = f"/api/session/{shell_session}/message/{shell_message_id}"
+                        if shell_message_id is not None and path == expected:
+                            record("durable-message-read", message_id=shell_message_id)
                 self.send_response(response.status)
                 for name, value in response.getheaders():
                     if name.lower() not in CONNECTION_HEADERS:
@@ -104,12 +108,19 @@ def event_proxy(upstream_port, password, evidence, tool_frames=None, drop_ack_fo
                         state["opened"] += 1
                         record("opened")
                     while line := response.readline():
-                        if tool_frames is not None and line.startswith(b"data: "):
+                        if (tool_frames is not None or shell_session is not None) and line.startswith(b"data: "):
                             try:
                                 event = json.loads(line[6:])
                             except ValueError:
                                 event = {}
-                            if isinstance(event, dict) and str(event.get("type")).startswith("session.tool."):
+                            if shell_session is not None and isinstance(event, dict):
+                                data = event.get("data")
+                                if isinstance(data, dict) and data.get("sessionID") == shell_session:
+                                    # Keep the stream connected while forcing durable readback of the shell.
+                                    with lock:
+                                        record("shell-event-withheld")
+                                    continue
+                            if tool_frames is not None and isinstance(event, dict) and str(event.get("type")).startswith("session.tool."):
                                 location = event.get("location")
                                 if isinstance(location, dict) and "directory" in location:
                                     location["directory"] = "/fixture/events-project"

@@ -27,10 +27,11 @@ func NewStore(db *storage.DB) *Store { return &Store{db: db} }
 
 // Filter selects a page in ascending or descending insertion order.
 type Filter struct {
-	Order  string
-	Type   string
-	Limit  int
-	Anchor *Anchor
+	MessageID string
+	Order     string
+	Type      string
+	Limit     int
+	Anchor    *Anchor
 }
 
 // Anchor identifies the exclusive boundary for the next or previous page.
@@ -190,6 +191,10 @@ func (s *Store) List(ctx context.Context, sessionID string, filter Filter) ([]En
 	}
 	where := "WHERE session_id = ?"
 	args := []any{sessionID}
+	if filter.MessageID != "" {
+		where += " AND id = ?"
+		args = append(args, filter.MessageID)
+	}
 	if filter.Anchor != nil {
 		where += " AND sequence " + comparison + " (SELECT sequence FROM session_transcript WHERE id = ? AND session_id = ?)"
 		args = append(args, filter.Anchor.ID, sessionID)

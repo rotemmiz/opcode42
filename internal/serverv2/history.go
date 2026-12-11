@@ -7,8 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/rotemmiz/opcode42/internal/transcript"
 )
@@ -150,17 +154,10 @@ func sessionHistoryHandler(store *transcript.Store, prompts *promptRuntime) http
 		}
 		page := historyPage{Data: make([]json.RawMessage, 0, len(entries))}
 		for _, entry := range entries {
-			raw := entry.Native
-			if entry.Legacy != nil {
-				var err error
-				raw, err = transcript.ProjectLegacy(*entry.Legacy, entry.LegacyPartTimes)
-				if err != nil {
-					writeUnexpected(w, r, fmt.Errorf("project transcript entry %q: %w", entry.ID, err))
-					return
-				}
-			}
-			if entry.Type == "assistant" && entry.ID == live.messageID && live.text != "" {
-				raw = overlayLivePromptText(raw, live)
+			raw, err := projectHistoryEntry(entry, live)
+			if err != nil {
+				writeUnexpected(w, r, err)
+				return
 			}
 			page.Data = append(page.Data, raw)
 		}
@@ -170,6 +167,60 @@ func sessionHistoryHandler(store *transcript.Store, prompts *promptRuntime) http
 		}
 		writeJSON(w, http.StatusOK, page)
 	}
+}
+
+func sessionMessageHandler(store *transcript.Store, prompts *promptRuntime) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sessionID, ok := sessionPathID(w, r)
+		if !ok {
+			return
+		}
+		messageID, err := url.PathUnescape(chi.URLParam(r, "messageID"))
+		if err != nil || !utf8.ValidString(messageID) {
+			notFound(w, r)
+			return
+		}
+		if !strings.HasPrefix(messageID, "msg_") {
+			writeJSON(w, http.StatusBadRequest, invalidRequest("Params", "messageID", `Expected a string starting with "msg_"`))
+			return
+		}
+		live := prompts.liveText(sessionID)
+		entries, err := store.List(r.Context(), sessionID, transcript.Filter{MessageID: messageID, Limit: 1})
+		switch {
+		case errors.Is(err, transcript.ErrSessionNotFound):
+			writeSessionNotFound(w, sessionID)
+		case err != nil:
+			writeUnexpected(w, r, err)
+		case len(entries) == 0:
+			writeJSON(w, http.StatusNotFound, struct {
+				apiError
+				SessionID string `json:"sessionID"`
+				MessageID string `json:"messageID"`
+			}{apiError{Tag: "MessageNotFoundError", Message: "Message not found: " + messageID}, sessionID, messageID})
+		default:
+			raw, err := projectHistoryEntry(entries[0], live)
+			if err != nil {
+				writeUnexpected(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, dataResponse[json.RawMessage]{Data: raw})
+		}
+	}
+}
+
+func projectHistoryEntry(entry transcript.Entry, live livePromptText) (json.RawMessage, error) {
+	raw := entry.Native
+	if entry.Legacy != nil {
+		var err error
+		raw, err = transcript.ProjectLegacy(*entry.Legacy, entry.LegacyPartTimes)
+		if err != nil {
+			return nil, fmt.Errorf("project transcript entry %q: %w", entry.ID, err)
+		}
+	}
+	if entry.Type == "assistant" && entry.ID == live.messageID && live.text != "" {
+		raw = overlayLivePromptText(raw, live)
+	}
+	return raw, nil
 }
 
 func writeInvalidHistoryCursor(w http.ResponseWriter, message string) {

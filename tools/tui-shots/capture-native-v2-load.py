@@ -323,10 +323,17 @@ def prove_shell_ack(output, directory, executable, decoder, port, fixture, badge
             term.capture("shell-ack-recovered")
             term.send(b"\r")
             term.wait("prompt composer remains empty", lambda: "Reply, or / for commands" in term.screen)
-    shell_events = [json.loads(line)["action"] for line in events.read_text().splitlines()]
+    records = [json.loads(line) for line in events.read_text().splitlines()]
+    shell_events = [entry["action"] for entry in records]
     assert shell_events.count("ack-dropped") == 1 and shell_events.count("durable-message-read") == 1, shell_events
+    assert "shell-event-withheld" in shell_events, shell_events
+    assert shell_events.count("opened") == 1, shell_events
+    dropped = shell_events.index("ack-dropped")
+    recovered = shell_events.index("durable-message-read")
+    assert dropped < recovered and records[dropped]["message_id"] == records[recovered]["message_id"], records
     assert marker.read_text() == "once"
-    return {"session": session, "dropped_acknowledgments": 1, "durable_message_reads": 1, "filesystem_writes": 1}
+    return {"session": session, "dropped_acknowledgments": 1, "durable_message_reads": 1, "filesystem_writes": 1,
+            "shell_events_withheld": shell_events.count("shell-event-withheld")}
 
 
 def prove_shell(output, directory, executable, decoder, port, badge):

@@ -267,6 +267,7 @@ func New(opts Options) (*Server, error) {
 	mux.Post("/api/session/{sessionID}/view", writer.view)
 	mux.Delete("/api/session/{sessionID}", writer.remove)
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
+	mux.Get("/api/session/{sessionID}/message/{messageID}", sessionMessageHandler(opts.Transcript, prompts))
 	return &Server{
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
