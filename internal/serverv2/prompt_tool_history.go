@@ -71,11 +71,7 @@ func modelToolParts(span assistantSpan) (call, result llm.ContentPart, ok bool) 
 	return call, result, true
 }
 
-func combineSteeringBatch(messages []llm.ModelMessage, batchSize int, synthetic map[int]bool) []llm.ModelMessage {
-	last := len(messages) - 1
-	for last >= 0 && messages[last].Role != llm.RoleUser {
-		last--
-	}
+func combineSteeringBatch(messages []llm.ModelMessage, last, batchSize int, synthetic map[int]bool) []llm.ModelMessage {
 	first := last - batchSize + 1
 	if first < 0 {
 		return messages

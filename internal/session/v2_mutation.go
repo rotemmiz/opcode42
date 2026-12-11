@@ -39,19 +39,20 @@ type V2ModelRef struct {
 
 // V2MutationData is the projected payload for a durable session change.
 type V2MutationData struct {
-	SessionID          string          `json:"sessionID,omitempty"`
-	ParentID           string          `json:"parentID,omitempty"`
-	Boundary           *V2ForkBoundary `json:"boundary,omitempty"`
-	InstructionEntries json.RawMessage `json:"instructionEntries,omitempty"`
-	Title              *string         `json:"title,omitempty"`
-	Model              *V2ModelRef     `json:"model,omitempty"`
-	Agent              *string         `json:"agent,omitempty"`
-	Previous           any             `json:"previous,omitempty"`
-	Idle               *float64        `json:"idle,omitempty"`
-	Metadata           json.RawMessage `json:"metadata,omitempty"`
-	Permissions        json.RawMessage `json:"permissions,omitempty"`
-	Revert             json.RawMessage `json:"revert,omitempty"`
-	To                 string          `json:"to,omitempty"`
+	SessionID          string            `json:"sessionID,omitempty"`
+	ParentID           string            `json:"parentID,omitempty"`
+	Boundary           *V2ForkBoundary   `json:"boundary,omitempty"`
+	Instructions       map[string]string `json:"instructions,omitempty"`
+	InstructionEntries json.RawMessage   `json:"instructionEntries,omitempty"`
+	Title              *string           `json:"title,omitempty"`
+	Model              *V2ModelRef       `json:"model,omitempty"`
+	Agent              *string           `json:"agent,omitempty"`
+	Previous           any               `json:"previous,omitempty"`
+	Idle               *float64          `json:"idle,omitempty"`
+	Metadata           json.RawMessage   `json:"metadata,omitempty"`
+	Permissions        json.RawMessage   `json:"permissions,omitempty"`
+	Revert             json.RawMessage   `json:"revert,omitempty"`
+	To                 string            `json:"to,omitempty"`
 }
 
 // An older daemon can import into a migrated database during a rollback without

@@ -58,6 +58,10 @@ CANDIDATE_FIXTURES = {
     "v2_session_write_fixture.py": (
         "session.create session.fork experimental.session.import session.switchAgent session.switchModel session.view"
     ),
+    "v2_instruction_fixture.py": (
+        "experimental.session.instructions.entry.list experimental.session.instructions.entry.put "
+        "experimental.session.instructions.entry.remove"
+    ),
     "v2_event_bootstrap_fixture.py": "event.subscribe session.update session.remove",
     "v2_prompt_admission_fixture.py": (
         "session.prompt session.inbox.list session.inbox.update session.inbox.cancel "

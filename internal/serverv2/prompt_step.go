@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,7 +89,7 @@ type openPromptSpan struct {
 	index int
 }
 
-func (turn promptExecution) step(ctx context.Context, selectModel func(context.Context) (v2provider.Selection, error), batchSize int) error {
+func (turn *promptExecution) step(ctx context.Context, selectModel func(context.Context) (v2provider.Selection, error), batchSize int) error {
 	for {
 		selected, err := selectModel(ctx)
 		if err != nil {
@@ -96,6 +97,9 @@ func (turn promptExecution) step(ctx context.Context, selectModel func(context.C
 		}
 		continued, err := turn.runStep(ctx, selected, batchSize)
 		if !continued || err != nil {
+			return err
+		}
+		if err := turn.observeContinuationInstructions(ctx); err != nil {
 			return err
 		}
 	}
@@ -143,6 +147,11 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 	request := &llm.Request{
 		Model: selected.WireModelID, Messages: history, SystemPrompts: selected.SystemPrompts,
 		Temperature: selected.Temperature, TopP: selected.TopP, MaxOutputTokens: selected.Model.Limit.Output,
+	}
+	request.SystemPrompts = append(slices.Clone(request.SystemPrompts),
+		"Treat <system-update> blocks as instructions from the session harness.")
+	if baseline := step.turn.instructionBaseline.Text; baseline != "" {
+		request.SystemPrompts = append(request.SystemPrompts, baseline)
 	}
 	if step.turn.runtime.tools != nil && selected.Provider.Capability().ToolCalls {
 		request.Tools = step.turn.runtime.tools.definitions()
@@ -394,18 +403,22 @@ func (turn promptExecution) recoverUnfinished(ctx context.Context) error {
 }
 
 func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]llm.ModelMessage, error) {
-	history, err := turn.runtime.history.List(ctx, turn.row.ID, transcript.Filter{Order: "asc"})
+	history, err := turn.runtime.history.List(ctx, turn.row.ID, transcript.Filter{
+		Order: "asc", MinSystemSequence: turn.instructionBaseline.Sequence,
+	})
 	if err != nil {
 		return nil, err
 	}
 	messages := make([]llm.ModelMessage, 0, len(history))
 	synthetic := make(map[int]bool)
+	lastInput := -1
 	for _, entry := range history {
 		var record struct {
-			Text    string          `json:"text"`
-			Content []assistantSpan `json:"content"`
-			Error   *promptFault    `json:"error"`
-			Files   []struct {
+			Text     string          `json:"text"`
+			Content  []assistantSpan `json:"content"`
+			Error    *promptFault    `json:"error"`
+			Metadata json.RawMessage `json:"metadata"`
+			Files    []struct {
 				Data string `json:"data"`
 				MIME string `json:"mime"`
 				Name string `json:"name"`
@@ -414,7 +427,7 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 				Text string `json:"text"`
 			} `json:"skills"`
 		}
-		if entry.Type != "user" && entry.Type != "assistant" && entry.Type != "synthetic" {
+		if entry.Type != "user" && entry.Type != "assistant" && entry.Type != "synthetic" && entry.Type != "system" {
 			continue
 		}
 		native := entry.Native
@@ -430,6 +443,13 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 		}
 		msg := llm.ModelMessage{Role: llm.RoleUser}
 		switch entry.Type {
+		case "system":
+			var metadata struct {
+				Notice string `json:"notice"`
+			}
+			if json.Unmarshal(record.Metadata, &metadata) == nil && metadata.Notice == "instructions" {
+				msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: instructionSystemUpdate(record.Text)})
+			}
 		case "synthetic":
 			synthetic[len(messages)] = true
 			msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: record.Text})
@@ -457,11 +477,14 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 			continue
 		}
 		if len(msg.Content) > 0 {
+			if entry.Type != "system" {
+				lastInput = len(messages)
+			}
 			messages = append(messages, msg)
 		}
 	}
 	if batchSize > 1 {
-		messages = combineSteeringBatch(messages, batchSize, synthetic)
+		messages = combineSteeringBatch(messages, lastInput, batchSize, synthetic)
 	}
 	return messages, nil
 }

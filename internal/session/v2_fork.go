@@ -120,6 +120,14 @@ func (s *Store) ForkV2(ctx context.Context, sourceID string, before *string) (V2
 	if !inserted {
 		return V2ForkResult{}, nativeSessionConflict(row.ID)
 	}
+	entriesSnapshot, instructions, err := forkV2Instructions(ctx, tx, sourceID, row.ID)
+	if err != nil {
+		return V2ForkResult{}, err
+	}
+	instructionEntries, err := json.Marshal(entriesSnapshot)
+	if err != nil {
+		return V2ForkResult{}, err
+	}
 	var lastCopiedSequence int64
 	for _, entry := range entries[:end] {
 		record, err := forkV2Record(entry, messageIDs)
@@ -136,7 +144,8 @@ func (s *Store) ForkV2(ctx context.Context, sourceID string, before *string) (V2
 	event := V2MutationEvent{
 		ID: eventID, Type: "session.forked", Created: now, Version: 2,
 		Data: V2MutationData{
-			SessionID: row.ID, ParentID: sourceID, Boundary: &boundary, InstructionEntries: json.RawMessage(`[]`),
+			SessionID: row.ID, ParentID: sourceID, Boundary: &boundary,
+			Instructions: instructions, InstructionEntries: instructionEntries,
 		},
 	}
 	// Copied rows reserve sequence slots through the boundary, including skipped active rows.

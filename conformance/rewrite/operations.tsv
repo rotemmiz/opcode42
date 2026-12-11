@@ -84,9 +84,9 @@ v2.4.5	experimental.push.settings.set	PUT	/api/experimental/push/settings	Extend
 v2.4.5	experimental.session.import	POST	/api/experimental/session/import	Sessions	experimental	200,400,401,404,409			v2_session_write_fixture.py	v2-native-opt-in
 v2.4.5	experimental.session.stats	GET	/api/experimental/session/stats	Sessions	experimental	200,400,401				v2-listener-pending
 v2.4.5	experimental.session.export	GET	/api/experimental/session/{sessionID}/export	Sessions	experimental	200,400,401,404,500			../../android/e2e/v2_fixture.py	v2-native-opt-in
-v2.4.5	experimental.session.instructions.entry.list	GET	/api/experimental/session/{sessionID}/instructions/entries	Sessions	experimental	200,400,401,404				v2-listener-pending
-v2.4.5	experimental.session.instructions.entry.remove	DELETE	/api/experimental/session/{sessionID}/instructions/entries/{key}	Sessions	experimental	204,400,401,404				v2-listener-pending
-v2.4.5	experimental.session.instructions.entry.put	PUT	/api/experimental/session/{sessionID}/instructions/entries/{key}	Sessions	experimental	204,400,401,404,413				v2-listener-pending
+v2.4.5	experimental.session.instructions.entry.list	GET	/api/experimental/session/{sessionID}/instructions/entries	Sessions	experimental	200,400,401,404			v2_instruction_fixture.py	v2-native-opt-in
+v2.4.5	experimental.session.instructions.entry.remove	DELETE	/api/experimental/session/{sessionID}/instructions/entries/{key}	Sessions	experimental	204,400,401,404			v2_instruction_fixture.py	v2-native-opt-in
+v2.4.5	experimental.session.instructions.entry.put	PUT	/api/experimental/session/{sessionID}/instructions/entries/{key}	Sessions	experimental	204,400,401,404,413			v2_instruction_fixture.py	v2-native-opt-in
 v2.4.5	experimental.session.log	GET	/api/experimental/session/{sessionID}/log	Sessions	experimental	200,400,401,404				v2-listener-pending
 v2.4.5	experimental.session.skill	POST	/api/experimental/session/{sessionID}/skill	Sessions	experimental	204,400,401,404,409,502				v2-listener-pending
 v2.4.5	experimental.persistentPty.list	GET	/api/experimental/session/{sessionID}/terminal	Terminal	experimental	200,400,401,503		fixtures/v2-persistent-restart-v2.4.5.json	v2_persistent_pty_fixture.py	v2-native-opt-in

@@ -23,6 +23,7 @@ type wireEvent struct {
 	ID       string           `json:"id"`
 	Created  int64            `json:"created,omitempty"`
 	Type     string           `json:"type"`
+	Metadata map[string]any   `json:"metadata,omitempty"`
 	Location *sessionLocation `json:"location,omitempty"`
 	Data     any              `json:"data"`
 	Durable  *eventSequence   `json:"durable,omitempty"`

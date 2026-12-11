@@ -32,6 +32,8 @@ type Filter struct {
 	Type      string
 	Limit     int
 	Anchor    *Anchor
+	// MinSystemSequence excludes system messages already folded into a model baseline.
+	MinSystemSequence int64
 }
 
 // Anchor identifies the exclusive boundary for the next or previous page.
@@ -252,6 +254,11 @@ func ListInTx(ctx context.Context, tx *sql.Tx, sessionID string, filter Filter) 
 	if filter.Type != "" {
 		where += " AND type = ?"
 		args = append(args, filter.Type)
+	}
+	if filter.MinSystemSequence > 0 {
+		where += ` AND (type != 'system' OR COALESCE((SELECT event_sequence FROM session_transcript_event_sequence
+			WHERE message_id = session_transcript.id), 0) >= ?)`
+		args = append(args, filter.MinSystemSequence)
 	}
 	limit := filter.Limit
 	if limit <= 0 {

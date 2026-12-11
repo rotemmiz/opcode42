@@ -290,9 +290,10 @@ func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run
 }
 
 type promptExecution struct {
-	runtime  *promptRuntime
-	row      session.ReadRow
-	runState *promptRun
+	runtime             *promptRuntime
+	row                 session.ReadRow
+	runState            *promptRun
+	instructionBaseline session.V2InstructionBaseline
 }
 
 func (turn promptExecution) directory() string {
@@ -302,7 +303,7 @@ func (turn promptExecution) directory() string {
 	return turn.runtime.writer.cwd
 }
 
-func (turn promptExecution) run(ctx context.Context, mode promptWake) error {
+func (turn *promptExecution) run(ctx context.Context, mode promptWake) error {
 	if err := turn.recoverUnfinished(ctx); err != nil {
 		return err
 	}
@@ -315,14 +316,14 @@ func (turn promptExecution) run(ctx context.Context, mode promptWake) error {
 		return err
 	}
 	for ctx.Err() == nil {
-		delivery, err := turn.deliver(ctx, mode)
+		delivery, err := turn.deliver(ctx, mode, true)
 		if err != nil || delivery == "" {
 			return err
 		}
 		batchSize := 1
 		if delivery == inboxSteer {
 			for {
-				next, err := turn.deliver(ctx, wakeSteer)
+				next, err := turn.deliver(ctx, wakeSteer, false)
 				if err != nil {
 					return err
 				}
@@ -363,7 +364,7 @@ func (turn promptExecution) modelSelector() func(context.Context) (v2provider.Se
 	}
 }
 
-func (turn promptExecution) deliver(ctx context.Context, mode promptWake) (string, error) {
+func (turn *promptExecution) deliver(ctx context.Context, mode promptWake, startsStep bool) (string, error) {
 	writer := turn.runtime.writer
 	defer writer.lockMutations()()
 	if !turn.current() {
@@ -376,6 +377,11 @@ func (turn promptExecution) deliver(ctx context.Context, mode promptWake) (strin
 	item, found := nextInboxItem(items, mode)
 	if !found {
 		return "", nil
+	}
+	if startsStep {
+		if err := turn.observeInstructions(ctx); err != nil {
+			return "", err
+		}
 	}
 	var record map[string]any
 	if err := json.Unmarshal(item.Payload, &record); err != nil {

@@ -164,3 +164,37 @@ func TestV2RevertPersistsAndTrimsTranscriptAtomically(t *testing.T) {
 		t.Fatalf("legacy rows after commit: messages %d, parts %d, error %v", messages, parts, err)
 	}
 }
+
+func TestV2RevertAtUnnumberedMessageResetsInstructionBaseline(t *testing.T) {
+	ctx := t.Context()
+	store := openV2WriteTestStore(t, filepath.Join(t.TempDir(), "sessions.db"))
+	seedV2WriteTestProjects(t, store)
+	other := v2WriteTestRow("ses_other")
+	if _, err := store.ImportV2(ctx, other, []json.RawMessage{
+		json.RawMessage(`{"id":"msg_other","type":"idle","time":{"created":1},"outcome":"succeeded"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	target := v2WriteTestRow("ses_rewind_instructions")
+	if _, err := store.ImportV2(ctx, target, nil); err != nil {
+		t.Fatal(err)
+	}
+	legacy := message.NewStore(store.db)
+	if err := legacy.PutMessage(ctx, message.Info{User: &message.UserMessage{
+		ID: "msg_old", SessionID: target.ID, Role: message.RoleUser,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, update, err := store.ObserveV2Instructions(ctx, target.ID); err != nil || update == nil || update.Sequence != 1 {
+		t.Fatalf("initial observation: %+v, %v", update, err)
+	}
+	if _, err := store.SetV2Revert(ctx, target.ID, json.RawMessage(`{"messageID":"msg_old"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CommitV2Revert(ctx, target.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, update, err := store.ObserveV2Instructions(ctx, target.ID); err != nil || update == nil || !update.Initial {
+		t.Fatalf("observation after revert: %+v, %v", update, err)
+	}
+}

@@ -68,6 +68,13 @@ func commitV2Revert(ctx context.Context, tx *sql.Tx, sessionID string) ([]V2Muta
 	if err != nil {
 		return nil, err
 	}
+	// Older transcript rows have no aggregate sequence. Reset their observed
+	// state when the cut cannot be compared in the same sequence space.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_v2_instruction_state WHERE session_id = ?
+		AND through_seq >= COALESCE((SELECT event_sequence FROM session_transcript_event_sequence WHERE message_id = ?), 1)`,
+		sessionID, id); err != nil {
+		return nil, fmt.Errorf("rewind V2 instructions: %w", err)
+	}
 	// Deleting legacy messages also cascades to their parts and transcript entries.
 	if _, err := tx.ExecContext(ctx, `
 			DELETE FROM message WHERE id IN (
