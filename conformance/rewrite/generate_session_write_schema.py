@@ -76,6 +76,7 @@ def generate():
     include("viewSession", request("/api/session/{sessionID}/view"))
     include("command", request("/api/session/{sessionID}/command"))
     include("prompt", request("/api/session/{sessionID}/prompt"))
+    include("revertStage", request("/api/session/{sessionID}/revert/stage"))
     include("delivery", request("/api/session/{sessionID}/inbox/{inboxID}", "patch"))
     include("formCreate", request("/api/session/{sessionID}/form"))
     include("formReply", request("/api/session/{sessionID}/form/{formID}/reply"))

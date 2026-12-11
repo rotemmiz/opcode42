@@ -187,22 +187,22 @@ jobs:
           name: v2-vcs-changes
           path: ${{ runner.temp }}/v2-vcs-changes-evidence.json
           if-no-files-found: ignore
-      - name: Compare Go workspace diffs and transfer with pinned OpenCode V2
+      - name: Compare Go workspace review and revert with pinned OpenCode V2
         run: |
-          results="$RUNNER_TEMP/v2-workspace-transfer"
+          results="$RUNNER_TEMP/v2-workspace"
           mkdir -p "$results/stock" "$results/go"
           python3 -B android/e2e/v2_fixture.py \
             "$RUNNER_TEMP/opencode-restart-v2.tar.gz" "$results/stock" \
-            --profile workspace --verify-workspace-transfer
+            --profile workspace --verify-workspace
           python3 -B android/e2e/v2_fixture.py \
             "$RUNNER_TEMP/opcoded-v2-bootstrap" "$results/go" \
-            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" --profile workspace --verify-workspace-transfer
-      - name: Upload V2 workspace transfer evidence
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" --profile workspace --verify-workspace
+      - name: Upload V2 workspace evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v2-workspace-transfer
-          path: ${{ runner.temp }}/v2-workspace-transfer/*/workspace-evidence.json
+          name: v2-workspace
+          path: ${{ runner.temp }}/v2-workspace/*/workspace-evidence.json
           if-no-files-found: ignore
       - name: Compare Go session creation and import with pinned OpenCode V2
         run: |

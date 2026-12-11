@@ -113,7 +113,11 @@ func (writer sessionWriter) publishMutations(events []session.V2MutationEvent) {
 		if event.ID == "" {
 			event.ID = id.Ascending(id.Event)
 		}
-		writer.events.publishSessionID(event.ID, event.Type, event.Sequence, event.Version, "", event.Data, event.Data.SessionID, event.Created)
+		directory := ""
+		if event.Type == "session.revert.staged" || event.Type == "session.revert.cleared" {
+			directory = event.Directory
+		}
+		writer.events.publishSessionID(event.ID, event.Type, event.Sequence, event.Version, directory, event.Data, event.Data.SessionID, event.Created)
 		if event.Type == "session.deleted" && writer.removeDecisions != nil {
 			writer.removeDecisions(event.Data.SessionID, event.Directory)
 		}

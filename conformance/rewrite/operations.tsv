@@ -179,9 +179,9 @@ v2.4.5	session.permission.create	POST	/api/session/{sessionID}/permission	Sessio
 v2.4.5	session.permission.get	GET	/api/session/{sessionID}/permission/{requestID}	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
 v2.4.5	session.permission.reply	POST	/api/session/{sessionID}/permission/{requestID}/reply	Sessions	standard	204,400,401,404		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
 v2.4.5	session.prompt	POST	/api/session/{sessionID}/prompt	Sessions	standard	200,400,401,404,409,502		fixtures/v2-crash-restart-v2.4.5.json	v2_prompt_admission_fixture.py	v2-native-opt-in
-v2.4.5	session.revert.clear	DELETE	/api/session/{sessionID}/revert	Sessions	standard	204,400,401,404,409,500				v2-listener-pending
-v2.4.5	session.revert.commit	POST	/api/session/{sessionID}/revert/commit	Sessions	standard	204,400,401,404,409				v2-listener-pending
-v2.4.5	session.revert.stage	POST	/api/session/{sessionID}/revert/stage	Sessions	standard	200,400,401,404,409,500				v2-listener-pending
+v2.4.5	session.revert.clear	DELETE	/api/session/{sessionID}/revert	Sessions	standard	204,400,401,404,409,500			../../android/e2e/v2_fixture.py	v2-native-opt-in
+v2.4.5	session.revert.commit	POST	/api/session/{sessionID}/revert/commit	Sessions	standard	204,400,401,404,409			../../android/e2e/v2_fixture.py	v2-native-opt-in
+v2.4.5	session.revert.stage	POST	/api/session/{sessionID}/revert/stage	Sessions	standard	200,400,401,404,409,500			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	session.shell	POST	/api/session/{sessionID}/shell	Sessions	standard	204,400,401,404,409,503			v2_session_shell_fixture.py	v2-native-opt-in
 v2.4.5	session.synthetic	POST	/api/session/{sessionID}/synthetic	Sessions	standard	200,400,401,404,409				v2-listener-pending
 v2.4.5	session.view	POST	/api/session/{sessionID}/view	Sessions	standard	204,400,401,404			v2_session_write_fixture.py	v2-native-opt-in

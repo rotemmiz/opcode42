@@ -57,7 +57,10 @@ func (s *Store) EnqueueV2Command(ctx context.Context, item InboxItem, agent stri
 		return nil, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var events []V2MutationEvent
+	events, err := commitV2Revert(ctx, tx, item.SessionID)
+	if err != nil {
+		return nil, 0, err
+	}
 	if agent != "" {
 		updates, err := selectV2Agent(ctx, tx, item.SessionID, agent)
 		if err != nil {

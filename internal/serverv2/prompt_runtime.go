@@ -445,6 +445,13 @@ func (turn promptExecution) commitVersion(ctx context.Context, kind string, vers
 	if !turn.current() {
 		return session.ErrNotFound
 	}
+	if change.Started != nil && turn.row.Native != nil && len(turn.row.Native.Revert) != 0 {
+		events, err := writer.sessions.CommitV2Revert(ctx, turn.row.ID)
+		if err != nil {
+			return err
+		}
+		writer.publishMutations(events)
+	}
 	seq, err := writer.sessions.CommitV2TurnEvent(ctx, turn.row.ID, change)
 	if err != nil {
 		return err

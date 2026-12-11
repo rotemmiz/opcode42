@@ -47,6 +47,8 @@ type V2MutationData struct {
 	Idle        *float64        `json:"idle,omitempty"`
 	Metadata    json.RawMessage `json:"metadata,omitempty"`
 	Permissions json.RawMessage `json:"permissions,omitempty"`
+	Revert      json.RawMessage `json:"revert,omitempty"`
+	To          string          `json:"to,omitempty"`
 }
 
 // An older daemon can import into a migrated database during a rollback without

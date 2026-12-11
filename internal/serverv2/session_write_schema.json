@@ -2131,6 +2131,29 @@
       "additionalProperties": false,
       "$comment": "id,text,files,agents,skills,metadata,delivery,resume"
     },
+    "revertStage": {
+      "type": "object",
+      "properties": {
+        "messageID": {
+          "$ref": "#/$defs/Session.Message.ID"
+        },
+        "files": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "messageID"
+      ],
+      "additionalProperties": false,
+      "$comment": "messageID,files"
+    },
     "delivery": {
       "type": "object",
       "properties": {

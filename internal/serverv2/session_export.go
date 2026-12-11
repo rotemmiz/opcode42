@@ -109,6 +109,19 @@ func sanitizeExportInfo(info *sessionReadInfo) {
 		info.Title = &title
 	}
 	info.Location.Directory = "/" + exportRedaction(info.Location.Directory, "session-directory", info.ID)
+	if len(info.Revert) != 0 {
+		var staged sessionRevert
+		if err := json.Unmarshal(info.Revert, &staged); err == nil {
+			for i := range staged.Files {
+				file := &staged.Files[i]
+				file.File = exportRedaction(file.File, "revert-file", strconv.Itoa(i))
+				file.Patch = exportRedaction(file.Patch, "revert-patch", strconv.Itoa(i))
+			}
+			info.Revert, _ = json.Marshal(staged)
+		} else {
+			info.Revert = nil
+		}
+	}
 	var metadata map[string]json.RawMessage
 	if json.Unmarshal(info.Metadata, &metadata) == nil && len(metadata) > 0 {
 		info.Metadata, _ = json.Marshal(exportRedactionMarker("session-metadata", info.ID))

@@ -273,6 +273,10 @@ func New(opts Options) (*Server, error) {
 	mux.Post("/api/session/{sessionID}/model", writer.selectModel)
 	mux.Post("/api/session/{sessionID}/view", writer.view)
 	mux.Delete("/api/session/{sessionID}", writer.remove)
+	reverts := revertRoutes{writer: writer, history: opts.Transcript, prompts: prompts, state: opts.SnapshotDir}
+	mux.Post("/api/session/{sessionID}/revert/stage", reverts.stage)
+	mux.Delete("/api/session/{sessionID}/revert", reverts.clear)
+	mux.Post("/api/session/{sessionID}/revert/commit", reverts.commit)
 	mux.Get("/api/session/{sessionID}/diff", sessionDiffHandler(opts.Sessions, opts.Transcript, prompts, opts.SnapshotDir, opts.Cwd))
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
 	mux.Get("/api/session/{sessionID}/message/{messageID}", sessionMessageHandler(opts.Transcript, prompts))

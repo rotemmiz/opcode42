@@ -527,15 +527,12 @@ def main():
     )
     parser.add_argument("--lan-address", type=lan_address,
                         help="explicit LAN address for the lan profile, or 127.0.0.1 for host-only verification")
-    workspace = parser.add_mutually_exclusive_group()
-    workspace.add_argument("--verify-workspace", action="store_true", help="Run the workspace recipe on the host without a device")
-    workspace.add_argument("--verify-workspace-transfer", action="store_true", help="Verify workspace changes and transcript transfer on the host")
+    parser.add_argument("--verify-workspace", action="store_true", help="Run the workspace recipe on the host without a device")
     args = parser.parse_args()
     if (args.profile == "lan") != bool(args.lan_address):
         parser.error("--profile lan and --lan-address must be used together")
-    verify_workspace = args.verify_workspace or args.verify_workspace_transfer
-    if verify_workspace and args.profile != "workspace":
-        parser.error("workspace verification requires --profile workspace")
+    if args.verify_workspace and args.profile != "workspace":
+        parser.error("--verify-workspace requires --profile workspace")
     signal.signal(signal.SIGTERM, stop)
     output = args.output.resolve()
     with tempfile.TemporaryDirectory(prefix="opcode42-android-v2-") as directory, contextlib.ExitStack() as stack:
@@ -576,10 +573,9 @@ def main():
                 stack, binary, config, state, output, fixture, profile=args.profile,
             )
         (output / "v2-fixture.json").write_text(json.dumps(fixture, indent=2) + "\n")
-        if verify_workspace:
-            verify_workspace_fixture(primary, secondary, output, fixture, through_transfer=args.verify_workspace_transfer)
-            lane = "Workspace transfer" if args.verify_workspace_transfer else "Workspace"
-            print(f"{lane} verification passed. See {output / 'workspace-evidence.json'}.")
+        if args.verify_workspace:
+            verify_workspace_fixture(primary, secondary, output, fixture)
+            print(f"Workspace verification passed. See {output / 'workspace-evidence.json'}.")
             return
         descriptor, ready = tempfile.mkstemp(prefix="connections.", dir=output)
         with os.fdopen(descriptor, "w") as stream:

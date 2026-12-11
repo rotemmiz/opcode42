@@ -228,11 +228,14 @@ func (checkout snapshotCheckout) files(ctx context.Context, from, to string) ([]
 	return slices.DeleteFunc(splitSnapshotPaths([]byte(names)), func(path string) bool { return ignored[path] }), nil
 }
 
-func (checkout snapshotCheckout) diff(ctx context.Context, from, to string, lines int64) ([]vcsFileDiff, error) {
+func (checkout snapshotCheckout) diff(ctx context.Context, from, to string, lines int64, paths ...string) ([]vcsFileDiff, error) {
 	if !vcsGitObjectID.MatchString(from) || !vcsGitObjectID.MatchString(to) || checkout.repo == "" {
 		return nil, errors.New("missing snapshot objects")
 	}
 	args := []string{"--raw", "--src-prefix=a/", "--dst-prefix=b/", from + "^{tree}", to + "^{tree}", "--"}
+	for _, path := range paths {
+		args = append(args, ":(literal)"+path)
+	}
 	metadata, patch, capped, err := vcsReadGitPatch(ctx, checkout.repo, nil, lines, false, args...)
 	if err != nil {
 		return nil, err

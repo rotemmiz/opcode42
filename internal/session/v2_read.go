@@ -30,6 +30,7 @@ type NativeFields struct {
 	Variant      *string
 	Metadata     json.RawMessage
 	Permissions  json.RawMessage
+	Revert       json.RawMessage
 	Outcome      *string
 	Created      *float64
 	Busy         *float64
@@ -64,8 +65,10 @@ const selectV2Columns = `SELECT id, project_id, slug, directory, path, parent_id
 	cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write,
 	session.time_created, time_updated, session.time_archived, agent, model_id, provider_id,
 	native.title_present, native.model_variant, native.metadata, native.permissions,
-	native.outcome, native.time_created, native.time_busy, native.time_idle, native.time_viewed, native.time_archived
-	FROM session LEFT JOIN session_v2_fields AS native ON native.session_id = session.id`
+	native.outcome, native.time_created, native.time_busy, native.time_idle, native.time_viewed, native.time_archived,
+	staged.revert
+	FROM session LEFT JOIN session_v2_fields AS native ON native.session_id = session.id
+	LEFT JOIN session_v2_revert AS staged ON staged.session_id = session.id`
 
 // GetV2 returns the persisted session by ID, or ErrNotFound.
 func (s *Store) GetV2(ctx context.Context, id string) (ReadRow, error) {
@@ -161,7 +164,7 @@ func scanV2(s scanner) (ReadRow, error) {
 	var row ReadRow
 	var path, parent, agent, model, provider sql.NullString
 	var present sql.NullBool
-	var metadata, permissions []byte
+	var metadata, permissions, revert []byte
 	var native NativeFields
 	err := s.Scan(
 		&row.ID, &row.ProjectID, &row.Slug, &row.Directory, &path, &parent,
@@ -170,7 +173,7 @@ func scanV2(s scanner) (ReadRow, error) {
 		&row.Tokens.Cache.Read, &row.Tokens.Cache.Write,
 		&row.Time.Created, &row.Time.Updated, &row.Time.Archived, &agent, &model, &provider,
 		&present, &native.Variant, &metadata, &permissions, &native.Outcome,
-		&native.Created, &native.Busy, &native.Idle, &native.Viewed, &native.Archived,
+		&native.Created, &native.Busy, &native.Idle, &native.Viewed, &native.Archived, &revert,
 	)
 	if err != nil {
 		return ReadRow{}, err
@@ -178,9 +181,9 @@ func scanV2(s scanner) (ReadRow, error) {
 	row.Path, row.ParentID, row.Agent = path.String, parent.String, agent.String
 	row.ModelID, row.ProviderID = model.String, provider.String
 	row.HasAgent, row.HasModel = agent.Valid, model.Valid && provider.Valid
-	if present.Valid {
-		native.TitlePresent = present.Bool
-		native.Metadata, native.Permissions = metadata, permissions
+	if present.Valid || revert != nil {
+		native.TitlePresent = !present.Valid || present.Bool
+		native.Metadata, native.Permissions, native.Revert = metadata, permissions, revert
 		row.Native = &native
 	}
 	return row, nil
