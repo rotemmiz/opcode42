@@ -45,18 +45,20 @@ type permissionAgent struct {
 	hidden bool
 }
 
-func readConfiguredPermission(directory string, row session.ReadRow, requestedAgent *string) (configuredPermission, error) {
-	documents, err := config.LoadDocuments(directory)
-	if err != nil {
-		return configuredPermission{}, err
-	}
+type permissionConfig struct {
+	agents           map[string]permissionAgent
+	common, policies []permissionRule
+	defaultAgent     string
+}
+
+func loadPermissionConfig(documents []map[string]any) (permissionConfig, error) {
 	agents := builtinPermissionAgents()
 	var common, policies []permissionRule
 	var defaultAgent string
 	for _, document := range documents {
 		rules, err := documentPermissionRules(document, "permissions")
 		if err != nil {
-			return configuredPermission{}, err
+			return permissionConfig{}, err
 		}
 		common = append(common, rules...)
 		if value, ok := document["default_agent"].(string); ok {
@@ -66,7 +68,7 @@ func readConfiguredPermission(directory string, row session.ReadRow, requestedAg
 		for name, value := range entries {
 			entry, ok := value.(map[string]any)
 			if !ok {
-				return configuredPermission{}, fmt.Errorf("invalid V2 agent configuration for %q", name)
+				return permissionConfig{}, fmt.Errorf("invalid V2 agent configuration for %q", name)
 			}
 			if disabled, _ := entry["disabled"].(bool); disabled {
 				delete(agents, name)
@@ -84,7 +86,7 @@ func readConfiguredPermission(directory string, row session.ReadRow, requestedAg
 			}
 			rules, err := documentPermissionRules(entry, "permissions")
 			if err != nil {
-				return configuredPermission{}, fmt.Errorf("agent %q: %w", name, err)
+				return permissionConfig{}, fmt.Errorf("agent %q: %w", name, err)
 			}
 			agent.rules = append(agent.rules, rules...)
 			agents[name] = agent
@@ -95,30 +97,41 @@ func readConfiguredPermission(directory string, row session.ReadRow, requestedAg
 	for i := len(documents) - 1; i >= 0; i-- {
 		rules, err := documentPermissionRules(documents[i], "policies")
 		if err != nil {
-			return configuredPermission{}, err
+			return permissionConfig{}, err
 		}
 		policies = append(policies, rules...)
 	}
-	selected, configured := selectPermissionAgent(agents, defaultAgent, row, requestedAgent)
-	var rules []permissionRule
-	if configured {
-		// Built-in defaults precede the global rules, which in turn precede
-		// any per-agent customization. The agent stores those two sets split
-		// by the number of its built-in rules.
-		builtin := builtinPermissionAgents()[selected]
-		defaultCount := len(builtin.rules)
-		if defaultCount == 0 {
-			defaultCount = len(defaultPermissionRules())
-		}
-		agent := agents[selected]
-		split := min(defaultCount, len(agent.rules))
-		rules = append(rules, agent.rules[:split]...)
-		rules = append(rules, common...)
-		rules = append(rules, agent.rules[split:]...)
-	} else {
-		rules = []permissionRule{{"*", "*", permissionDeny}}
+	return permissionConfig{agents: agents, common: common, policies: policies, defaultAgent: defaultAgent}, nil
+}
+
+func (cfg permissionConfig) agentRules(name string, configured bool) []permissionRule {
+	if !configured {
+		return []permissionRule{{"*", "*", permissionDeny}}
 	}
+	// Global rules go between an agent's built-in rules and its own overrides.
+	defaultCount := len(builtinPermissionAgents()[name].rules)
+	if defaultCount == 0 {
+		defaultCount = len(defaultPermissionRules())
+	}
+	agent := cfg.agents[name]
+	split := min(defaultCount, len(agent.rules))
+	rules := append(slices.Clone(agent.rules[:split]), cfg.common...)
+	rules = append(rules, agent.rules[split:]...)
 	expandPermissionHome(rules)
+	return rules
+}
+
+func readConfiguredPermission(directory string, row session.ReadRow, requestedAgent *string) (configuredPermission, error) {
+	documents, err := config.LoadDocuments(directory)
+	if err != nil {
+		return configuredPermission{}, err
+	}
+	cfg, err := loadPermissionConfig(documents)
+	if err != nil {
+		return configuredPermission{}, err
+	}
+	selected, configured := selectPermissionAgent(cfg.agents, cfg.defaultAgent, row, requestedAgent)
+	rules := cfg.agentRules(selected, configured)
 	if row.Native != nil && len(row.Native.Permissions) != 0 {
 		var sessionRules []permissionRule
 		if err := json.Unmarshal(row.Native.Permissions, &sessionRules); err != nil {
@@ -126,7 +139,7 @@ func readConfiguredPermission(directory string, row session.ReadRow, requestedAg
 		}
 		rules = append(rules, sessionRules...)
 	}
-	return configuredPermission{rules: rules, policies: policies}, nil
+	return configuredPermission{rules: rules, policies: cfg.policies}, nil
 }
 
 func selectPermissionAgent(agents map[string]permissionAgent, defaultAgent string, row session.ReadRow, requested *string) (string, bool) {

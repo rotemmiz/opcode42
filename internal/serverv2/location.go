@@ -42,7 +42,7 @@ type locationNotFound struct {
 	Message  string            `json:"message"`
 }
 
-func locationHandler(cwd string, catalog *project.Catalog) http.HandlerFunc {
+func locationHandler(cwd string, catalog *project.Catalog, events *eventFeed) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		directory := normalizeRequestedDirectory(requestDirectory(r, cwd))
 		localPath := resolveLocationPath(cwd, directory)
@@ -66,11 +66,15 @@ func locationHandler(cwd string, catalog *project.Catalog) http.HandlerFunc {
 			}
 			_ = dir.Close()
 			found := resolveLocationProject(r.Context(), worktree.Resolve(localPath))
-			if err := catalog.Discover(r.Context(), project.Discovered{
+			updated, err := catalog.Discover(r.Context(), project.Discovered{
 				ID: found.ID, Directory: found.Directory, Canonical: found.Canonical, VCS: found.VCS,
-			}); err != nil {
+			})
+			if err != nil {
 				writeUnexpected(w, r, err)
 				return
+			}
+			if updated != nil {
+				events.publishVolatile("project.updated", localPath, *updated)
 			}
 			writeJSON(w, http.StatusOK, locationInfo{Directory: directory, Project: found})
 		}

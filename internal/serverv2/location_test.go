@@ -1,6 +1,7 @@
 package serverv2
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -60,7 +61,7 @@ func TestLocationReturnsCheckoutPathsAndFilesystemErrors(t *testing.T) {
 	if got := locationID("", "/sample/markerless"); got != "33fc87a8d7207bfed8c8e4c56fae4ba0b6f7ee68" {
 		t.Fatalf("directory ID = %q", got)
 	}
-	handler := locationHandler(root, testProjectCatalog(t))
+	handler := locationHandler(root, testProjectCatalog(t), newEventFeed(nil))
 	for _, tc := range []struct {
 		name, query, requested, project string
 		status                          int
@@ -114,6 +115,45 @@ func TestLocationReturnsCheckoutPathsAndFilesystemErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLocationPublishesProjectDiscovery(t *testing.T) {
+	cwd := worktree.Resolve(t.TempDir())
+	catalog := testProjectCatalog(t)
+	events := newEventFeed(nil)
+	subscriber := events.subscribe(eventFilter{"project.updated": {}})
+	defer events.unsubscribe(subscriber)
+	handler := locationHandler(cwd, catalog, events)
+	for range 2 {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/location", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("lookup status = %d: %s", w.Code, w.Body)
+		}
+	}
+	projects, err := catalog.List(t.Context(), false)
+	if err != nil || len(projects) != 1 {
+		t.Fatalf("expected one saved project, got %v (%v)", projects, err)
+	}
+	if len(subscriber.frames) != 1 {
+		t.Fatalf("expected one discovery event, got %d", len(subscriber.frames))
+	}
+	frame := bytes.TrimSpace(bytes.TrimPrefix(<-subscriber.frames, []byte("data: ")))
+	var event struct {
+		Type     string
+		Location *sessionLocation
+		Data     json.RawMessage
+	}
+	if err := json.Unmarshal(frame, &event); err != nil || event.Type != "project.updated" || event.Location == nil || event.Location.Directory != cwd {
+		t.Fatalf("invalid discovery event: %s (%v)", frame, err)
+	}
+	want, err := json.Marshal(projects[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(event.Data, want) {
+		t.Fatalf("event project = %s, want %s", event.Data, want)
 	}
 }
 

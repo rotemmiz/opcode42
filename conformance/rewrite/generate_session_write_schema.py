@@ -71,6 +71,8 @@ def generate():
     include("create", create)
     include("import", imported)
     include("update", request("/api/session/{sessionID}", "patch"))
+    include("selectModel", request("/api/session/{sessionID}/model"))
+    include("viewSession", request("/api/session/{sessionID}/view"))
     include("prompt", request("/api/session/{sessionID}/prompt"))
     include("delivery", request("/api/session/{sessionID}/inbox/{inboxID}", "patch"))
     include("formCreate", request("/api/session/{sessionID}/form"))

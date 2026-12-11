@@ -301,13 +301,9 @@ func (turn promptExecution) run(ctx context.Context, mode promptWake) error {
 	if turn.runtime.resolver == nil {
 		return errors.New("no model provider is configured")
 	}
-	variant := ""
-	if turn.row.Native != nil && turn.row.Native.Variant != nil {
-		variant = *turn.row.Native.Variant
-	}
-	selection, err := turn.runtime.resolver.Resolve(ctx, turn.directory(), turn.row.Agent, turn.row.ProviderID,
-		turn.row.ModelID, variant)
-	if err != nil {
+	selectModel := turn.modelSelector()
+	// Validate the first selection before consuming an inbox item.
+	if _, err := selectModel(ctx); err != nil {
 		return err
 	}
 	for ctx.Err() == nil {
@@ -328,11 +324,35 @@ func (turn promptExecution) run(ctx context.Context, mode promptWake) error {
 				batchSize++
 			}
 		}
-		if err := turn.step(ctx, selection, batchSize); err != nil {
+		if err := turn.step(ctx, selectModel, batchSize); err != nil {
 			return err
 		}
 	}
 	return ctx.Err()
+}
+
+// Resolve the current selection before each provider call. The adapter can be
+// reused until the user changes the active agent, model, or variant.
+func (turn promptExecution) modelSelector() func(context.Context) (v2provider.Selection, error) {
+	type modelKey struct{ agent, provider, model, variant string }
+	var last modelKey
+	var selection v2provider.Selection
+	return func(ctx context.Context) (v2provider.Selection, error) {
+		row, err := turn.runtime.writer.sessions.GetV2(ctx, turn.row.ID)
+		if err != nil {
+			return v2provider.Selection{}, err
+		}
+		key := modelKey{agent: row.Agent, provider: row.ProviderID, model: row.ModelID}
+		if row.Native != nil && row.Native.Variant != nil {
+			key.variant = *row.Native.Variant
+		}
+		if selection.Provider != nil && key == last {
+			return selection, nil
+		}
+		selection, err = turn.runtime.resolver.Resolve(ctx, turn.directory(), key.agent, key.provider, key.model, key.variant)
+		last = key
+		return selection, err
+	}
 }
 
 func (turn promptExecution) deliver(ctx context.Context, mode promptWake) (string, error) {

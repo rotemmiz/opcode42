@@ -20,6 +20,7 @@ type V2Patch struct {
 
 // V2MutationEvent is returned to the native handler after its projection commits.
 type V2MutationEvent struct {
+	ID       string
 	Type     string
 	Created  int64
 	Sequence int64
@@ -29,10 +30,20 @@ type V2MutationEvent struct {
 	Directory string
 }
 
+// V2ModelRef identifies a configured model and an optional requested variant.
+type V2ModelRef struct {
+	ID         string  `json:"id"`
+	ProviderID string  `json:"providerID"`
+	Variant    *string `json:"variant,omitempty"`
+}
+
 // V2MutationData is the projected payload for a durable session change.
 type V2MutationData struct {
 	SessionID   string          `json:"sessionID"`
 	Title       *string         `json:"title,omitempty"`
+	Model       *V2ModelRef     `json:"model,omitempty"`
+	Previous    *V2ModelRef     `json:"previous,omitempty"`
+	Idle        *float64        `json:"idle,omitempty"`
 	Metadata    json.RawMessage `json:"metadata,omitempty"`
 	Permissions json.RawMessage `json:"permissions,omitempty"`
 }

@@ -1,8 +1,8 @@
 oracle	operation_id	method	path	owner	scope	declared_responses	declared_auth	oracle_fixtures	candidate_fixtures	opcode_binding
-v2.4.5	agent.list	GET	/api/agent	Tools	standard	200,400,401,404				v2-listener-pending
+v2.4.5	agent.list	GET	/api/agent	Tools	standard	200,400,401,404			capture_released_web.py	v2-native-opt-in
 v2.4.5	agent.get	GET	/api/agent/{agentID}	Tools	standard	200,400,401,404				v2-listener-pending
 v2.4.5	command.list	GET	/api/command	Tools	standard	200,400,401,404				v2-listener-pending
-v2.4.5	config.get	GET	/api/config	Core	standard	200,400,401,404				v2-listener-pending
+v2.4.5	config.get	GET	/api/config	Core	standard	200,400,401,404			capture_released_web.py	v2-native-opt-in
 v2.4.5	config.shells	GET	/api/config/shell	Core	standard	200,400,401,404				v2-listener-pending
 v2.4.5	credential.list	GET	/api/credential	Providers	standard	200,400,401				v2-listener-pending
 v2.4.5	credential.create	POST	/api/credential	Providers	standard	200,400,401,409				v2-listener-pending
@@ -122,7 +122,7 @@ v2.4.5	location.get	GET	/api/location	Core	standard	200,400,401,404			v2_bootstr
 v2.4.5	location.reload	POST	/api/location/reload	Core	standard	204,400,401,503				v2-listener-pending
 v2.4.5	mcp.list	GET	/api/mcp	Tools	standard	200,400,401,404				v2-listener-pending
 v2.4.5	mcp.resource.catalog	GET	/api/mcp/resource	Tools	standard	200,400,401,404				v2-listener-pending
-v2.4.5	model.list	GET	/api/model	Providers	standard	200,400,401,404,503				v2-listener-pending
+v2.4.5	model.list	GET	/api/model	Providers	standard	200,400,401,404,503			capture_released_web.py	v2-native-opt-in
 v2.4.5	model.default	GET	/api/model/default	Providers	standard	200,400,401,404,503				v2-listener-pending
 v2.4.5	server.pair	POST	/api/pair	Core	standard	200,400,401			v2_pairing_fixture.py	v2-native-opt-in
 v2.4.5	permission.request.list	GET	/api/permission/request	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
@@ -135,7 +135,7 @@ v2.4.5	plugin.gui	GET	/api/plugin/gui	Plugins	standard	200,400,401,404				v2-lis
 v2.4.5	plugin.update	POST	/api/plugin/update	Plugins	standard	204,400,401,404,503				v2-listener-pending
 v2.4.5	project.list	GET	/api/project	Workspace	standard	200,400,401			v2_project_catalog_fixture.py	v2-native-opt-in
 v2.4.5	project.update	PATCH	/api/project/{projectID}	Workspace	standard	200,400,401,404				v2-listener-pending
-v2.4.5	provider.list	GET	/api/provider	Providers	standard	200,400,401,404,503				v2-listener-pending
+v2.4.5	provider.list	GET	/api/provider	Providers	standard	200,400,401,404,503			capture_released_web.py	v2-native-opt-in
 v2.4.5	provider.get	GET	/api/provider/{providerID}	Providers	standard	200,400,401,404,503				v2-listener-pending
 v2.4.5	pty.list	GET	/api/pty	Terminal	standard	200,400,401,404			v2_pty_fixture.py	v2-native-opt-in
 v2.4.5	pty.create	POST	/api/pty	Terminal	standard	200,400,401,404,503			v2_pty_fixture.py	v2-native-opt-in
@@ -172,7 +172,7 @@ v2.4.5	session.inbox.update	PATCH	/api/session/{sessionID}/inbox/{inboxID}	Sessi
 v2.4.5	session.interrupt	POST	/api/session/{sessionID}/interrupt	Sessions	standard	200,400,401,404			v2_prompt_admission_fixture.py	v2-native-opt-in
 v2.4.5	session.message.list	GET	/api/session/{sessionID}/message	Sessions	standard	200,400,401,404,500		fixtures/v2-crash-restart-v2.4.5.json	v2_transcript_history_fixture.py	v2-native-opt-in
 v2.4.5	session.message.get	GET	/api/session/{sessionID}/message/{messageID}	Sessions	standard	200,400,401,404				v2-listener-pending
-v2.4.5	session.switchModel	POST	/api/session/{sessionID}/model	Sessions	standard	204,400,401,404				v2-listener-pending
+v2.4.5	session.switchModel	POST	/api/session/{sessionID}/model	Sessions	standard	204,400,401,404			capture_released_web.py	v2-native-opt-in
 v2.4.5	session.move	POST	/api/session/{sessionID}/move	Sessions	standard	204,400,401,404				v2-listener-pending
 v2.4.5	session.permission.list	GET	/api/session/{sessionID}/permission	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
 v2.4.5	session.permission.create	POST	/api/session/{sessionID}/permission	Sessions	standard	200,400,401,404,409		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
@@ -184,7 +184,7 @@ v2.4.5	session.revert.commit	POST	/api/session/{sessionID}/revert/commit	Session
 v2.4.5	session.revert.stage	POST	/api/session/{sessionID}/revert/stage	Sessions	standard	200,400,401,404,409,500				v2-listener-pending
 v2.4.5	session.shell	POST	/api/session/{sessionID}/shell	Sessions	standard	204,400,401,404,409,503			v2_session_shell_fixture.py	v2-native-opt-in
 v2.4.5	session.synthetic	POST	/api/session/{sessionID}/synthetic	Sessions	standard	200,400,401,404,409				v2-listener-pending
-v2.4.5	session.view	POST	/api/session/{sessionID}/view	Sessions	standard	204,400,401,404				v2-listener-pending
+v2.4.5	session.view	POST	/api/session/{sessionID}/view	Sessions	standard	204,400,401,404			capture_released_web.py	v2-native-opt-in
 v2.4.5	shell.list	GET	/api/shell	Terminal	standard	200,400,401,404			v2_shell_fixture.py	v2-native-opt-in
 v2.4.5	shell.create	POST	/api/shell	Terminal	standard	200,400,401,404,503			v2_shell_fixture.py	v2-native-opt-in
 v2.4.5	shell.remove	DELETE	/api/shell/{id}	Terminal	standard	204,400,401,404			v2_shell_fixture.py	v2-native-opt-in

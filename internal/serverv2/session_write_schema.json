@@ -1935,6 +1935,32 @@
       "additionalProperties": false,
       "$comment": "title,metadata,permissions,archived"
     },
+    "selectModel": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/Model.Ref"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "additionalProperties": false,
+      "$comment": "model"
+    },
+    "viewSession": {
+      "type": "object",
+      "properties": {
+        "idle": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "idle"
+      ],
+      "additionalProperties": false,
+      "$comment": "idle"
+    },
     "prompt": {
       "type": "object",
       "properties": {

@@ -141,11 +141,7 @@ func (r *Resolver) loadCatalog(ctx context.Context) catalog.Catalog {
 
 func selectAgent(directory, chosen string, cfg map[string]any) (resource.Agent, map[string]any, error) {
 	name := firstNonempty(chosen, text(cfg["default_agent"]), "build")
-	legacy := object(object(cfg["agent"])[name])
-	modern := object(object(cfg["agents"])[name])
-	entry := make(map[string]any, len(legacy)+len(modern))
-	maps.Copy(entry, legacy)
-	maps.Copy(entry, modern)
+	entry := AgentSettings(cfg, name)
 	if boolean(entry["disabled"]) || boolean(entry["disable"]) {
 		return resource.Agent{}, nil, fmt.Errorf("agent %q is disabled", name)
 	}
@@ -154,10 +150,33 @@ func selectAgent(directory, chosen string, cfg map[string]any) (resource.Agent, 
 			return agent, entry, nil
 		}
 	}
-	if modern != nil {
+	if object(object(cfg["agents"])[name]) != nil {
 		return resource.Agent{Name: name}, entry, nil
 	}
 	return resource.Agent{}, nil, fmt.Errorf("unknown agent %q", name)
+}
+
+// AgentSettings combines a configured agent's overrides in resolver precedence.
+func AgentSettings(cfg map[string]any, name string) map[string]any {
+	legacy := object(object(cfg["agent"])[name])
+	modern := object(object(cfg["agents"])[name])
+	entry := make(map[string]any, len(legacy)+len(modern))
+	maps.Copy(entry, legacy)
+	maps.Copy(entry, modern)
+	return entry
+}
+
+// AgentModel returns the catalog reference selected by the agent itself.
+func AgentModel(agent resource.Agent, settings map[string]any) map[string]string {
+	ref := agentModel(agent, settings)
+	if ref.provider == "" {
+		return nil
+	}
+	model := map[string]string{"id": ref.model, "providerID": ref.provider}
+	if ref.variant != "" {
+		model["variant"] = ref.variant
+	}
+	return model
 }
 
 type modelRef struct{ provider, model, variant string }
@@ -199,6 +218,9 @@ func providerConfigs(cfg map[string]any) map[string]any {
 
 func providerEnabled(cfg map[string]any, provider string) bool {
 	enabled := stringList(cfg["enabled_providers"])
+	if text(object(object(cfg["providers"])[provider])["activation"]) == "disabled" || text(object(object(cfg["provider"])[provider])["activation"]) == "disabled" {
+		return false
+	}
 	return (enabled == nil || slices.Contains(enabled, provider)) && !slices.Contains(stringList(cfg["disabled_providers"]), provider)
 }
 
@@ -221,8 +243,7 @@ func defaultCatalogModel(cat catalog.Catalog, credentials map[string]credstore.R
 	for _, providerID := range slices.Sorted(maps.Keys(cat)) {
 		provider := cat[providerID]
 		entry := object(providers[providerID])
-		connected := entry != nil || firstEnv(provider.Env) != "" || credentials[providerID] != nil
-		if !providerEnabled(cfg, providerID) || !connected {
+		if !providerEnabled(cfg, providerID) || !providerConnected(providerID, provider, entry, credentials) {
 			continue
 		}
 		for _, modelID := range slices.Sorted(maps.Keys(provider.Models)) {

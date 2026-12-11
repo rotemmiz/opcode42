@@ -25,9 +25,12 @@ const fixtureShellCommand = "printf 'shell output\\n'; printf 'side effect' > re
 
 type permissionShellProvider struct{ permitted bool }
 
-func (provider permissionShellProvider) Resolve(context.Context, string, string, string, string, string) (v2provider.Selection, error) {
+func (provider permissionShellProvider) Resolve(_ context.Context, _, _, _, model, _ string) (v2provider.Selection, error) {
+	if model == "" {
+		model = "shell"
+	}
 	return v2provider.Selection{
-		Agent: "build", ProviderID: "fixture", ModelID: "shell", WireModelID: "shell", Provider: provider,
+		Agent: "build", ProviderID: "fixture", ModelID: model, WireModelID: model, Provider: provider,
 	}, nil
 }
 
@@ -60,6 +63,9 @@ func (provider permissionShellProvider) Stream(_ context.Context, request *llm.R
 			events <- event
 		}
 	case llm.RoleTool:
+		if request.Model != "after-approval" {
+			return nil, errors.New("tool continuation did not use the switched model")
+		}
 		result := last.Content[0]
 		if result.ToolCallID != call || result.IsError == provider.permitted {
 			return nil, errors.New("model received the wrong shell result")
@@ -124,6 +130,7 @@ func TestPromptShellWaitsForOwningPermission(t *testing.T) {
 			if request.Source == nil || request.Source.Type != "tool" || request.Source.ID != "call_fixture_shell" {
 				t.Fatalf("unexpected permission source: %+v", request.Source)
 			}
+			callPromptAPI(t, server, "POST", route+"/model", `{"model":{"providerID":"fixture","id":"after-approval"}}`, http.StatusNoContent)
 			reply, err := json.Marshal(map[string]string{"decision": decision, "message": "Do not run this command"})
 			if err != nil {
 				t.Fatal(err)

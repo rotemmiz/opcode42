@@ -34,29 +34,61 @@ func Load(dir string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return MergeDocuments(documents), nil
+}
+
+// MergeDocuments combines a loaded set of config documents in precedence order.
+func MergeDocuments(documents []map[string]any) map[string]any {
 	result := map[string]any{}
 	for _, document := range documents {
 		mergeInto(result, document)
 	}
 	postProcess(result)
-	return result, nil
+	return result
 }
 
 // LoadDocuments reads the config layers in precedence order. Native permission
 // and policy rules need the original layers because their arrays are composed
 // across documents instead of being replaced by the last document.
 func LoadDocuments(dir string) ([]map[string]any, error) {
+	entries, err := loadEntries(dir, false)
+	if err != nil {
+		return nil, err
+	}
 	var documents []map[string]any
+	for _, entry := range entries {
+		documents = append(documents, entry.Info)
+	}
+	return documents, nil
+}
+
+// Entry is a configuration document or directory in its load order.
+type Entry struct {
+	Type string         `json:"type"`
+	Path string         `json:"path,omitempty"`
+	Info map[string]any `json:"info,omitzero"`
+}
+
+// LoadEntries includes the directory entries used for resource discovery.
+func LoadEntries(dir string) ([]Entry, error) {
+	return loadEntries(dir, true)
+}
+
+func loadEntries(dir string, includeDirs bool) ([]Entry, error) {
+	entries := []Entry{}
 	load := func(path string) error {
 		document, err := readDocument(path)
 		if document != nil {
-			documents = append(documents, document)
+			entries = append(entries, Entry{Type: "document", Path: path, Info: document})
 		}
 		return err
 	}
 
 	// 1. Global layer: ~/.config/opencode/{config.json,opencode.json,opencode.jsonc}.
 	cfgHome := configHome()
+	if includeDirs {
+		entries = append(entries, Entry{Type: "directory", Path: cfgHome})
+	}
 	for _, name := range []string{"config.json", "opencode.json", "opencode.jsonc"} {
 		if err := load(filepath.Join(cfgHome, name)); err != nil {
 			return nil, err
@@ -77,11 +109,20 @@ func LoadDocuments(dir string) ([]map[string]any, error) {
 			if err := load(p); err != nil {
 				return nil, err
 			}
+			if includeDirs && filepath.Base(p) == "opencode.jsonc" {
+				discovery := filepath.Join(filepath.Dir(p), ".opencode")
+				if info, err := os.Stat(discovery); err == nil && info.IsDir() {
+					entries = append(entries, Entry{Type: "directory", Path: discovery})
+				}
+			}
 		}
 	}
 
 	// 4. OPENCODE_CONFIG_DIR: an extra config directory.
 	if d := os.Getenv("OPENCODE_CONFIG_DIR"); d != "" {
+		if includeDirs {
+			entries = append(entries, Entry{Type: "directory", Path: d})
+		}
 		for _, name := range []string{"opencode.json", "opencode.jsonc"} {
 			if err := load(filepath.Join(d, name)); err != nil {
 				return nil, err
@@ -95,9 +136,9 @@ func LoadDocuments(dir string) ([]map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		documents = append(documents, layer)
+		entries = append(entries, Entry{Type: "document", Info: layer})
 	}
-	return documents, nil
+	return entries, nil
 }
 
 // configHome returns ~/.config/opencode, honoring XDG_CONFIG_HOME. opencode uses

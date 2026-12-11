@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/netip"
@@ -75,21 +76,29 @@ func runV2(opts options) error {
 	if persistentPTY != nil {
 		defer persistentPTY.Close()
 	}
+	var webAssets fs.FS
+	if executable, err := os.Executable(); err == nil {
+		if assets, err := os.OpenRoot(filepath.Join(filepath.Dir(executable), "web")); err == nil {
+			defer func() { _ = assets.Close() }()
+			webAssets = assets.FS()
+		}
+	}
 	handler, err := serverv2.New(serverv2.Options{
-		Version:        version,
-		Auth:           authCfg,
-		Cwd:            cwd,
-		Address:        ln.Addr().(*net.TCPAddr),
-		Projects:       project.NewCatalog(db),
-		Sessions:       session.NewStore(db),
-		Runs:           runstate.New(),
-		Transcript:     transcript.NewStore(db),
-		CORS:           opts.cors,
-		Stopping:       stopping.Done(),
-		PromptContext:  stopping,
-		PromptResolver: v2provider.New(catalog.NewLive(""), nil),
-		ShellStateDir:  filepath.Join(filepath.Dir(dbPath), "shell"),
-		PersistentPTY:  persistentPTY,
+		Version:       version,
+		Auth:          authCfg,
+		Cwd:           cwd,
+		Address:       ln.Addr().(*net.TCPAddr),
+		Projects:      project.NewCatalog(db),
+		Sessions:      session.NewStore(db),
+		Runs:          runstate.New(),
+		Transcript:    transcript.NewStore(db),
+		CORS:          opts.cors,
+		Stopping:      stopping.Done(),
+		PromptContext: stopping,
+		Provider:      v2provider.New(catalog.NewLive(""), nil),
+		ShellStateDir: filepath.Join(filepath.Dir(dbPath), "shell"),
+		PersistentPTY: persistentPTY,
+		WebAssets:     webAssets,
 	})
 	if err != nil {
 		return err

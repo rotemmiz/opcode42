@@ -70,7 +70,7 @@ func (s *Store) writeV2(ctx context.Context, row ReadRow, records []json.RawMess
 		row.ProjectID = found.ID
 		var saved ReadRow
 		var inserted bool
-		err := catalog.WithDiscovery(ctx, found, func(tx *sql.Tx, discover func() error) error {
+		err := catalog.WithDiscovery(ctx, found, func(tx *sql.Tx, discover func() (bool, error)) error {
 			var err error
 			saved, inserted, err = s.saveV2(ctx, tx, row, records, importing, discover)
 			return err
@@ -95,7 +95,7 @@ func (s *Store) writeV2(ctx context.Context, row ReadRow, records []json.RawMess
 	return saved, inserted, nil
 }
 
-func (s *Store) saveV2(ctx context.Context, tx *sql.Tx, row ReadRow, records []json.RawMessage, importing bool, discover func() error) (ReadRow, bool, error) {
+func (s *Store) saveV2(ctx context.Context, tx *sql.Tx, row ReadRow, records []json.RawMessage, importing bool, discover func() (bool, error)) (ReadRow, bool, error) {
 	// Acquire SQLite's writer lock before the conflict checks. A deferred
 	// transaction that reads first can fail to upgrade after a concurrent commit.
 	if _, err := tx.ExecContext(ctx, "UPDATE session SET id = id WHERE 0"); err != nil {
@@ -110,7 +110,7 @@ func (s *Store) saveV2(ctx context.Context, tx *sql.Tx, row ReadRow, records []j
 		return saved, false, err
 	}
 	if discover != nil {
-		if err := discover(); err != nil {
+		if _, err := discover(); err != nil {
 			return ReadRow{}, false, err
 		}
 	}

@@ -31,11 +31,7 @@ type createPayload struct {
 	Permissions json.RawMessage  `json:"permissions"`
 }
 
-type writeModel struct {
-	ID         string  `json:"id"`
-	ProviderID string  `json:"providerID"`
-	Variant    *string `json:"variant,omitempty"`
-}
+type writeModel = session.V2ModelRef
 
 type importPayload struct {
 	Info     importInfo        `json:"info"`
@@ -92,6 +88,8 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 	return map[string]*jsonschema.Schema{
 		"create":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/create"),
 		"import":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/import"),
+		"selectModel":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/selectModel"),
+		"viewSession":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/viewSession"),
 		"update":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/update"),
 		"prompt":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/prompt"),
 		"delivery":              compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/delivery"),

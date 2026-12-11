@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/transcript"
+	"github.com/rotemmiz/opcode42/internal/v2provider"
 	"github.com/rotemmiz/opcode42/internal/v2shell"
 )
 
@@ -43,9 +45,11 @@ type Options struct {
 	CORS           []string
 	Stopping       <-chan struct{}
 	PromptContext  context.Context
+	Provider       *v2provider.Resolver
 	PromptResolver PromptResolver
 	ShellStateDir  string
 	PersistentPTY  PersistentPTYOwner
+	WebAssets      fs.FS
 }
 
 type serverCapabilities struct {
@@ -136,8 +140,23 @@ func New(opts Options) (*Server, error) {
 		response.URLs = connectionURLs(opts.Address)
 		writeJSON(w, http.StatusOK, response)
 	})
-	mux.Get("/api/location", locationHandler(opts.Cwd, opts.Projects))
+	events := newEventFeed(opts.Stopping)
+	mux.Get("/api/event", events.serve)
+	mux.Get("/api/location", locationHandler(opts.Cwd, opts.Projects, events))
 	mux.Get("/api/project", projectListHandler(opts.Projects))
+	if opts.Provider != nil {
+		catalog := catalogRoutes{cwd: opts.Cwd, provider: opts.Provider}
+		mux.Get("/api/provider", catalog.providers)
+		mux.Get("/api/provider/{providerID}", catalog.providers)
+		mux.Get("/api/model", catalog.models)
+		mux.Get("/api/model/default", catalog.defaultModel)
+		mux.Get("/api/config", catalog.config)
+		mux.Get("/api/agent", catalog.agents)
+		mux.Get("/api/agent/{agentID}", catalog.agents)
+		if opts.PromptResolver == nil {
+			opts.PromptResolver = opts.Provider
+		}
+	}
 	files := filesystemRoutes{cwd: opts.Cwd}
 	mux.Get("/api/fs/list", files.list)
 	mux.Get("/api/fs/read", files.read)
@@ -148,8 +167,6 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/vcs/branch", vcs.branches)
 	mux.Get("/api/vcs/diff", vcs.diff)
 	mux.Get("/api/vcs/status", vcs.status)
-	events := newEventFeed(opts.Stopping)
-	mux.Get("/api/event", events.serve)
 	terminals := newPTYRoutes(opts.Cwd, events)
 	terminals.cors = opts.CORS
 	terminals.stopping = opts.Stopping
@@ -248,10 +265,12 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/session/active", sessionActiveHandler(opts.Runs, prompts))
 	mux.Get("/api/session/{sessionID}", sessionGetHandler(opts.Sessions))
 	mux.Patch("/api/session/{sessionID}", writer.update)
+	mux.Post("/api/session/{sessionID}/model", writer.selectModel)
+	mux.Post("/api/session/{sessionID}/view", writer.view)
 	mux.Delete("/api/session/{sessionID}", writer.remove)
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
 	return &Server{
-		Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS),
+		Handler: withWebUI(opts.WebAssets, withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS)),
 		prompts: prompts, shells: shells,
 		sessionShell: sessionShell, terminals: terminals, persistentPTY: opts.PersistentPTY,
 	}, nil

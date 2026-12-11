@@ -277,15 +277,20 @@ async function exercise(page, context, settings) {
   const cookies = await context.cookies(settings.origin);
   assert(cookies.some(cookie => cookie.name.startsWith("opencode_session_") && cookie.httpOnly && cookie.sameSite === "Lax"));
 
-  await page.getByLabel("Add project", { exact: true }).click();
-  const picker = page.getByRole("dialog", { name: "Open project" });
-  await picker.getByRole("group", { name: "Recent" }).getByRole("button", { name: new RegExp(settings.project) }).click();
-  await picker.getByRole("button", { name: "Select folder", exact: true }).click();
-  await picker.waitFor({ state: "hidden" });
   let journey;
-  if (settings.decisions) journey = await exerciseDecisions(page, settings);
-  else if (settings.workspace) journey = await exerciseWorkspace(page, settings);
-  else journey = await exerciseTurn(page, settings);
+  try {
+    await page.getByLabel("Add project", { exact: true }).click();
+    const picker = page.getByRole("dialog", { name: "Open project" });
+    await picker.getByRole("group", { name: "Recent" }).getByRole("button", { name: new RegExp(settings.project) }).click();
+    await picker.getByRole("button", { name: "Select folder", exact: true }).click();
+    await picker.waitFor({ state: "hidden" });
+    if (settings.decisions) journey = await exerciseDecisions(page, settings);
+    else if (settings.workspace) journey = await exerciseWorkspace(page, settings);
+    else journey = await exerciseTurn(page, settings);
+  } catch (error) {
+    fs.writeFileSync(path.join(settings.output, "api-traffic.json"), JSON.stringify(traffic, null, 2));
+    throw error;
+  }
   const assets = new Map([[homeAsset.path, homeAsset]]);
   for (const pending of assetResponses) {
     const { asset, error } = await pending;
@@ -296,13 +301,20 @@ async function exercise(page, context, settings) {
   assert(assetEvidence.some(asset => asset.path.endsWith(".js")));
   assert(assetEvidence.some(asset => asset.path.endsWith(".css")));
   assert(traffic.some(row => row.path === "/api/event" && row.status === 200));
+  const observed = new Set(traffic.map(row => `${row.method} ${row.path} ${row.status}`));
+  if (!settings.decisions && !settings.workspace) {
+    for (const status of ["GET /api/agent 200", "GET /api/config 200", "GET /api/model 200", "GET /api/provider 200",
+      "POST /api/session/:id/model 204", "POST /api/session/:id/view 204"]) {
+      assert(observed.has(status), `Missing successful browser request: ${status}`);
+    }
+  }
   return {
     anonymous_status: anonymous.status(), pairing_status: paired.status(), replay_status: replay.status,
     paired_cookie_http_only: true,
     same_origin_version: info.version, project: settings.project,
     verified_asset_responses: assetResponses.length,
     assets: assetEvidence.sort((a, b) => a.path.localeCompare(b.path)),
-    observed_statuses: [...new Set(traffic.map(row => `${row.method} ${row.path} ${row.status}`))].sort(),
+    observed_statuses: [...observed].sort(),
     ...journey,
   };
 }
