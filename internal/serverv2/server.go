@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/rotemmiz/opcode42/conformance/rewrite/openapi"
 	"github.com/rotemmiz/opcode42/internal/auth"
 	"github.com/rotemmiz/opcode42/internal/engine/runstate"
 	"github.com/rotemmiz/opcode42/internal/project"
@@ -132,6 +134,10 @@ func New(opts Options) (*Server, error) {
 	mux.Use(routeEscapedPath, middleware.GetHead)
 	mux.NotFound(notFound)
 	mux.MethodNotAllowed(notFound)
+	mux.Get("/openapi.json", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, openapi.Reference())
+	})
 	pairing := &pairingRoutes{config: opts.Auth, codes: make(map[string]time.Time)}
 	mux.Post("/api/pair", pairing.issue)
 	mux.Get(pairingPrefix+"{code}", pairing.redeem)
