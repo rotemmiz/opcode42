@@ -120,8 +120,8 @@ v2.4.5	integration.oauth.status	GET	/api/integration/{integrationID}/connect/oau
 v2.4.5	integration.oauth.complete	POST	/api/integration/{integrationID}/connect/oauth/{attemptID}/complete	Providers	standard	204,400,401,404				v2-listener-pending
 v2.4.5	location.get	GET	/api/location	Core	standard	200,400,401,404			v2_bootstrap_fixture.py	v2-native-opt-in
 v2.4.5	location.reload	POST	/api/location/reload	Core	standard	204,400,401,503				v2-listener-pending
-v2.4.5	mcp.list	GET	/api/mcp	Tools	standard	200,400,401,404				v2-listener-pending
-v2.4.5	mcp.resource.catalog	GET	/api/mcp/resource	Tools	standard	200,400,401,404				v2-listener-pending
+v2.4.5	mcp.list	GET	/api/mcp	Tools	standard	200,400,401,404			v2_mcp_fixture.py	v2-native-opt-in
+v2.4.5	mcp.resource.catalog	GET	/api/mcp/resource	Tools	standard	200,400,401,404			v2_mcp_fixture.py	v2-native-opt-in
 v2.4.5	model.list	GET	/api/model	Providers	standard	200,400,401,404,503			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	model.default	GET	/api/model/default	Providers	standard	200,400,401,404,503			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	server.pair	POST	/api/pair	Core	standard	200,400,401			v2_pairing_fixture.py	v2-native-opt-in

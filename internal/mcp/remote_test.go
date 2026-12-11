@@ -51,6 +51,23 @@ func TestRemoteDial_StreamableHTTP(t *testing.T) {
 	m.Close()
 }
 
+func TestRemoteDial_NativeResourceOnly(t *testing.T) {
+	srv := server.NewMCPServer("remote", "1.0.0", server.WithTitle("Remote Catalog"), server.WithResourceCapabilities(false, false))
+	srv.AddResourceTemplate(mcp.NewResourceTemplate("test://{name}", "Remote template"),
+		func(context.Context, mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) { return nil, nil })
+	ts := server.NewTestStreamableHTTPServer(srv)
+	defer ts.Close()
+	m := NewManager(map[string]Server{"r": {Type: "remote", URL: ts.URL, NativeV2: true}})
+	defer m.Close()
+	if status := m.Status(t.Context())["r"]; status.Status != "connected" || status.Title != "Remote Catalog" {
+		t.Fatalf("resource-only remote status = %+v", status)
+	}
+	_, templates := m.ResourceCatalog(t.Context())
+	if len(templates) != 1 || templates[0].Server != "r" || templates[0].Template.Name != "Remote template" {
+		t.Fatalf("remote templates = %+v", templates)
+	}
+}
+
 // TestRemoteDial_SSEFallback proves the SSE fallback (C1): the manager connects
 // to a URL whose StreamableHTTP handshake fails (the endpoint returns 405 on the
 // StreamableHTTP POST) but whose SSE handshake succeeds, so it falls back to SSE.
@@ -74,17 +91,70 @@ func TestRemoteDial_SSEFallback(t *testing.T) {
 	front := httptest.NewServer(mux)
 	defer front.Close()
 
-	// The SSE server advertises a relative message endpoint (no baseURL set), so
-	// the client resolves it against the SSE URL's origin — same host as /sse.
-	m := NewManager(map[string]Server{"r": {Type: "remote", URL: front.URL + "/sse", Timeout: 5000}})
-	status := m.Status(context.Background())
-	if status["r"].Status != "connected" {
-		t.Fatalf("SSE-fallback status = %+v", status["r"])
+	for _, mode := range []struct {
+		name   string
+		native bool
+	}{{"legacy", false}, {"native", true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			// The relative message endpoint resolves against the SSE URL's origin.
+			m := NewManager(map[string]Server{"r": {
+				Type: "remote", URL: front.URL + "/sse", Timeout: 5000, NativeV2: mode.native,
+			}})
+			defer m.Close()
+			startup, cancel := context.WithCancel(t.Context())
+			status := m.Status(startup)
+			cancel()
+			if status["r"].Status != "connected" {
+				t.Fatalf("SSE-fallback status = %+v", status["r"])
+			}
+			out, found, err := m.CallTool(t.Context(), "r_ping", nil)
+			if err != nil || !found || out != "pong" {
+				t.Fatalf("SSE tool call after startup = %q, found=%v, err=%v", out, found, err)
+			}
+		})
 	}
-	if defs := m.Tools(context.Background()); len(defs) != 1 || defs[0].Name != "r_ping" {
-		t.Fatalf("SSE-fallback tools = %+v", defs)
+}
+
+func TestRemoteDial_NativeSSEStartupDeadline(t *testing.T) {
+	entered := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		close(entered)
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+		case <-release:
+		}
+	}))
+	defer front.Close()
+	defer close(release)
+	m := NewManager(map[string]Server{"r": {Type: "remote", URL: front.URL, Timeout: 500, NativeV2: true}})
+	defer m.Close()
+	out := make(chan Status, 1)
+	go func() { out <- m.Status(t.Context())["r"] }()
+	select {
+	case status := <-out:
+		if status.Status != "failed" {
+			t.Fatalf("hung server status = %+v", status)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("SSE startup did not honor the configured deadline")
 	}
-	m.Close()
+	select {
+	case <-entered:
+	default:
+		t.Fatal("remote dial did not attempt SSE fallback")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("SSE startup cancellation left its GET active")
+	}
 }
 
 // TestRemoteDial_AllTransportsFail surfaces a failed status when neither

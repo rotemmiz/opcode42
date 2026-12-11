@@ -209,7 +209,7 @@ func (m *Manager) connectOne(ctx context.Context, name string, s Server) {
 		return
 	}
 
-	c, tl, res, err := m.dialAndList(ctx, name, s)
+	c, tl, res, title, err := m.dialAndList(ctx, name, s)
 	if err != nil {
 		st := m.dialErrorStatus(ctx, name, s, err)
 		m.mu.Lock()
@@ -233,7 +233,7 @@ func (m *Manager) connectOne(ctx context.Context, name string, s Server) {
 	m.clients[name] = c
 	m.tools[name] = tl
 	m.resources[name] = res
-	m.status[name] = Status{Status: "connected"}
+	m.status[name] = Status{Status: "connected", Title: title}
 	m.mu.Unlock()
 }
 
@@ -263,4 +263,5 @@ func (m *Manager) closeLocked(name string) {
 	}
 	delete(m.tools, name)
 	delete(m.resources, name)
+	delete(m.templates, name)
 }

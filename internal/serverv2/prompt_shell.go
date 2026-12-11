@@ -24,6 +24,7 @@ const (
 type promptTools struct {
 	shells      *v2shell.Manager
 	permissions *permissionRuntime
+	mcp         *nativeMCP
 }
 
 type shellToolInput struct {
@@ -33,7 +34,25 @@ type shellToolInput struct {
 	Background bool   `json:"background"`
 }
 
-func (*promptTools) definitions() []llm.ToolDefinition {
+func (tools *promptTools) definitions(ctx context.Context, directory string) ([]llm.ToolDefinition, error) {
+	definitions := []llm.ToolDefinition{}
+	if tools.shells != nil {
+		definitions = nativeToolDefinitions()
+	}
+	if tools.mcp == nil {
+		return definitions, nil
+	}
+	manager, err := tools.mcp.manager(ctx, directory)
+	if err != nil || manager == nil {
+		return definitions, err
+	}
+	for _, def := range manager.Tools(ctx) {
+		definitions = append(definitions, llm.ToolDefinition{Name: def.Name, Description: def.Description, InputSchema: def.InputSchema})
+	}
+	return definitions, nil
+}
+
+func nativeToolDefinitions() []llm.ToolDefinition {
 	return []llm.ToolDefinition{{
 		Name: "shell",
 		Description: "Run a shell command in the workspace. The default timeout is 120000 milliseconds. " +
@@ -54,11 +73,11 @@ func (*promptTools) definitions() []llm.ToolDefinition {
 func (tools *promptTools) execute(ctx context.Context, turn promptExecution, messageID, agent string, span *assistantSpan) (
 	[]json.RawMessage, map[string]any, error,
 ) {
-	if span.Name == "write" {
+	if span.Name == "write" && tools.shells != nil {
 		return tools.writeFile(ctx, turn, messageID, agent, span)
 	}
-	if span.Name != "shell" {
-		return nil, nil, shellToolFault("Tool %q is unavailable", span.Name)
+	if span.Name != "shell" || tools.shells == nil {
+		return tools.executeMCP(ctx, turn, messageID, agent, span)
 	}
 	var input shellToolInput
 	if err := json.Unmarshal(span.State.Input, &input); err != nil || input.Command == "" {

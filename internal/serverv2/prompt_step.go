@@ -154,7 +154,11 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 		request.SystemPrompts = append(request.SystemPrompts, baseline)
 	}
 	if step.turn.runtime.tools != nil && selected.Provider.Capability().ToolCalls {
-		request.Tools = step.turn.runtime.tools.definitions()
+		definitions, err := step.turn.runtime.tools.definitions(upstream, step.turn.directory())
+		if err != nil {
+			return err
+		}
+		request.Tools = definitions
 	}
 	stream, err := selected.Provider.Stream(upstream, request)
 	if err != nil {

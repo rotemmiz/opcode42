@@ -454,9 +454,6 @@ jobs:
           name: v2-full-install-components
           path: ${{ runner.temp }}/v2-full-install/
           if-no-files-found: ignore
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.4"
       - name: Verify native V2 plugins and released SDKs
         run: |
           plugin_host="$RUNNER_TEMP/opcode42-plugin-host"
@@ -483,4 +480,23 @@ jobs:
         with:
           name: v2-plugin-sdk
           path: ${{ runner.temp }}/v2-plugin-sdk/
+          if-no-files-found: ignore
+      - name: Compare V2 MCP and verify the Go full-install workload
+        run: |
+          archive="$RUNNER_TEMP/opencode-restart-v2.tar.gz"
+          candidate="$RUNNER_TEMP/opcoded-v2-bootstrap"
+          settings="$RUNNER_TEMP/v2-bootstrap-settings.json"
+          install -m 755 "$RUNNER_TEMP/v2-persistent-go/opencode-pty" "$RUNNER_TEMP/opencode-pty"
+          python3 -B conformance/rewrite/v2_mcp_fixture.py --oracle "$archive" \
+            --candidate "$candidate" --candidate-config "$settings" --output "$RUNNER_TEMP/v2-mcp-paired.json"
+          python3 -B bench/run_session_events_pilot.py "$candidate" "$RUNNER_TEMP/v2-full-install-go" \
+            --full-install-components --candidate-config "$settings"
+      - name: Upload Go V2 MCP and full-install evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-mcp-full-install-go
+          path: |
+            ${{ runner.temp }}/v2-mcp-paired.json
+            ${{ runner.temp }}/v2-full-install-go/
           if-no-files-found: ignore

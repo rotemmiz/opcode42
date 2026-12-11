@@ -80,6 +80,7 @@ type Server struct {
 	terminals     *ptyRoutes
 	persistentPTY PersistentPTYOwner
 	plugins       *pluginbridge.V2Host
+	mcp           *nativeMCP
 }
 
 // Wait waits for prompt workers after the daemon cancels their lifecycle context.
@@ -97,6 +98,7 @@ func (server *Server) Close(ctx context.Context) error {
 		err = errors.Join(err, server.sessionShell.shutdown(ctx))
 	}
 	err = errors.Join(err, server.Wait(ctx))
+	err = errors.Join(err, server.mcp.close(ctx))
 	if server.plugins != nil {
 		err = errors.Join(err, server.plugins.Close(ctx))
 	}
@@ -235,7 +237,6 @@ func New(opts Options) (*Server, error) {
 		if err != nil {
 			return nil, err
 		}
-		prompts.tools = &promptTools{shells: shells, permissions: permissions}
 		sessionShell = newSessionShellRoutes(writer, shells, opts.Stopping)
 		mux.Post("/api/session/{sessionID}/shell", sessionShell.execute)
 		routes := shellRoutes{manager: shells, events: events, cwd: opts.Cwd}
@@ -245,6 +246,10 @@ func New(opts Options) (*Server, error) {
 		mux.Delete("/api/shell/{id}", routes.remove)
 		mux.Get("/api/shell/{id}/output", routes.output)
 	}
+	mcpRuntime := newNativeMCP(opts.PromptContext, opts.Cwd, events)
+	prompts.tools = &promptTools{shells: shells, permissions: permissions, mcp: mcpRuntime}
+	mux.Get("/api/mcp", mcpRuntime.list)
+	mux.Get("/api/mcp/resource", mcpRuntime.resources)
 	writer.removeDecisions = func(sessionID, directory string) {
 		forms.sessionDeleted(sessionID, directory)
 		permissions.removeSession(sessionID)
@@ -313,7 +318,7 @@ func New(opts Options) (*Server, error) {
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
 		sessionShell: sessionShell, terminals: terminals, persistentPTY: opts.PersistentPTY,
-		plugins: opts.Plugins,
+		plugins: opts.Plugins, mcp: mcpRuntime,
 	}, nil
 }
 
