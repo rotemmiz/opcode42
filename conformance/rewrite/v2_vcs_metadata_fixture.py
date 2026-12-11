@@ -109,8 +109,19 @@ def collect(daemon, state):
         require_identity(ready["body"], pid, daemon.settings["version"], "V2 metadata discovery")
 
         for name, location in locations.items():
-            for operation in ROUTES:
-                record(f"{name} / {operation}", operation, location)
+            record(f"{name} / info", "info", location)
+            label = f"{name} / warmed info"
+            deadline = time.monotonic() + 3
+            while True:
+                observed = record(label, "info", location)
+                body = observed.get("body")
+                pending = isinstance(body, dict) and body.get("data") == EMPTY_INFO
+                if (daemon.source != "pinned-release" or name not in GIT_INFO or not pending
+                        or time.monotonic() >= deadline):
+                    break
+                time.sleep(0.025)
+            record(f"{name} / base", "base", location)
+            record(f"{name} / branches", "branches", location)
 
         linked = locations["linked"]
         for name, params in (
@@ -136,17 +147,6 @@ def collect(daemon, state):
         record("duplicate location picks first", "info", linked, [(DIRECTORY, str(locations["plain"]))])
         record("no-auth beats unknown location", "info", missing, user=None)
 
-        for name, location in locations.items():
-            label = f"{name} / warmed info"
-            deadline = time.monotonic() + 3
-            while True:
-                observed = record(label, "info", location)
-                body = observed.get("body")
-                pending = isinstance(body, dict) and body.get("data") == EMPTY_INFO
-                if (daemon.source != "pinned-release" or name not in GIT_INFO or not pending
-                        or time.monotonic() >= deadline):
-                    break
-                time.sleep(0.025)
         record("quoted Unicode header", "info", headers={"X-Opencode-Directory": quote(str(linked), safe="")})
 
     return records
