@@ -31,6 +31,7 @@ CANDIDATE_FIXTURES = {
         "agent.list command.list experimental.session.export fs.find model.list model.default provider.list "
         "session.command session.diff session.revert.clear session.revert.commit session.revert.stage"
     ),
+    "../../tools/tui-shots/capture-native-v2.py": "worktree.create worktree.list",
     "v2_bootstrap_fixture.py": "server.info location.get",
     "v2_pairing_fixture.py": "server.pair server.connect",
     "v2_decision_fixture.py": (

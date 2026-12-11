@@ -2154,6 +2154,34 @@
       "additionalProperties": false,
       "$comment": "messageID,files"
     },
+    "worktreeCreate": {
+      "$ref": "#/$defs/Worktree.CreateInput"
+    },
+    "Worktree.CreateInput": {
+      "type": "object",
+      "properties": {
+        "projectID": {
+          "$ref": "#/$defs/Project.ID"
+        },
+        "from": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "directory": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectID"
+      ],
+      "additionalProperties": false,
+      "$comment": "projectID,from,branch,directory,name"
+    },
     "delivery": {
       "type": "object",
       "properties": {

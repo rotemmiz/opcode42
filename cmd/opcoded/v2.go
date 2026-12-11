@@ -90,6 +90,7 @@ func runV2(opts options) error {
 		Provider:      v2provider.New(catalog.NewLive(""), nil),
 		ShellStateDir: filepath.Join(filepath.Dir(dbPath), "shell"),
 		SnapshotDir:   filepath.Join(filepath.Dir(dbPath), "snapshot"),
+		WorktreeDir:   filepath.Join(filepath.Dir(dbPath), "worktree"),
 		PersistentPTY: persistentPTY,
 	})
 	if err != nil {

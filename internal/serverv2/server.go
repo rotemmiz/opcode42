@@ -48,6 +48,7 @@ type Options struct {
 	PromptResolver PromptResolver
 	ShellStateDir  string
 	SnapshotDir    string
+	WorktreeDir    string
 	PersistentPTY  PersistentPTYOwner
 }
 
@@ -143,6 +144,9 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/event", events.serve)
 	mux.Get("/api/location", locationHandler(opts.Cwd, opts.Projects, events))
 	mux.Get("/api/project", projectListHandler(opts.Projects))
+	worktrees := &worktreeRoutes{catalog: opts.Projects, events: events, state: opts.WorktreeDir}
+	mux.Get("/api/worktree", worktrees.list)
+	mux.Post("/api/worktree", worktrees.create)
 	catalog := catalogRoutes{cwd: opts.Cwd, provider: opts.Provider}
 	mux.Get("/api/command", catalog.commands)
 	if opts.Provider != nil {

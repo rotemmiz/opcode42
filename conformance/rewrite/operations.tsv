@@ -200,7 +200,7 @@ v2.4.5	vcs.status	GET	/api/vcs/status	Workspace	standard	200,400,401,404			v2_vc
 v2.4.5	websearch.query	POST	/api/websearch	Tools	standard	200,400,401,404,503				v2-listener-pending
 v2.4.5	websearch.providers	GET	/api/websearch/provider	Tools	standard	200,400,401,404,503				v2-listener-pending
 v2.4.5	worktree.remove	DELETE	/api/worktree	Workspace	standard	204,400,401,404				v2-listener-pending
-v2.4.5	worktree.list	GET	/api/worktree	Workspace	standard	200,400,401,404				v2-listener-pending
-v2.4.5	worktree.create	POST	/api/worktree	Workspace	standard	200,400,401,404				v2-listener-pending
+v2.4.5	worktree.list	GET	/api/worktree	Workspace	standard	200,400,401,404			../../tools/tui-shots/capture-native-v2.py	v2-native-opt-in
+v2.4.5	worktree.create	POST	/api/worktree	Workspace	standard	200,400,401,404			../../tools/tui-shots/capture-native-v2.py	v2-native-opt-in
 v2.4.5	worktree.refresh	POST	/api/worktree/refresh	Workspace	standard	204,400,401,404				v2-listener-pending
 v2.4.5	server.connect	GET	/auth/connect/{code}	Core	standard	200,400,401			v2_pairing_fixture.py	v2-native-opt-in
