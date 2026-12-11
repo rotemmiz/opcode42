@@ -4,9 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
-
-	tea "charm.land/bubbletea/v2"
 )
 
 // TestPermissionReplied_404Swallowed sends a permissionRepliedMsg carrying a
@@ -95,49 +92,5 @@ func TestQuestionsReconciled_ResetsActiveQuestionState(t *testing.T) {
 	if next.qBody.tab != 0 || next.qBody.answers != nil || next.qBody.replying {
 		t.Fatalf("active-question state should be reset; tab=%d answers=%+v replying=%v",
 			next.qBody.tab, next.qBody.answers, next.qBody.replying)
-	}
-}
-
-// --- helpers ---
-
-// collectMsgs runs a (possibly batched) tea.Cmd in a goroutine and gathers the
-// leaf messages that arrive within the timeout. Blocking leaves (e.g.
-// listenCmd on an empty stream) never produce a message and are left running;
-// the caller closes the stream / cancels the context to release them. Used for
-// reconcile assertions where the interesting leaves (the two GETs) complete
-// quickly. The 300ms cap is plenty for an in-process httptest round-trip and
-// keeps the test gate fast.
-func collectMsgs(t *testing.T, cmd tea.Cmd) []tea.Msg {
-	t.Helper()
-	if cmd == nil {
-		return nil
-	}
-	out := make(chan tea.Msg, 16)
-	var walk func(c tea.Cmd)
-	walk = func(c tea.Cmd) {
-		if c == nil {
-			return
-		}
-		msg := c()
-		switch v := msg.(type) {
-		case tea.BatchMsg:
-			for _, sub := range v {
-				go walk(sub)
-			}
-		case nil:
-		default:
-			out <- v
-		}
-	}
-	go walk(cmd)
-	var got []tea.Msg
-	timer := time.After(300 * time.Millisecond)
-	for {
-		select {
-		case m := <-out:
-			got = append(got, m)
-		case <-timer:
-			return got
-		}
 	}
 }
