@@ -143,7 +143,6 @@ func TestCanvas_EveryCellHasBg_Light(t *testing.T) {
 	}
 	m.childStatusMap = map[string]string{"ses_child": "completed"}
 	m.mcpServers = []mcpItem{{Name: "filesystem", Status: "connected"}}
-	m.lspServers = []lspItem{{ID: "gopls", Status: "connected", Root: "/tmp/proj"}}
 	errMsg := &MsgError{Name: "ProviderError"}
 	errMsg.Data.Message = "boom"
 	m.store.messages["ses_1"] = []Message{

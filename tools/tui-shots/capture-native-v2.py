@@ -447,8 +447,10 @@ Sleep 1300ms
 Screenshot native-composer-shell.png''')
             history = request("GET", f"/api/session/{shell}/message")
             assert "Native composer shell result" in json.dumps(history), history
-            assert_rendered(output / "native-shell-mode.ascii", "Native composer shell result")
-            return {"inbox_delivery_changed": True, "inbox_cancel_verified": True, "composer_shell_durable": True}
+            assert_rendered(output / "native-shell-mode.ascii", "Native composer shell result",
+                            "Reply, or / for commands", ordered=True)
+            return {"inbox_delivery_changed": True, "inbox_cancel_verified": True, "composer_shell_durable": True,
+                    "composer_shell_returns_to_prompt": True}
 
 
 def main():

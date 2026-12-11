@@ -106,6 +106,7 @@ type nativeCommandMsg struct {
 	key               nativeDraftKey
 	draft             nativeSessionDraft
 	selectionsApplied bool
+	shell             bool
 	created           *Session
 	uncertain         bool
 	err               error
@@ -124,6 +125,7 @@ func (m Model) submitNativeShell(command string) (tea.Model, tea.Cmd) {
 	m.nativeSending = true
 	id := "msg_" + rand.Text()
 	started := m.nativeCommandStart()
+	started.shell = true
 	return m.rerenderChrome(), func() tea.Msg {
 		result := started
 		session := result.previous
@@ -214,6 +216,10 @@ func (m Model) nativeCommandResult(msg nativeCommandMsg) (tea.Model, tea.Cmd) {
 	}
 	current := m.nativeDraftKey(m.cfg.SessionID) == msg.key
 	if msg.err == nil || msg.uncertain {
+		if current && msg.shell && msg.draft.matches(m.nativeComposerContent()) {
+			m.shellMode = false
+			m.input.Placeholder = m.composerPlaceholder()
+		}
 		m = m.acknowledgeNativeDraft(msg.key, msg.draft, msg.selectionsApplied)
 	}
 	if msg.created != nil {

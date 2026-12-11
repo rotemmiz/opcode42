@@ -198,7 +198,7 @@ func (m Model) nativeWorkspaceResult(msg nativeWorkspaceMsg) (tea.Model, tea.Cmd
 	}
 	m.store.version++
 	m = m.restoreNativeDraft("")
-	return m.rerenderFull(), tea.Batch(cleanup, m.requestModels(), m.requestAgents(), m.requestNativeCommands())
+	return m.rerenderFull(), tea.Batch(cleanup, m.requestModels(), m.requestAgents(), m.requestNativeCommands(), m.requestMCP())
 }
 
 func (m Model) refreshNativeSessions() tea.Cmd {

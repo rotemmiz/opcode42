@@ -1,15 +1,11 @@
 package tui
 
-import (
-	"encoding/json"
-	"testing"
-)
+import "testing"
 
-// Tests for plan 08a parity features: shell mode, prompt history, effective
-// agent, MCP status parsing, display toggles, and the palette wiring.
+// Tests for shell mode, prompt history, display toggles, and the palette.
 
 func TestShellMode_ToggleOnEmptyComposer(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 
 	// "!" on an empty composer enters shell mode.
 	m, _ = step(t, m, key("!"))
@@ -24,7 +20,7 @@ func TestShellMode_ToggleOnEmptyComposer(t *testing.T) {
 }
 
 func TestShellMode_BangMidTextTypes(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m.input.SetValue("echo")
 
 	m, _ = step(t, m, key("!"))
@@ -34,7 +30,7 @@ func TestShellMode_BangMidTextTypes(t *testing.T) {
 }
 
 func TestHistory_RecallWalksAndExits(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m.history = []string{"first", "second", "third"}
 	m.histIdx = -1
 
@@ -57,7 +53,7 @@ func TestHistory_RecallWalksAndExits(t *testing.T) {
 }
 
 func TestHistory_RecallSkippedWithDraft(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m.history = []string{"old"}
 	m.histIdx = -1
 	m.input.SetValue("draft in progress")
@@ -69,7 +65,7 @@ func TestHistory_RecallSkippedWithDraft(t *testing.T) {
 }
 
 func TestPushHistory_DedupAdjacentAndCap(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m = m.pushHistory("a")
 	m = m.pushHistory("a") // adjacent dup ignored
 	m = m.pushHistory("b")
@@ -78,48 +74,8 @@ func TestPushHistory_DedupAdjacentAndCap(t *testing.T) {
 	}
 }
 
-func TestEffectiveAgent(t *testing.T) {
-	m := New(Config{URL: "http://x"})
-	if got := m.effectiveAgent(); got != "build" {
-		t.Fatalf("no agents → %q, want build", got)
-	}
-	m.agents = []agentItem{{name: "plan"}, {name: "build"}}
-	if got := m.effectiveAgent(); got != "build" {
-		t.Fatalf("prefers build → %q", got)
-	}
-	m.agents = []agentItem{{name: "plan"}, {name: "review"}}
-	if got := m.effectiveAgent(); got != "plan" {
-		t.Fatalf("no build → first agent, got %q", got)
-	}
-	m.agent = "review"
-	if got := m.effectiveAgent(); got != "review" {
-		t.Fatalf("selected agent wins, got %q", got)
-	}
-}
-
-func TestMCPStatus(t *testing.T) {
-	cases := map[string]string{
-		`{"status":"connected"}`: "connected",
-		`{"state":"error"}`:      "error",
-		`{"enabled":false}`:      "disabled",
-		`{"type":"local"}`:       "local",
-		`{}`:                     "",
-	}
-	for in, want := range cases {
-		if got, _ := mcpStatus(json.RawMessage(in)); got != want {
-			t.Errorf("mcpStatus(%s) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestMCPStatus_Error(t *testing.T) {
-	if _, errMsg := mcpStatus(json.RawMessage(`{"status":"failed","error":"boom"}`)); errMsg != "boom" {
-		t.Errorf("mcpStatus error = %q, want %q", errMsg, "boom")
-	}
-}
-
 func TestViewToggles_ViaLeader(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	// Plan 17 §D1: hideThinking now defaults to true (collapsed, matching
 	// opencode's full-TUI "hide" default). ctrl+x r toggles to "show" mode.
 	if !m.view.hideThinking {
@@ -170,7 +126,7 @@ func TestPalette_IncludesSessionOps(t *testing.T) {
 }
 
 func TestRenameModal_OpensAndPrefills(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m.cfg.SessionID = "ses_1"
 	m.store.sessions = []Session{{ID: "ses_1", Title: "My session"}}
 	// Open palette → select Rename via direct dispatch.

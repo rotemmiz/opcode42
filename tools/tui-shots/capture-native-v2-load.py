@@ -319,10 +319,10 @@ def prove_shell_ack(output, directory, executable, decoder, port, fixture, badge
             term.wait("command recovered by its durable message ID",
                       lambda: "SHELL_ACK_DURABLE" in term.screen and events.exists()
                       and '"action": "durable-message-read"' in events.read_text()
-                      and "Run a command" in term.screen)
+                      and "Reply, or / for commands" in term.screen)
             term.capture("shell-ack-recovered")
             term.send(b"\r")
-            term.wait("shell composer remains empty", lambda: "Run a command" in term.screen)
+            term.wait("prompt composer remains empty", lambda: "Reply, or / for commands" in term.screen)
     shell_events = [json.loads(line)["action"] for line in events.read_text().splitlines()]
     assert shell_events.count("ack-dropped") == 1 and shell_events.count("durable-message-read") == 1, shell_events
     assert marker.read_text() == "once"

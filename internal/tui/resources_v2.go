@@ -16,9 +16,6 @@ type nativeLocationMsg struct {
 }
 
 func (m Model) requestMCP() tea.Cmd {
-	if !m.nativeMode {
-		return loadMCPCmd(m.ctx, m.client)
-	}
 	if m.native == nil {
 		return nil
 	}
@@ -27,7 +24,7 @@ func (m Model) requestMCP() tea.Cmd {
 		rows, err := m.native.MCPServers(m.ctx, directory)
 		items := make([]mcpItem, 0, len(rows))
 		for _, row := range rows {
-			items = append(items, mcpItem{Name: row.Name, Status: row.Status.Status, Error: row.Status.Error})
+			items = append(items, mcpItem{Name: row.Name, Status: row.Status.Status})
 		}
 		slices.SortFunc(items, func(a, b mcpItem) int { return cmp.Compare(a.Name, b.Name) })
 		return nativeLocationMsg{m.native, directory, mcpLoadedMsg{items: items, err: err}}
@@ -35,9 +32,6 @@ func (m Model) requestMCP() tea.Cmd {
 }
 
 func (m Model) requestSkills() tea.Cmd {
-	if !m.nativeMode {
-		return loadSkillsCmd(m.ctx, m.client)
-	}
 	if m.native == nil {
 		return nil
 	}

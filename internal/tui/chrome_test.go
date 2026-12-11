@@ -126,7 +126,6 @@ func TestSidebar_ShowsTokensAndCost(t *testing.T) {
 		"88,021 tokens",
 		"44% used", // round(88021/200000*100)
 		"$0.01 spent",
-		"LSP",
 		"Opcode42",
 	} {
 		if !strings.Contains(plain, want) {
@@ -304,34 +303,16 @@ func TestStatusBar_BackgroundFill(t *testing.T) {
 	}
 }
 
-// TestSidebar_SectionsPresent verifies the M8 sidebar layout: CONTEXT and LSP
-// sections must always appear, and their labels must be visible regardless of
-// whether token data is available. This mirrors opencode scene 06 where the
-// sidebar always shows both sections.
-func TestSidebar_SectionsPresent(t *testing.T) {
-	cases := []struct {
-		name     string
-		hasToken bool
-	}{
-		{"with tokens", true},
-		{"no tokens", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			m := New(Config{URL: "http://x", SessionID: "ses_1"})
-			m.width, m.height = 120, 24
-			ss := Session{ID: "ses_1", Title: "T"}
-			if tc.hasToken {
-				ss.Tokens.Input, ss.Tokens.Output = 500, 100
-			}
-			m.store.sessions = []Session{ss}
-			out := m.sidebarView()
-			for _, want := range []string{"CONTEXT", "LSP"} {
-				if !strings.Contains(out, want) {
-					t.Errorf("sidebar (%s) missing section %q", tc.name, want)
-				}
-			}
-		})
+func TestSidebar_ContextWithoutTokenData(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m.width, m.height = 140, 24
+	m.store.sessions = []Session{{ID: "ses_1", Title: "T"}}
+
+	out := stripANSI(m.sidebarView())
+	for _, want := range []string{"CONTEXT", "0 tokens", "0% used"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("sidebar missing %q in:\n%s", want, out)
+		}
 	}
 }
 

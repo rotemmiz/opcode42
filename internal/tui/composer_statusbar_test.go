@@ -15,7 +15,7 @@ import (
 func TestComposer_HasBgElevBackground(t *testing.T) {
 	for _, tn := range []string{"opcode42-dark", "opcode42-light", "monochrome"} {
 		t.Run(tn, func(t *testing.T) {
-			m := New(Config{URL: "http://x"})
+			m := NewV2(Config{URL: "http://x"})
 			m = m.applyThemeByName(tn)
 			m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 			if got, want := m.composerBackground(), m.styles.P.BgElev; got != want {
@@ -33,7 +33,7 @@ func TestComposer_HasBgElevBackground(t *testing.T) {
 // theme.ts:514-519), distinct from the composer's BgElev so the two read as
 // separate chrome rows.
 func TestStatusBar_OwnBackgroundDistinctFromComposer(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "anthropic", Model: "claude-sonnet-4"})
+	m := NewV2(Config{URL: "http://x", Provider: "anthropic", Model: "claude-sonnet-4"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	if got, want := m.statusBarBackground(), m.styles.P.BgPanel; got != want {
 		t.Fatalf("statusBarBackground = %q, want BgPanel %q", got, want)
@@ -47,7 +47,7 @@ func TestStatusBar_OwnBackgroundDistinctFromComposer(t *testing.T) {
 // TestStatusBar_ExitMode asserts the two-press ctrl+c quit guard: first press
 // shows the hint (no red "Exit" chip), second quits. Any other key cancels.
 func TestStatusBar_ExitMode(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	armed, _ := step(t, m, key("ctrl+c"))
@@ -77,7 +77,7 @@ func TestStatusBar_ExitMode(t *testing.T) {
 // TestStatusBar_ExitMode_CancelledByKey asserts the armed exit guard is
 // cancelled by any non-ctrl+c keypress and by the 5s exitTickMsg.
 func TestStatusBar_ExitMode_CancelledByKey(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	armed, _ := step(t, m, key("ctrl+c"))
 	if !armed.exiting {
@@ -91,7 +91,7 @@ func TestStatusBar_ExitMode_CancelledByKey(t *testing.T) {
 		t.Fatal("composer should drop the exit hint after the guard is cancelled")
 	}
 
-	m2 := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m2 := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m2, _ = step(t, m2, tea.WindowSizeMsg{Width: 80, Height: 24})
 	armed2, _ := step(t, m2, key("ctrl+c"))
 	if !armed2.exiting {
@@ -106,7 +106,7 @@ func TestStatusBar_ExitMode_CancelledByKey(t *testing.T) {
 // TestStatusBar_ExitMode_CancelledByCtrlX pins clearing the exit guard on
 // ctrl+x (leader arm) without leaving a stale hint in the footer cache.
 func TestStatusBar_ExitMode_CancelledByCtrlX(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m.screen = ScreenSession
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	armed, _ := step(t, m, key("ctrl+c"))
@@ -143,7 +143,7 @@ func TestComposer_Placeholder(t *testing.T) {
 	// Splash / no session → the opencode first-prompt placeholder. Update()
 	// writes composerPlaceholder() to m.input.Placeholder each frame, so the
 	// textarea (the empty composer) shows it.
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	ph := m.composerPlaceholder()
 	if !strings.Contains(ph, `Ask anything...`) {
@@ -157,7 +157,7 @@ func TestComposer_Placeholder(t *testing.T) {
 	}
 
 	// Shell mode → the run-a-command placeholder.
-	m2 := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m2 := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m2, _ = step(t, m2, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m2, _ = step(t, m2, key("!")) // enter shell mode
 	if !m2.shellMode {

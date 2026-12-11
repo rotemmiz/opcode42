@@ -120,7 +120,6 @@ type Model struct {
 	client                       *opcode42client.Opcode42Client
 	ctx                          context.Context
 	cancel                       context.CancelFunc
-	stream                       *opcode42client.EventStream
 	attempt                      int // reconnect backoff attempt
 	eventCount                   int // events seen this connection (status line)
 	nativeMode                   bool
@@ -179,10 +178,8 @@ type Model struct {
 	modalListOff        int
 	renameInput         textinput.Model // text-input overlay (rename current session)
 	nativePasswordInput textinput.Model
-	mcpServers          []mcpItem     // read-only MCP list (GET /mcp)
-	lspServers          []lspItem     // read-only LSP status list (GET /lsp; refreshed on lsp.updated)
-	mcpResources        []mcpResource // MCP resources for @-mention (GET /experimental/resource; 08f H10)
-	skills              []skillItem   // read-only skills list (GET /skill)
+	mcpServers          []mcpItem   // read-only MCP list (GET /mcp)
+	skills              []skillItem // read-only skills list (GET /skill)
 	// permState is the 3-stage permission UI state machine (plan 17 §B3):
 	// permission → always confirm → reject message. The render path
 	// (permission.go permissionView) reads it; the key path
@@ -218,13 +215,6 @@ type Model struct {
 	// the state is for; questionSync resets the state when the active
 	// pending question changes.
 	qBody questionBodyState
-	// qDeferredSSE holds an SSE question.replied/rejected event for OUR own
-	// pending question that arrived while qBody.replying was true (plan 08e
-	// §E4). The event is deferred so the local reply path
-	// (questionRepliedMsg) can record the locally-selected labels before the
-	// store clears the pending question; questionRepliedMsg applies it after
-	// recording. Zero-valued (Type == "") when no event is deferred.
-	qDeferredSSE opcode42client.SSEEvent
 
 	// choices is the connected provider/model catalog (model switcher).
 	choices []modelChoice
@@ -572,7 +562,7 @@ func newModel(cfg Config, native bool) Model {
 	}
 	// The bg-pulse is on by default for the splash (plan 08e §B2). It is
 	// turned off when the session screen is entered (sessionOpenedMsg /
-	// sessionCreatedMsg / sessionsLoadedMsg / forkedMsg) and back on when
+	// sessionOpenedMsg / sessionsLoadedMsg / forkedMsg) and back on when
 	// all sessions are closed (sessionDeletedMsg re-enters the splash).
 	m.view.bgPulse = true
 	// hideThinking defaults to true (collapsed) — matches opencode's full
@@ -744,6 +734,7 @@ func (m Model) applyTheme(name string, p theme.Palette) Model {
 func (m Model) Restore() Model {
 	m.persistEnabled = true
 	kv := loadKV()
+	savedURL := strings.TrimSpace(kv.ServerURL)
 	m.history, m.histIdx = kv.History, -1
 	m.stash = kv.Stash
 	m.diffTreeHidden = kv.HideDiffTree
@@ -795,7 +786,7 @@ func (m Model) Restore() Model {
 	}
 	// If no pinned theme the auto-pick applied in New() already selected the right
 	// default; nothing further needed here.
-	wantSavedModel := !m.nativeMode || m.cfg.URL == "" || m.cfg.URL == kv.ServerURL
+	wantSavedModel := !m.nativeMode || m.cfg.URL == "" || m.cfg.URL == savedURL
 	if wantSavedModel && !m.model.ok() && kv.Provider != "" && kv.Model != "" {
 		m.model = promptModel{Provider: kv.Provider, Model: kv.Model, Variant: kv.Variant}
 	}
@@ -812,9 +803,9 @@ func (m Model) Restore() Model {
 	// the user still needs a way to enter a URL; --no-discover only
 	// suppresses the mDNS browser (the manual URL field still works).
 	urlFromFlag := m.cfg.URL
-	m.nativeVerifiedURL = kv.ServerURL
-	if urlFromFlag == "" && kv.ServerURL != "" {
-		m = m.applyServerURL(kv.ServerURL)
+	m.nativeVerifiedURL = savedURL
+	if urlFromFlag == "" && savedURL != "" {
+		m = m.configureNativeURL(savedURL)
 	}
 	if urlFromFlag == "" && m.cfg.URL == "" {
 		m = m.openConnectModal()
@@ -844,28 +835,15 @@ func (m Model) applyThemeForMode(name string, dark bool) Model {
 	return m
 }
 
-// Init kicks off the daemon health check.
+// Init attaches to a known V2 server or starts discovery for the picker.
 func (m Model) Init() tea.Cmd {
-	if m.nativeMode {
-		if m.native != nil {
-			return tea.Batch(readNativeStartupCmd(m.ctx, m.native, m.cfg), tea.RequestBackgroundColor, m.maybeKickAnim())
-		}
-		if m.modal == modalConnect && m.discoverCtx != nil {
-			return tea.Batch(startDiscoverCmd(m.discoverCtx), tea.RequestBackgroundColor, m.maybeKickAnim())
-		}
-		return tea.RequestBackgroundColor
+	if m.native != nil {
+		return tea.Batch(readNativeStartupCmd(m.ctx, m.native, m.cfg), tea.RequestBackgroundColor, m.maybeKickAnim())
 	}
-	if m.client == nil {
-		if m.modal == modalConnect && m.discoverCtx != nil {
-			return tea.Batch(startDiscoverCmd(m.discoverCtx), m.maybeKickAnim())
-		}
-		return nil
+	if m.modal == modalConnect && m.discoverCtx != nil {
+		return tea.Batch(startDiscoverCmd(m.discoverCtx), tea.RequestBackgroundColor, m.maybeKickAnim())
 	}
-	// Kick the animation tick immediately: the splash screen is the initial state,
-	// and the logo shimmer needs to start running right away (plan 08c M10).
-	// maybeKickAnim() returns animTickCmd() because animating() is true on
-	// ScreenSplash.  The health check and tick run concurrently.
-	return tea.Batch(healthCmd(m.ctx, m.client), m.maybeKickAnim())
+	return tea.RequestBackgroundColor
 }
 
 // ensureFrameCanvas allocates or resizes m.frameCanvas to match m.width×m.height
@@ -1071,11 +1049,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.clearComposer()
 			}
 			if m.exiting {
-				if m.stream != nil {
-					m.stream.Close()
-				}
 				if m.cancel != nil {
-					m.cancel() // cancel any in-flight health/open cmd + SDK work
+					m.cancel()
 				}
 				return m, tea.Quit
 			}
@@ -1411,28 +1386,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m = m.rerenderFull()
 		return m, nil
 
-	case connectedMsg:
-		m.conn, m.status, m.attempt = Connected, "connected", 0
-		// Plan 20: status changed → re-render footer (status bar).
-		m = m.rerenderChrome()
-		// Subscribe to events, bootstrap the session list, resolve the model, and
-		// preload the provider + command catalogs so the switcher/slash popup open
-		// populated. Also bootstrap the LSP/MCP status chrome (plan 08f G.5/G.6)
-		// so the sidebar/footer counts are populated without opening either modal.
-		return m, tea.Batch(openSSECmd(m.ctx, m.client), loadSessionsCmd(m.ctx, m.client), loadConfigCmd(m.ctx, m.client), loadProvidersCmd(m.ctx, m.client), loadCommandsCmd(m.ctx, m.client), loadAgentsCmd(m.ctx, m.client), loadLSPCmd(m.ctx, m.client), loadMCPCmd(m.ctx, m.client), loadMCPResourcesCmd(m.ctx, m.client))
-
-	case configLoadedMsg:
-		if !m.model.ok() {
-			m.model = promptModel{Provider: msg.provider, Model: msg.model}
-			// Plan 20: model changed → re-render footer (status bar shows the
-			// model) + sidebar (context limit reads m.model).
-			m = m.rerenderFull()
-		}
-		if next, cmd, ok := m.maybeSubmitStartupPrompt(); ok {
-			return next, cmd
-		}
-		return m, nil
-
 	case nativeModelsMsg:
 		if msg.client != m.native || msg.location != m.promptDirectory() {
 			return m, nil
@@ -1478,12 +1431,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m = m.rerenderFull()
 		return m, nil
 
-	case commandsLoadedMsg:
-		if msg.err == nil {
-			m.commands = msg.items
-		}
-		return m, nil
-
 	case agentsLoadedMsg:
 		if msg.err != nil {
 			if m.modal == modalAgents {
@@ -1515,33 +1462,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Plan 20: if the active agent was dropped, the status bar mode chip
 		// changed — re-render the footer.
 		if agentDropped {
-			m = m.rerenderChrome()
-		}
-		return m, nil
-
-	case sessionCreatedMsg:
-		if msg.err != nil {
-			m.status = "create session failed: " + msg.err.Error()
-			// Plan 20: status changed → re-render footer.
-			m = m.rerenderChrome()
-			return m, nil
-		}
-		m.store.sessions = upsertSession(m.store.sessions, msg.session)
-		m.store.version++
-		m.cfg.SessionID = msg.session.ID
-		m.screen = ScreenSession
-		m.view.bgPulse = false // session screen — no bg-pulse (plan 08e §B2)
-		// Plan 20: session switch → re-render body + footer + sidebar.
-		m = m.rerenderFull()
-		if msg.command != "" { // a "/command" created this session — run it
-			return m, runCommandCmd(m.ctx, m.client, msg.session.ID, msg.command, msg.arguments)
-		}
-		return m, promptCmd(m.ctx, m.client, msg.session.ID, msg.text, m.model, m.agent, msg.files)
-
-	case promptSentMsg:
-		if msg.err != nil {
-			m.status = "prompt failed: " + msg.err.Error()
-			// Plan 20: status changed → re-render footer.
 			m = m.rerenderChrome()
 		}
 		return m, nil
@@ -1673,9 +1593,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Plan 20: session switch → re-render body + footer + sidebar.
 		m = m.rerenderFull()
-		if next, cmd, ok := m.maybeSubmitStartupPrompt(); ok {
-			return next, tea.Batch(m.readSessionHistory(m.cfg.SessionID), cmd)
-		}
 		return m, m.readSessionHistory(m.cfg.SessionID)
 
 	case mcpLoadedMsg:
@@ -1689,27 +1606,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.mcpServers = msg.items
 		// Plan 20: MCP count changed → re-render sidebar + footer (MCP counts).
-		m = m.rerenderFull()
-		return m, nil
-
-	case mcpResourcesLoadedMsg:
-		// Soft-fail: resources are optional autocomplete extras; leave the
-		// prior list alone on error so a flaky experimental endpoint doesn't
-		// wipe useful mentions mid-session.
-		if msg.err == nil {
-			m.mcpResources = msg.items
-		}
-		return m, nil
-
-	case lspLoadedMsg:
-		if msg.err != nil {
-			// Best-effort: the LSP section simply shows "0 LSP" until the next
-			// successful fetch (bootstrap retries via the next lsp.updated event
-			// or reconnect); no modal surfaces this status today.
-			return m, nil
-		}
-		m.lspServers = msg.items
-		// Plan 20: LSP count changed → re-render sidebar + footer (LSP counts).
 		m = m.rerenderFull()
 		return m, nil
 
@@ -1765,14 +1661,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		return m, nil
 
-	case shellSentMsg:
-		if msg.err != nil {
-			m.status = "shell failed: " + msg.err.Error()
-			// Plan 20: status changed → re-render footer.
-			m = m.rerenderChrome()
-		}
-		return m, nil
-
 	case permissionRepliedMsg:
 		m.permState = permSetReplying(m.permState, false)
 		if msg.err != nil {
@@ -1813,12 +1701,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// "reply failed" status. Non-404 errors still keep the request so
 			// the user can retry.
 			if isHTTPNotFound(msg.err) {
-				// Plan 08e §E4: apply any deferred SSE event (the daemon already
-				// processed the reply; the 404 confirms it) before clearing.
-				if m.qDeferredSSE.Type != "" {
-					m.store = m.store.Reduce(m.qDeferredSSE)
-					m.qDeferredSSE = opcode42client.SSEEvent{}
-				}
 				m.store.questions = removeByID(m.store.questions, msg.id, func(x Question) string { return x.ID })
 				m.store.version++
 				m = m.resetQuestion()
@@ -1826,12 +1708,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m = m.rerenderFull()
 				return m, nil
 			}
-			// Plan 08e §E4: a non-404 error means the daemon rejected the
-			// reply (e.g. transient 500). The deferred SSE event (if any) is
-			// for a prior successful processing — clear it so a retry doesn't
-			// apply a stale event. The user retries against the live daemon
-			// state.
-			m.qDeferredSSE = opcode42client.SSEEvent{}
 			m.status = "question reply failed (try again): " + msg.err.Error()
 			// Plan 20: status changed → re-render footer.
 			m = m.rerenderChrome()
@@ -1842,18 +1718,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The local reply path knows the specific selected labels (from
 		// qBody.answers), so the card shows the labels rather than a bare
 		// "Answered" (the SSE path's fallback). Deduped + upgraded by id
-		// against the SSE path inside recordAnsweredQuestion.
+		// against previous replies inside recordAnsweredQuestion.
 		m = m.recordLocalAnsweredQuestion(msg.id)
-		// Apply any deferred SSE question.replied/rejected event for this
-		// question (plan 08e §E4): if the SSE event arrived while
-		// qBody.replying was true, it was deferred so this handler could
-		// record the labels first. The SSE path's recordAnsweredQuestion is a
-		// no-op (deduped by id) or an upgrade (the local labels win), then it
-		// clears the pending question.
-		if m.qDeferredSSE.Type != "" {
-			m.store = m.store.Reduce(m.qDeferredSSE)
-			m.qDeferredSSE = opcode42client.SSEEvent{}
-		}
 		m.store.questions = removeByID(m.store.questions, msg.id, func(x Question) string { return x.ID })
 		m.store.version++
 		m = m.resetQuestion()
@@ -1891,7 +1757,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case nativeFilesMsg:
-		if msg.client != m.native || msg.directory != m.promptDirectory() {
+		query, active := mentionQuery(m.input.Value())
+		if msg.client != m.native || msg.directory != m.promptDirectory() || !active || query != msg.query {
 			return m, nil
 		}
 		var files []string
@@ -1900,21 +1767,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				files = append(files, entry.Path)
 			}
 		}
-		return m.Update(filesFoundMsg{query: msg.query, files: files})
+		m.ac = autocomplete{open: len(files) > 0, mode: acMention, files: files, sel: clampSel(m.ac.sel, len(files))}
+		m.acPeekPath = ""
+		return m.scheduleMentionPeek()
 
 	case nativePeekMsg:
 		return m.nativePeekResult(msg), nil
-
-	case filesFoundMsg:
-		// Apply only if it still matches the active mention query (drop stale
-		// results); open only when there's something to show.
-		var peekCmd tea.Cmd
-		if q, ok := mentionQuery(m.input.Value()); ok && q == msg.query {
-			m.ac = autocomplete{open: len(msg.files) > 0, mode: acMention, files: msg.files, sel: clampSel(m.ac.sel, len(msg.files))}
-			m.acPeekPath = "" // force peek refresh for new result set
-			m, peekCmd = m.scheduleMentionPeek()
-		}
-		return m, peekCmd
 
 	case sessionsLoadedMsg:
 		if msg.err != nil {
@@ -1940,19 +1798,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Plan 20: session switch + store changed → re-render all (the
 			// subsequent messagesLoadedMsg will trigger another re-render once
 			// the stream is loaded).
-			m = m.rerenderFull()
-			cmds := []tea.Cmd{m.readSessionHistory(m.cfg.SessionID)}
-			if next, cmd, ok := m.maybeSubmitStartupPrompt(); ok {
-				cmds = append(cmds, cmd)
-				return next, tea.Batch(cmds...)
-			}
-			return m, tea.Batch(cmds...)
+			return m.rerenderFull(), m.readSessionHistory(m.cfg.SessionID)
 		}
 		// Plan 20: store changed → re-render all.
 		m = m.rerenderFull()
-		if next, cmd, ok := m.maybeSubmitStartupPrompt(); ok {
-			return next, cmd
-		}
 		return m, nil
 
 	case messagesLoadedMsg:
@@ -2059,46 +1908,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case nativePromptMsg:
 		return m.nativePromptResult(msg)
-
-	case connErrMsg:
-		m.conn, m.err = ConnError, msg.err
-		// Plan 20: status changed → re-render footer.
-		m = m.rerenderChrome()
-		return m, nil
-
-	case streamOpenedMsg:
-		if msg.err != nil {
-			m.conn = Reconnecting
-			m.status = "reconnecting…"
-			cmd := backoffCmd(m.attempt)
-			m.attempt++
-			// Plan 20: status changed → re-render footer.
-			m = m.rerenderChrome()
-			return m, cmd
-		}
-		if m.stream != nil {
-			m.stream.Close() // close any prior stream before replacing it
-		}
-		m.stream = msg.stream
-		m.conn = Connected
-		m.attempt = 0 // a successful reopen resets the backoff
-		// Plan 20: status changed → re-render footer.
-		m = m.rerenderChrome()
-		// E3: re-fetch the pending permission/question lists on reconnect — the
-		// daemon may have cancelled one without an SSE event (agent finalizer),
-		// leaving a stale entry in the store. REPLACE the store's slices with the
-		// daemon's current view (matches Android reconcilePending on reconnect).
-		return m, tea.Batch(listenCmd(m.stream), reconcilePendingCmd(m.ctx, m.client))
-
-	case sseEventMsg:
-		// Single-event path (unit tests). Production uses sseBatchMsg from listenCmd.
-		return m.applySSEBatch([]opcode42client.SSEEvent{msg.ev})
-
-	case sseBatchMsg:
-		// Plan 08 / opencode sdk.tsx: 16ms batch + delta coalesce. One
-		// Update/rerenderFull per flush — not per token — so a same-session
-		// stream no longer lags opencode by seconds.
-		return m.applySSEBatch(msg.evs)
 
 	case todosLoadedMsg:
 		if msg.err == nil && msg.sessionID == m.cfg.SessionID {
@@ -2260,22 +2069,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		return m, nil
 
-	case sseClosedMsg:
-		if m.stream != nil {
-			m.stream.Close() // release the closed stream's conn + context
-		}
-		m.stream = nil
-		m.conn = Reconnecting
-		m.status = "reconnecting…"
-		cmd := backoffCmd(m.attempt)
-		m.attempt++
-		// Plan 20: status changed → re-render footer.
-		m = m.rerenderChrome()
-		return m, cmd
-
-	case reconnectMsg:
-		return m, openSSECmd(m.ctx, m.client)
-
 	// animTickMsg drives the gradient-scanner spinner and any other per-frame
 	// animation (plan 08c M9).  The tick is gated: it only reschedules while
 	// animating() is true, so the render loop is never woken at idle.
@@ -2284,15 +2077,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	//   animating() == true  → increment frame, return a new tick cmd
 	//   animating() == false → do not reschedule; animation is over
 	//
-	// The tick is started (kicked) by sseEventMsg and sessionOpenedMsg below,
-	// which are the natural entry points for a new assistant turn.
 	case animTickMsg:
 		// Purge expired toasts on every tick (plan 08c M11).  toastTick() drains
 		// the queue in-place; once empty toastsLive() returns false, animating()
 		// may return false (if no tools are running), and the tick self-stops.
 		m.toastTick()
 		// Plan 20: recompute animatingCache BEFORE checking it. The tick fires
-		// asynchronously; a tool may have completed (via sseEventMsg) since the
+		// asynchronously; a tool may have completed since the
 		// last Update, so the cached value may be stale. This is the one place
 		// the cache is recomputed in the check path rather than after a
 		// mutation — the tick is the only async event that needs a fresh
@@ -2305,7 +2096,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// unchanged between ticks, so rerenderChrome() (footer + sidebar +
 			// childStatus + animating) is enough — the body rebuild is
 			// skipped. If a reasoning header spinner is in the body, a
-			// subsequent sseEventMsg (the next delta) will trigger a full
+			// subsequent event (the next delta) will trigger a full
 			// rerender.
 			m = m.rerenderChrome()
 			return m, animTickCmd()
@@ -2821,59 +2612,6 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// submit sends the composer's text: it creates a session first if none is open,
-// then prompts. In shell mode it runs the text as a shell command instead.
-// Requires a resolved model.
-func (m Model) submit() (tea.Model, tea.Cmd) {
-	if m.nativeMode {
-		return m.submitNative()
-	}
-	text := m.composeSubmitText()
-	if text == "" && len(m.pendingFiles) == 0 {
-		return m, nil
-	}
-	m.exiting = false  // sending a prompt cancels the armed exit guard
-	m.deleting = false // and the delete-session guard (08f H1a)
-	if !m.model.ok() {
-		m.status = "no model configured (pass --provider/--model)"
-		// Plan 20: status changed → re-render footer.
-		m = m.rerenderChrome()
-		return m, nil
-	}
-	if text != "" {
-		m = m.pushHistory(text) // remember the submission for up/down recall
-	}
-	m.persist()
-	files := m.pendingFiles
-	m.pendingFiles = nil
-	m.pasteParts = nil
-	// Shell mode: run the text as a command in the open session; output streams
-	// back as tool parts. Requires an existing session (no implicit create).
-	if m.shellMode {
-		m.shellMode = false
-		if m.cfg.SessionID == "" {
-			m.status = "open a session before running a shell command"
-			// Plan 20: status changed → re-render footer.
-			m = m.rerenderChrome()
-			return m, nil
-		}
-		m.input.SetValue("")
-		m = m.resizeComposer()
-		// Plan 20: composer cleared + shell mode exited → re-render footer.
-		m = m.rerenderChrome()
-		return m, shellCmd(m.ctx, m.client, m.cfg.SessionID, text, m.effectiveAgent(), m.model)
-	}
-	m.input.SetValue("")
-	m = m.resizeComposer() // collapse back to one row
-	m.scroll.ToTail()      // a new prompt snaps the stream back to the live tail
-	// Plan 20: composer cleared → re-render footer.
-	m = m.rerenderChrome()
-	if m.cfg.SessionID == "" {
-		return m, createSessionCmd(m.ctx, m.client, text, files)
-	}
-	return m, promptCmd(m.ctx, m.client, m.cfg.SessionID, text, m.model, m.agent, files)
-}
-
 // scrollStep is the default lines moved per scrollback keypress / wheel notch
 // when no scroll_speed is configured (plan 08f H13). Prefer m.scrollLines().
 const scrollStep = defaultScrollStep
@@ -2957,24 +2695,6 @@ func (m Model) historyRecall(dir int) (Model, bool) {
 	m.input.SetValue(m.history[m.histIdx])
 	m.input.CursorEnd()
 	return m.resizeComposer(), true
-}
-
-// effectiveAgent resolves an agent name for endpoints that require one (shell):
-// the selected agent, else a "build"-named agent, else the first available, else
-// "build" as a last resort.
-func (m Model) effectiveAgent() string {
-	if m.agent != "" {
-		return m.agent
-	}
-	for _, a := range m.agents {
-		if a.name == "build" {
-			return a.name
-		}
-	}
-	if len(m.agents) > 0 {
-		return m.agents[0].name
-	}
-	return "build"
 }
 
 // applyClipboardRead handles clipboardReadMsg from ctrl+v (plan 08f H2).

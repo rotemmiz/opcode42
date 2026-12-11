@@ -1,11 +1,16 @@
 package tui
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 func TestFilterSlash_BuiltinsFirstByPrefix(t *testing.T) {
@@ -39,7 +44,7 @@ func TestSlashArguments(t *testing.T) {
 }
 
 func TestRefreshAutocomplete_OpenFilterClose(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m.commands = []slashItem{{name: "/init", desc: "setup", kind: slashDaemon}}
 
 	m.input.SetValue("/")
@@ -69,7 +74,7 @@ func TestRefreshAutocomplete_OpenFilterClose(t *testing.T) {
 }
 
 func TestSlash_TypeNavTabEsc(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	m, _ = step(t, m, key("/")) // opens; sel 0 = /new
@@ -92,7 +97,8 @@ func TestSlash_TypeNavTabEsc(t *testing.T) {
 }
 
 func TestSlash_EnterRunsBuiltinModels(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
+	m.serverVersion = "2.4.5"
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.input.SetValue("/models")
 	m, _ = m.refreshAutocomplete()
@@ -105,32 +111,80 @@ func TestSlash_EnterRunsBuiltinModels(t *testing.T) {
 	}
 }
 
-func TestSlash_EnterRunsDaemonCommand(t *testing.T) {
-	// with a session → runs directly
-	m := New(Config{URL: "http://x", SessionID: "ses_1"})
-	m.commands = []slashItem{{name: "/review", kind: slashDaemon}}
-	m.input.SetValue("/review pr")
-	m, _ = m.refreshAutocomplete()
-	next, cmd := m.acceptSlash()
-	if cmd == nil {
-		t.Fatal("accepting a daemon command with a session should dispatch the run")
-	}
-	if nm := next.(Model); nm.ac.open || nm.input.Value() != "" {
-		t.Fatal("accept should close the popup and clear the composer")
-	}
+type commandFixtureTransport http.HandlerFunc
 
-	// no session → creates one first (still dispatches)
-	m2 := New(Config{URL: "http://x"})
-	m2.commands = []slashItem{{name: "/review", kind: slashDaemon}}
-	m2.input.SetValue("/review")
-	m2, _ = m2.refreshAutocomplete()
-	if _, cmd := m2.acceptSlash(); cmd == nil {
-		t.Fatal("a daemon command with no session should create one then run")
+func (handle commandFixtureTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response := httptest.NewRecorder()
+	handle(response, request)
+	return response.Result(), nil
+}
+
+func TestSlash_EnterRunsDaemonCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		session string
+	}{
+		{name: "open session", session: "ses_existing"},
+		{name: "new session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantSession := tc.session
+			if wantSession == "" {
+				wantSession = "ses_created"
+			}
+			transport := commandFixtureTransport(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				switch r.URL.Path {
+				case "/api/session":
+					if tc.session != "" {
+						t.Error("command created a session despite an open session")
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": Session{ID: wantSession}})
+				case "/api/session/" + wantSession + "/command":
+					var args struct{ Name, Text string }
+					if err := json.NewDecoder(r.Body).Decode(&args); err != nil || args.Name != "review" || args.Text != "pr" {
+						t.Errorf("command payload = %+v, %v", args, err)
+					}
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected command path: %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			})
+			const endpoint = "http://fixture"
+			client, err := openv2.New(endpoint, openv2.Options{HTTPClient: &http.Client{Transport: transport}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := NewV2(Config{URL: endpoint, SessionID: tc.session})
+			m.native = client
+			m.conn = Connected
+			m.commands = []slashItem{{name: "/review", kind: slashDaemon}}
+			m.input.SetValue("/review pr")
+			m, _ = m.refreshAutocomplete()
+			m, cmd := step(t, m, key("enter"))
+			if cmd == nil || m.ac.open || m.input.Value() != "/review pr" {
+				t.Fatalf("command should close the popup and keep the draft while admission is pending: %q", m.input.Value())
+			}
+			result := cmd().(nativeCommandMsg)
+			if result.err != nil {
+				t.Fatal(result.err)
+			}
+			m, _ = step(t, m, result)
+			if m.input.Value() != "" || m.cfg.SessionID != wantSession {
+				t.Fatalf("command admission should clear the draft and keep the owning session: %q, %q", m.input.Value(), m.cfg.SessionID)
+			}
+		})
 	}
 }
 
 func TestAutocompleteView_EmptyWhenClosed(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	if m.autocompleteView() != "" {
 		t.Fatal("popup view should be empty when closed")
 	}
@@ -144,7 +198,7 @@ func TestAutocompleteView_EmptyWhenClosed(t *testing.T) {
 // TestAutocompleteView_AlignedDescriptions pins slash rows so descriptions
 // start on the same column (name padded to max+2, matching opencode).
 func TestAutocompleteView_AlignedDescriptions(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_1"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
 	m.commands = []slashItem{
 		{name: "/new", desc: "Start a new session", kind: slashBuiltin},
@@ -190,7 +244,7 @@ func TestAutocompleteView_AlignedDescriptions(t *testing.T) {
 // TestAutocompleteView_MatchesInputBarWidth pins "/" menu width = composer
 // barWidth (opencode autocomplete width = anchor.width).
 func TestAutocompleteView_MatchesInputBarWidth(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_1"})
 	m.screen = ScreenSession
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
 	m.input.SetValue("/")

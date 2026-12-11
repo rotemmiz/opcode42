@@ -27,7 +27,7 @@ type nativePromptMsg struct {
 	err      error
 }
 
-func (m Model) submitNative() (tea.Model, tea.Cmd) {
+func (m Model) submit() (tea.Model, tea.Cmd) {
 	if m.native == nil || m.conn != Connected || m.nativeSending {
 		return m, nil
 	}

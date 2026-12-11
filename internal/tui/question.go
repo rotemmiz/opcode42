@@ -253,11 +253,6 @@ func (m Model) resetQuestion() Model {
 // replies that originated elsewhere. Deduped + upgraded by id inside
 // recordAnsweredQuestion (a later local reply with labels wins over an earlier
 // SSE label-less entry).
-//
-// Relies on the SSE-clear deferral in the sseEventMsg handler: when a local
-// reply is in flight (qBody.replying), the SSE question.replied/rejected event
-// for our own question is deferred until AFTER this runs, so the pending
-// question is still in the store here.
 func (m Model) recordLocalAnsweredQuestion(id string) Model {
 	var q *Question
 	for i := range m.store.questions {

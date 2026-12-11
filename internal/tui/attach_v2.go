@@ -75,6 +75,7 @@ func (m Model) bindNativeURL(endpoint string) (Model, tea.Cmd, error) {
 		m.cfg.Provider, m.cfg.Model, m.cfg.Agent = "", "", ""
 		m.cfg.Directory = ""
 		m.choices, m.agents, m.commands = nil, nil, nil
+		m.mcpServers, m.skills = nil, nil
 		m.store = newStore()
 		m.screen = ScreenSplash
 	}
@@ -90,6 +91,7 @@ func (m Model) bindNativeURL(endpoint string) (Model, tea.Cmd, error) {
 	m.serverVersion, m.nativeHistoryCursor, m.nativeSessionsCursor = "", "", ""
 	m.revertMessageID = ""
 	m.conn, m.err, m.status, m.attempt = Connecting, nil, "connecting to "+endpoint, 0
+	m.eventCount = 0
 	return m, cleanup, nil
 }
 
@@ -300,7 +302,7 @@ func (m Model) nativeStreamResult(msg nativeStreamMsg) (tea.Model, tea.Cmd) {
 	m.nativeStream = msg.stream
 	m.conn, m.attempt = Connected, 0
 	m.status = "V2 · " + m.serverVersion
-	commands := []tea.Cmd{readNativeFrameCmd(msg.stream), m.requestNativeActive()}
+	commands := []tea.Cmd{readNativeFrameCmd(msg.stream), m.requestNativeActive(), m.requestMCP()}
 	if reconnecting {
 		commands = append(commands, m.syncNativeSession())
 	} else {
@@ -308,7 +310,7 @@ func (m Model) nativeStreamResult(msg nativeStreamMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.startupPromptArmed {
 		m.startupPromptArmed = false
-		next, submit := m.submitNative()
+		next, submit := m.submit()
 		return next, tea.Batch(append(commands, submit)...)
 	}
 	return m.rerenderChrome(), tea.Batch(commands...)
@@ -328,10 +330,14 @@ func (m Model) nativeFrameResult(msg nativeFrameMsg) (tea.Model, tea.Cmd) {
 		m.nativeStream = nil
 		return m.nativeReconnect()
 	}
-	if strings.HasPrefix(msg.frame.Type, "tui.") {
+	m.eventCount++
+	if msg.frame.Type == "mcp.status.changed" || strings.HasPrefix(msg.frame.Type, "tui.") {
 		command := readNativeFrameCmd(msg.stream)
 		if location := msg.frame.Location; location != nil && (location.WorkspaceID != "" || location.Directory != m.promptDirectory()) {
 			return m, command
+		}
+		if msg.frame.Type == "mcp.status.changed" {
+			return m, tea.Batch(command, m.requestMCP())
 		}
 		next, action, _ := m.handleTUIControlEvent(msg.frame.Type, msg.frame.Data)
 		return next, tea.Batch(command, action)

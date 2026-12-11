@@ -3,7 +3,6 @@ package tui
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -43,8 +42,7 @@ type clipboardReadMsg struct {
 type pendingFile struct {
 	Filename string
 	Mime     string
-	URL      string          // data:<mime>;base64,<payload> or resource URI
-	Source   json.RawMessage `json:"source,omitempty"`
+	URL      string // data:<mime>;base64,<payload> or resource URI
 }
 
 func copyClipboardCmd(text string, enabled bool) tea.Cmd {

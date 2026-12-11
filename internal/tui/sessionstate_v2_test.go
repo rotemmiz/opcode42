@@ -130,12 +130,31 @@ func TestNativeCommandCompletionKeepsTheOtherSessionDraft(t *testing.T) {
 	}
 }
 
+func TestNativeShellRejectionKeepsTheDraftInShellMode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/session/ses_a/shell" {
+			t.Errorf("unexpected shell request %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	m := NewV2(Config{URL: server.URL, SessionID: "ses_a"})
+	defer m.Close()
+	m.conn, m.shellMode = Connected, true
+	m.input.SetValue("printf example")
+	next, submit := m.submit()
+	m, _ = step(t, next.(Model), submit())
+	if !m.shellMode || m.input.Value() != "printf example" || m.nativeSending {
+		t.Fatal("a rejected shell command must stay in shell mode so Enter can retry it")
+	}
+}
+
 func TestNativePromptAdmissionConsumesOnlyTheUneditedOriginatingDraft(t *testing.T) {
 	for _, edit := range []bool{false, true} {
 		m := NewV2(Config{URL: "http://localhost", SessionID: "ses_a", Directory: "/a"})
 		m.conn = Connected
 		m.input.SetValue("sent draft")
-		updated, _ := m.submitNative()
+		updated, _ := m.submit()
 		m = updated.(Model)
 		result := nativePromptMsg{client: m.native, attempt: m.nativePrompt, applied: m.nativePrompt.draft,
 			admitted: openv2.InboxItem{ID: m.nativePrompt.id, SessionID: "ses_a"}}
@@ -170,7 +189,7 @@ func TestNativeFirstPromptReconcilesPendingDecisionsAfterAdoptingSession(t *test
 	defer m.Close()
 	m.conn = Connected
 	m.input.SetValue("first prompt")
-	updated, _ := m.submitNative()
+	updated, _ := m.submit()
 	m = updated.(Model)
 	result := nativePromptMsg{client: m.native, attempt: m.nativePrompt, applied: m.nativePrompt.draft, created: &Session{ID: "ses_a", Directory: "/a"},
 		admitted: openv2.InboxItem{ID: m.nativePrompt.id, SessionID: "ses_a"}}
@@ -196,21 +215,21 @@ func TestNativePromptRetriesRetainIDAcrossAnInterveningSession(t *testing.T) {
 	defer m.Close()
 	m.conn = Connected
 	m.input.SetValue("prompt A")
-	next, _ := m.submitNative()
+	next, _ := m.submit()
 	m = next.(Model)
 	first := m.nativePrompt
 	m, _ = step(t, m, nativePromptMsg{client: m.native, attempt: first, err: errors.New("response lost")})
 
 	m, _ = m.openSession("ses_b")
 	m.input.SetValue("prompt B")
-	next, _ = m.submitNative()
+	next, _ = m.submit()
 	m = next.(Model)
 	second := m.nativePrompt
 	m, _ = step(t, m, nativePromptMsg{client: m.native, attempt: second, applied: second.draft,
 		admitted: openv2.InboxItem{ID: second.id, SessionID: "ses_b"}})
 
 	m, _ = m.openSession("ses_a")
-	next, _ = m.submitNative()
+	next, _ = m.submit()
 	if attempt := next.(Model).nativePrompt; attempt == nil || attempt.id != first.id {
 		t.Fatalf("retry did not reuse the first admission ID: %+v", attempt)
 	}

@@ -121,16 +121,3 @@ func (m Model) tasksDockView(width int) string {
 		Width(width).
 		Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 }
-
-// isTodoWriteEvent reports whether an SSE event is a todowrite tool part update
-// (the signal to refetch todos, since there's no todo event). Decodes the typed
-// part rather than substring-matching the raw JSON.
-func isTodoWriteEvent(ev opcode42client.SSEEvent) bool {
-	if ev.Type != "message.part.updated" {
-		return false
-	}
-	var p struct {
-		Part Part `json:"part"`
-	}
-	return decode(ev.Properties, &p) && p.Part.Type == "tool" && p.Part.Tool == "todowrite"
-}

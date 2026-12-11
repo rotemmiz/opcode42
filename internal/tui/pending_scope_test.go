@@ -1,10 +1,7 @@
 package tui
 
 import (
-	"encoding/json"
 	"testing"
-
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
 // TestPendingScope_ParentAggregatesChildren pins plan 08f H18 / opencode
@@ -99,24 +96,3 @@ func TestPendingScopeIDs_UnloadedSessionIsEmpty(t *testing.T) {
 // TestQuestionSSE_DeferUsesRequestIDNotScope pins that an in-flight reply
 // still defers question.replied after navigating out of scope (child view),
 // so recordLocalAnsweredQuestion can run before the store clears.
-func TestQuestionSSE_DeferUsesRequestIDNotScope(t *testing.T) {
-	m := withSubagents()
-	m.store.questions = []Question{{
-		ID: "qst_1", SessionID: "ses_parent",
-		Questions: []QuestionInfo{{Question: "Q", Options: []QuestionOption{opt("a")}}},
-	}}
-	m.qBody = questionBodyState{requestID: "qst_1", answers: [][]string{{"a"}}, replying: true}
-	// Navigate into a child while the reply is in flight — pendingQuestion
-	// becomes nil (H18), but the SSE defer must still fire.
-	m.cfg.SessionID = "ses_child1"
-	props, _ := json.Marshal(map[string]any{"requestID": "qst_1"})
-	m, _ = step(t, m, sseEventMsg{ev: opcode42client.SSEEvent{
-		Type: "question.replied", Properties: props,
-	}})
-	if m.qDeferredSSE.Type != "question.replied" {
-		t.Fatalf("expected deferred SSE while replying out of scope; got type=%q", m.qDeferredSSE.Type)
-	}
-	if len(m.store.questions) != 1 {
-		t.Fatalf("deferred SSE must not clear the store yet; got %+v", m.store.questions)
-	}
-}

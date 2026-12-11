@@ -209,7 +209,7 @@ func mcpStatusLabel(status string) string {
 //
 //   - Session title (bold)
 //   - CONTEXT section: token counts (input/output) + cost
-//   - LSP section: server count with a green/muted status dot
+//   - MCP server and child-agent status when present
 //   - Footer: cwd path + Opcode42 version tag
 //
 // Each section header uses s.Dim (all-caps muted label) and each row is a plain
@@ -255,14 +255,12 @@ func (m Model) sidebarView() string {
 	b.WriteString(base.Render(strconv.Itoa(ctx.percent)) + faint.Render("% used") + "\n")
 	b.WriteString(faint.Render(fmt.Sprintf("$%.2f spent", ctx.cost)) + "\n")
 
-	b.WriteString("\n")
-
 	// MCP section (opencode sidebar/mcp.tsx, order 200) — server status list,
 	// one row per configured server with a status dot, shown only when at
 	// least one server is configured (mirrors the plugin's
 	// `<Show when={list().length > 0}>`).
 	if len(m.mcpServers) > 0 {
-		b.WriteString(dim.Render("MCP") + "\n")
+		b.WriteString("\n" + dim.Render("MCP") + "\n")
 		for _, srv := range m.mcpServers {
 			dot := s.InkOn(mcpDotColor(srv.Status, s.P), panelBg).Render("•")
 			label := srv.Name
@@ -270,29 +268,6 @@ func (m Model) sidebarView() string {
 				label += "  " + lbl
 			}
 			b.WriteString(dot + s.SpaceOn(panelBg) + base.Render(truncate(label, sidebarWidth-4)) + "\n")
-		}
-		b.WriteString("\n")
-	}
-
-	// LSP section (opencode sidebar/lsp.tsx, order 300) — one row per running
-	// LSP client with a connected/error status dot; "servers will activate as
-	// files are read" placeholder when none have spawned yet (lsp is lazy —
-	// see internal/server/lsp_handlers.go).
-	b.WriteString(dim.Render("LSP") + "\n")
-	if len(m.lspServers) == 0 {
-		b.WriteString(faint.Render("LSPs will activate as files are read") + "\n")
-	} else {
-		for _, it := range m.lspServers {
-			col := s.P.Green
-			if it.Status != "connected" {
-				col = s.P.Red
-			}
-			dot := s.InkOn(col, panelBg).Render("•")
-			label := it.ID
-			if it.Root != "" {
-				label += " " + it.Root
-			}
-			b.WriteString(dot + s.SpaceOn(panelBg) + faint.Render(truncate(label, sidebarWidth-4)) + "\n")
 		}
 	}
 

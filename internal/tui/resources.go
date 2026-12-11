@@ -1,39 +1,14 @@
 package tui
 
-import (
-	"context"
-	"encoding/json"
-	"sort"
-
-	tea "charm.land/bubbletea/v2"
-
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
-)
-
-// Read-only resource dialogs (plan 08a §G): configured MCP servers (GET /mcp)
-// and available skills (GET /skill). Plus the static help/keybindings table (§E).
-
-// mcpItem is one configured MCP server (GET /mcp — openapi MCPStatus map:
-// status + an optional error, matching opencode's sync.data.mcp).
+// mcpItem is the sidebar and modal entry for a configured MCP server.
 type mcpItem struct {
 	Name   string
-	Status string // connected|disabled|failed|needs_auth|needs_client_registration
-	Error  string // present for "failed" (openapi MCPStatus.error)
+	Status string
 }
 
-// skillItem is one available skill (GET /skill items: name/description/...).
 type skillItem struct {
 	Name        string
 	Description string
-}
-
-// lspItem is one running LSP client's status (GET /lsp — openapi LSPStatus:
-// id, name, root, status), matching opencode's sync.data.lsp map.
-type lspItem struct {
-	ID     string
-	Name   string
-	Root   string
-	Status string // "connected" | "error"
 }
 
 type (
@@ -45,128 +20,7 @@ type (
 		items []skillItem
 		err   error
 	}
-	lspLoadedMsg struct {
-		items []lspItem
-		err   error
-	}
-	mcpResourcesLoadedMsg struct {
-		items []mcpResource
-		err   error
-	}
 )
-
-// mcpResource is one MCP resource from GET /experimental/resource
-// (openapi McpResource; plan 08f H10 / G.10).
-type mcpResource struct {
-	Name        string `json:"name"`
-	URI         string `json:"uri"`
-	Client      string `json:"client"`
-	Description string `json:"description,omitempty"`
-	MimeType    string `json:"mimeType,omitempty"`
-}
-
-// loadMCPCmd fetches the configured MCP servers' status.
-func loadMCPCmd(ctx context.Context, c *opcode42client.Opcode42Client) tea.Cmd {
-	return func() tea.Msg {
-		// GET /mcp is a name→status map: { "<name>": { status, error? } }.
-		var raw map[string]json.RawMessage
-		if err := c.GetJSON(ctx, "/mcp", &raw); err != nil {
-			return mcpLoadedMsg{err: err}
-		}
-		items := make([]mcpItem, 0, len(raw))
-		for name, cfg := range raw {
-			status, errMsg := mcpStatus(cfg)
-			items = append(items, mcpItem{Name: name, Status: status, Error: errMsg})
-		}
-		sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-		return mcpLoadedMsg{items: items}
-	}
-}
-
-// loadMCPResourcesCmd fetches available MCP resources (GET /experimental/resource)
-// for the @-mention popup (plan 08f H10 / G.10; opencode sync.data.mcp_resource).
-func loadMCPResourcesCmd(ctx context.Context, c *opcode42client.Opcode42Client) tea.Cmd {
-	return func() tea.Msg {
-		var raw map[string]mcpResource
-		if err := c.GetJSON(ctx, "/experimental/resource", &raw); err != nil {
-			return mcpResourcesLoadedMsg{err: err}
-		}
-		items := make([]mcpResource, 0, len(raw))
-		for _, r := range raw {
-			if r.Name == "" || r.URI == "" {
-				continue
-			}
-			items = append(items, r)
-		}
-		sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
-		return mcpResourcesLoadedMsg{items: items}
-	}
-}
-
-// mcpStatus best-effort pulls the status + error out of a server status blob.
-// The daemon's GET /mcp returns {status, error?} (openapi MCPStatus); the
-// state/enabled/type fallbacks tolerate older/looser config-shaped payloads.
-func mcpStatus(cfg json.RawMessage) (status, errMsg string) {
-	var m struct {
-		Status  string `json:"status"`
-		State   string `json:"state"`
-		Type    string `json:"type"`
-		Enabled *bool  `json:"enabled"`
-		Error   string `json:"error"`
-	}
-	_ = json.Unmarshal(cfg, &m)
-	switch {
-	case m.Status != "":
-		status = m.Status
-	case m.State != "":
-		status = m.State
-	case m.Enabled != nil && !*m.Enabled:
-		status = "disabled"
-	case m.Type != "":
-		status = m.Type
-	}
-	return status, m.Error
-}
-
-// loadLSPCmd fetches the running LSP clients' status (plan 08f G.5/G.6).
-// Bootstrapped on connect and re-fetched on the `lsp.updated` SSE event
-// (lsp/lsp.ts:294 fires it after a client's first successful handshake).
-func loadLSPCmd(ctx context.Context, c *opcode42client.Opcode42Client) tea.Cmd {
-	return func() tea.Msg {
-		var arr []struct {
-			ID     string `json:"id"`
-			Name   string `json:"name"`
-			Root   string `json:"root"`
-			Status string `json:"status"`
-		}
-		if err := c.GetJSON(ctx, "/lsp", &arr); err != nil {
-			return lspLoadedMsg{err: err}
-		}
-		items := make([]lspItem, 0, len(arr))
-		for _, it := range arr {
-			items = append(items, lspItem{ID: it.ID, Name: it.Name, Root: it.Root, Status: it.Status})
-		}
-		return lspLoadedMsg{items: items}
-	}
-}
-
-// loadSkillsCmd fetches the available skills.
-func loadSkillsCmd(ctx context.Context, c *opcode42client.Opcode42Client) tea.Cmd {
-	return func() tea.Msg {
-		var arr []struct {
-			Name        string `json:"name"`
-			Description string `json:"description"`
-		}
-		if err := c.GetJSON(ctx, "/skill", &arr); err != nil {
-			return skillsLoadedMsg{err: err}
-		}
-		items := make([]skillItem, 0, len(arr))
-		for _, s := range arr {
-			items = append(items, skillItem{Name: s.Name, Description: s.Description})
-		}
-		return skillsLoadedMsg{items: items}
-	}
-}
 
 // helpRows is the static keybinding/command reference for the help overlay
 // (plan 08a §E, expanded in plan 08e §F3 to cover the full keybind surface).
