@@ -169,13 +169,17 @@ func gitLocationProject(ctx context.Context, root string) (locationProject, bool
 }
 
 func runLocationGit(ctx context.Context, directory string, arguments ...string) (string, error) {
+	output, err := locationGitCommand(ctx, directory, arguments...).Output()
+	return string(output), err
+}
+
+func locationGitCommand(ctx context.Context, directory string, arguments ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", arguments...)
 	cmd.Dir = directory
 	// History lookup uses local objects even in a partial clone. An empty allowlist
 	// also blocks transport helpers on Git versions without GIT_NO_LAZY_FETCH.
 	cmd.Env = append(cmd.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_OPTIONAL_LOCKS=0")
-	output, err := cmd.Output()
-	return string(output), err
+	return cmd
 }
 
 func resolveLocationPath(directory, path string) string {

@@ -122,10 +122,14 @@ func vcsGitWorktree(ctx context.Context, directory string) string {
 }
 
 func runVCSGit(ctx context.Context, directory string, args ...string) (string, error) {
-	return runLocationGit(ctx, directory, append([]string{
+	return runLocationGit(ctx, directory, vcsGitArguments(args...)...)
+}
+
+func vcsGitArguments(args ...string) []string {
+	return append([]string{
 		"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-c", "core.quotepath=false",
 		"-c", "log.showSignature=false",
-	}, args...)...)
+	}, args...)
 }
 
 func vcsGitBranch(ctx context.Context, directory string) string {

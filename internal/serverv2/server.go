@@ -143,6 +143,8 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/vcs", vcs.get)
 	mux.Get("/api/vcs/base", vcs.base)
 	mux.Get("/api/vcs/branch", vcs.branches)
+	mux.Get("/api/vcs/diff", vcs.diff)
+	mux.Get("/api/vcs/status", vcs.status)
 	events := newEventFeed(opts.Stopping)
 	mux.Get("/api/event", events.serve)
 	terminals := newPTYRoutes(opts.Cwd, events)
