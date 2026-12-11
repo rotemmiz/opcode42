@@ -3,12 +3,29 @@ package pluginbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestPeerDeadlineClosesStalledWrite(t *testing.T) {
+	local, worker := net.Pipe()
+	defer func() { _ = worker.Close() }()
+	peer := newConn(local, nil, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := peer.call(ctx, "stalled", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("call with stalled worker: %v", err)
+	}
+	select {
+	case <-peer.Done():
+	case <-time.After(time.Second):
+		t.Fatal("peer remained open after a partial frame")
+	}
+}
 
 // fakeHost is an in-process JSON-RPC peer standing in for the Node/Bun sidecar.
 // It speaks the same length-prefixed framing over a net.Pipe end and lets each

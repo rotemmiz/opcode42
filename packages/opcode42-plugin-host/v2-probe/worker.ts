@@ -1,27 +1,53 @@
+import { AsyncLocalStorage } from "node:async_hooks"
+import { Console } from "node:console"
 import { createInterface } from "node:readline"
 import { Host } from "@opencode/plugin/host"
 import { ensurePluginRuntime } from "@opencode/plugin/runtime"
-ensurePluginRuntime()
 
+const framed = process.argv.includes("--framed")
+if (framed) globalThis.console = new Console({ stdout: process.stderr, stderr: process.stderr })
+ensurePluginRuntime()
 
 const handlers = new Map<string, (...args: any[]) => unknown>()
 const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>()
+const maxFrameBytes = 64 << 20
+const commandOwner = new AsyncLocalStorage<unknown>()
 let nextID = 0
 let cleanup: (() => unknown) | undefined
 let pluginID: string | undefined
-const lines = createInterface({ input: process.stdin })
-const send = (message: unknown) => process.stdout.write(JSON.stringify(message) + "\n")
+let activation: Promise<unknown> | undefined
+let shutdown: Promise<void> | undefined
+let inputOpen = true
+
+function send(message: object) {
+  if (!inputOpen) return
+  if (!framed) {
+    process.stdout.write(JSON.stringify(message) + "\n")
+    return
+  }
+  const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...message }))
+  if (body.length > maxFrameBytes) throw new Error("plugin frame exceeds limit")
+  const header = Buffer.allocUnsafe(4)
+  header.writeUInt32BE(body.length)
+  process.stdout.write(header)
+  process.stdout.write(body)
+}
 
 function callback(method: string, params: unknown) {
   return new Promise<any>((resolve, reject) => {
+    if (!inputOpen) throw new Error("plugin input closed")
     const id = ++nextID
     pending.set(id, { resolve, reject })
-    send({ id, method, params })
+    try {
+      send({ id, method, params })
+    } catch (error) {
+      pending.delete(id)
+      reject(error)
+    }
   })
 }
 
 async function activate(params: { directory: string; name?: string; options: unknown }) {
-  if (pluginID) throw new Error("already activated")
   const { server } = Host.resolve(params)
   if (!server) throw new Error("server entrypoint missing")
   const { default: plugin } = await Host.load(server) as {
@@ -59,7 +85,29 @@ async function activate(params: { directory: string; name?: string; options: unk
           },
         }),
       },
+      command: {
+        transform: async (transform: (editor: object) => void) => transform({
+          add({ execute, ...descriptor }: { name: string; description?: string; execute: (input: unknown) => unknown }) {
+            register(`command.${descriptor.name}`, ({ invocation, owner }) =>
+              commandOwner.run(owner, () => execute(invocation)), descriptor)
+          },
+        }),
+      },
+      rpc: {
+        async register(
+          definition: { id: string; methods: Record<string, { input: unknown; output: unknown }> },
+          implementation: Record<string, (input: unknown) => unknown>,
+        ) {
+          for (const [name, { input, output }] of Object.entries(definition.methods)) {
+            const execute = implementation[name]
+            if (typeof execute !== "function") throw new Error(`missing RPC implementation ${name}`)
+            register(`rpc.${Buffer.byteLength(definition.id)}.${definition.id}.${name}`,
+              (value) => execute.call(implementation, value), { input, output })
+          }
+        },
+      },
       session: {
+        prompt: (input: unknown) => callback("session.prompt", { pluginID: plugin.id, args: [input, commandOwner.getStore()] }),
         async hook(name: string, hook: (event: object) => unknown) {
           register(`session.hook.${name}`, async (event) => {
             await hook(event)
@@ -86,38 +134,94 @@ function metrics() {
   return { rssBytes: process.memoryUsage().rss, cpuMicros: process.cpuUsage() }
 }
 
-async function invoke(method: string, params: any) {
-  if (method === "activate") return activate(params)
-  if (method === "metrics") return metrics()
-  if (method === "shutdown") {
+function deactivate() {
+  return shutdown ??= (async () => {
     try {
+      await activation?.catch(() => {})
       await cleanup?.()
     } finally {
       handlers.clear()
       pluginID = undefined
       cleanup = undefined
     }
-    return null
+  })().finally(() => { shutdown = undefined })
+}
+
+async function invoke(method: string, params: any) {
+  if (method === "activate") {
+    if (activation || pluginID || shutdown) throw new Error("already activated")
+    activation = activate(params)
+    try {
+      return await activation
+    } finally {
+      activation = undefined
+    }
   }
+  if (method === "metrics") return metrics()
+  if (method === "shutdown" || method === "host.shutdown") return deactivate()
   const handler = handlers.get(method)
   if (!handler) throw new Error(`no handler for ${method}`)
   return handler(params)
 }
 
-lines.on("line", (line) => {
+function receive(line: string) {
   const message = JSON.parse(line)
   if (message.method === undefined) {
     const request = pending.get(message.id)
     if (!request) throw new Error(`unknown callback ${message.id}`)
     pending.delete(message.id)
-    if (message.error) request.reject(new Error(message.error))
+    if (message.error) request.reject(new Error(message.error.message ?? message.error))
     else request.resolve(message.result)
     return
   }
   // Dispatch without awaiting inside the reader so a callback result can arrive
   // while its initiating request is still running.
   void invoke(message.method, message.params).then(
-    (result) => send({ id: message.id, result: result ?? null }),
-    (error) => send({ id: message.id, error: error instanceof Error ? error.message : String(error) }),
+    (result) => { if (message.id !== undefined) send({ id: message.id, result: result ?? null }) },
+    (error) => {
+      const text = error instanceof Error ? error.message : String(error)
+      if (message.id !== undefined) send({ id: message.id, error: framed ? { code: -32000, message: text } : text })
+      else console.error(text)
+    },
   )
-})
+}
+
+function closeInput() {
+  if (!inputOpen) return
+  inputOpen = false
+  for (const request of pending.values()) request.reject(new Error("plugin input closed"))
+  pending.clear()
+  void deactivate().then(
+    () => { if (framed) process.exit() },
+    (error) => { console.error(error); process.exitCode = 1; if (framed) process.exit() },
+  )
+}
+
+if (framed) {
+  const header = Buffer.allocUnsafe(4)
+  let frame = header
+  let offset = 0
+  process.stdin.on("end", closeInput)
+  process.stdin.on("close", closeInput)
+  process.stdin.on("data", (data: Buffer) => {
+    for (let start = 0; start < data.length;) {
+      const count = data.copy(frame, offset, start)
+      start += count
+      offset += count
+      if (offset < frame.length) continue
+      if (frame === header) {
+        const length = header.readUInt32BE()
+        if (length === 0 || length > maxFrameBytes) throw new Error("invalid plugin frame length")
+        frame = Buffer.allocUnsafe(length)
+      } else {
+        receive(frame.toString("utf8"))
+        frame = header
+      }
+      offset = 0
+    }
+  })
+} else {
+  const lines = createInterface({ input: process.stdin })
+  lines.on("line", receive)
+  lines.on("close", closeInput)
+}

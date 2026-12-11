@@ -440,3 +440,30 @@ jobs:
           name: v2-full-install-components
           path: ${{ runner.temp }}/v2-full-install/
           if-no-files-found: ignore
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Verify native V2 plugins and released SDKs
+        run: |
+          plugin_host="$RUNNER_TEMP/opcode42-plugin-host"
+          mkdir -p "$plugin_host"
+          cp packages/opcode42-plugin-host/v2-probe/{worker.ts,package.json,bun.lock} "$plugin_host/"
+          (cd "$plugin_host" && bun install --frozen-lockfile --ignore-scripts)
+          archive="$RUNNER_TEMP/opencode-restart-v2.tar.gz"
+          candidate="$RUNNER_TEMP/opcoded-v2-bootstrap"
+          settings="$RUNNER_TEMP/v2-bootstrap-settings.json"
+          results="$RUNNER_TEMP/v2-plugin-sdk"
+          mkdir -p "$results"
+          python3 -B conformance/rewrite/v2_plugin_fixture.py --oracle "$archive" \
+            --candidate "$candidate" --candidate-config "$settings" --output "$results/paired.json"
+          python3 -B conformance/rewrite/capture_released_sdk_smoke.py "$archive" "$results/stock" \
+            --node-modules "$plugin_host/node_modules"
+          python3 -B conformance/rewrite/capture_released_sdk_smoke.py "$candidate" "$results/go" \
+            --candidate-config "$settings" --node-modules "$plugin_host/node_modules"
+      - name: Upload V2 plugin and released SDK evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-plugin-sdk
+          path: ${{ runner.temp }}/v2-plugin-sdk/
+          if-no-files-found: ignore

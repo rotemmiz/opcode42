@@ -10,11 +10,18 @@ python3 conformance/rewrite/capture_released_sdk_smoke.py \
 
 For a local candidate, pass its executable in the same position and provide
 the [launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate).
+For Go, stage the companion worker alongside the candidate executable and put
+Bun 1.4.4 on `PATH`. The same lockfile supplies both the worker dependencies
+and the published SDKs used by this check.
 
 ```sh
+host=/path/to/opcode42-plugin-host
+mkdir -p "$host"
+cp packages/opcode42-plugin-host/v2-probe/{worker.ts,package.json,bun.lock} "$host/"
+(cd "$host" && bun install --frozen-lockfile --ignore-scripts)
 python3 conformance/rewrite/capture_released_sdk_smoke.py \
   /path/to/daemon /path/to/evidence --candidate-config /path/to/daemon.json \
-  --bun /path/to/bun-1.4.4 --node-modules /path/to/node_modules
+  --node-modules "$host/node_modules"
 ```
 
 The harness imports the published Promise and Effect entry points unchanged.

@@ -23,6 +23,7 @@ type scopedCatalog struct {
 type catalogRoutes struct {
 	cwd      string
 	provider *v2provider.Resolver
+	plugins  *pluginRoutes
 }
 
 func (routes catalogRoutes) providers(w http.ResponseWriter, r *http.Request) {

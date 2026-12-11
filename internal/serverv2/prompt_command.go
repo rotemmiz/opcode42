@@ -14,6 +14,7 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/session"
+	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
 func (inbox promptInbox) command(w http.ResponseWriter, r *http.Request) {
@@ -30,6 +31,14 @@ func (inbox promptInbox) command(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := value["name"].(string)
+	if handled, err := inbox.pluginCommand(r.Context(), worktree.Resolve(directory), row, name, value); handled || err != nil {
+		if err != nil {
+			writeCommandError(w, name, "Plugin command execution failed")
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
 	commands, err := loadV2Commands(directory)
 	if err != nil {
 		writeCommandError(w, name, "Unable to load the workspace commands")
@@ -89,6 +98,39 @@ func (inbox promptInbox) command(w http.ResponseWriter, r *http.Request) {
 		inbox.wake(sessionID)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (inbox promptInbox) pluginCommand(ctx context.Context, directory string, row session.ReadRow, name string, value map[string]any) (bool, error) {
+	routes := inbox.plugins
+	if routes == nil || routes.host == nil {
+		return false, nil
+	}
+	plugins, err := routes.host.Load(ctx, directory, inbox.pluginPrompt, routes.changed(directory))
+	if err != nil {
+		return false, err
+	}
+	method := "command." + name
+	for _, plugin := range slices.Backward(plugins) {
+		if _, ok := plugin.Methods()[method]; !ok {
+			continue
+		}
+		delivery, _ := value["delivery"].(string)
+		if delivery == "" {
+			delivery = inboxSteer
+		}
+		prompt := map[string]any{"text": value["text"]}
+		for _, field := range []string{"files", "agents", "skills"} {
+			if part, ok := value[field]; ok {
+				prompt[field] = part
+			}
+		}
+		_, err := plugin.Call(ctx, method, map[string]any{
+			"invocation": map[string]any{"sessionID": row.ID, "prompt": prompt, "delivery": delivery},
+			"owner":      pluginCommandOwner{row.ID, row.Slug, row.Time.Created},
+		})
+		return true, err
+	}
+	return false, nil
 }
 
 func (inbox promptInbox) enqueueCommand(ctx context.Context, initial session.ReadRow, directory, agent string, model *session.V2ModelRef, item session.InboxItem) error {

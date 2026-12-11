@@ -129,7 +129,7 @@ v2.4.5	permission.request.list	GET	/api/permission/request	Sessions	standard	200
 v2.4.5	permission.saved.list	GET	/api/permission/saved	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
 v2.4.5	permission.saved.remove	DELETE	/api/permission/saved/{id}	Sessions	standard	204,400,401			v2_decision_fixture.py	v2-native-opt-in
 v2.4.5	permission.saved.update	PATCH	/api/permission/saved/{id}	Sessions	standard	200,400,401,404,409			v2_decision_fixture.py	v2-native-opt-in
-v2.4.5	plugin.list	GET	/api/plugin	Plugins	standard	200,400,401,404				v2-listener-pending
+v2.4.5	plugin.list	GET	/api/plugin	Plugins	standard	200,400,401,404			v2_plugin_fixture.py	v2-native-opt-in
 v2.4.5	plugin.check	POST	/api/plugin/check	Plugins	standard	200,400,401,404				v2-listener-pending
 v2.4.5	plugin.gui	GET	/api/plugin/gui	Plugins	standard	200,400,401,404				v2-listener-pending
 v2.4.5	plugin.update	POST	/api/plugin/update	Plugins	standard	204,400,401,404,503				v2-listener-pending
@@ -145,7 +145,7 @@ v2.4.5	pty.update	PUT	/api/pty/{ptyID}	Terminal	standard	200,400,401,404			v2_pt
 v2.4.5	pty.connect	GET	/api/pty/{ptyID}/connect	Terminal	standard	200,400,401,403,404				v2-listener-pending
 v2.4.5	pty.connect.token	POST	/api/pty/{ptyID}/connect-token	Terminal	standard	200,400,401,403,404				v2-listener-pending
 v2.4.5	reference.list	GET	/api/reference	Workspace	standard	200,400,401,404				v2-listener-pending
-v2.4.5	rpc.call	POST	/api/rpc/{rpcID}/{method}	Plugins	standard	200,400,401,404,500				v2-listener-pending
+v2.4.5	rpc.call	POST	/api/rpc/{rpcID}/{method}	Plugins	standard	200,400,401,404,500			v2_plugin_fixture.py	v2-native-opt-in
 v2.4.5	session.list	GET	/api/session	Sessions	standard	200,400,401		fixtures/v2.4.5.json	v2_session_reads_fixture.py	v2-native-opt-in
 v2.4.5	session.create	POST	/api/session	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json,fixtures/v2-automations-v2.4.5.json,fixtures/v2-crash-restart-v2.4.5.json,fixtures/v2-persistent-restart-v2.4.5.json,fixtures/v2.4.5.json	v2_session_write_fixture.py	v2-native-opt-in
 v2.4.5	session.active	GET	/api/session/active	Sessions	standard	200,400,401		fixtures/v2-crash-restart-v2.4.5.json	v2_session_reads_fixture.py	v2-native-opt-in

@@ -1,9 +1,11 @@
 package serverv2
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/resource"
@@ -32,6 +34,31 @@ func (routes catalogRoutes) commands(w http.ResponseWriter, r *http.Request) {
 	items := make([]v2CommandInfo, 0, len(commands))
 	for _, command := range commands {
 		items = append(items, v2CommandInfo{command.Name, command.description})
+	}
+	if plugins := routes.plugins; plugins != nil && plugins.host != nil {
+		if err := plugins.host.Start(directory, plugins.inbox.pluginPrompt, plugins.changed(directory)); err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+		for _, plugin := range plugins.host.Current(directory) {
+			methods := plugin.Methods()
+			for _, method := range slices.Sorted(maps.Keys(methods)) {
+				name, ok := strings.CutPrefix(method, "command.")
+				if !ok {
+					continue
+				}
+				entry := v2CommandInfo{Name: name}
+				if err := json.Unmarshal(methods[method], &entry); err != nil {
+					continue
+				}
+				index := slices.IndexFunc(items, func(item v2CommandInfo) bool { return item.Name == name })
+				if index < 0 {
+					items = append(items, entry)
+				} else {
+					items[index] = entry
+				}
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, scopedCatalog{location, items})
 }

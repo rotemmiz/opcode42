@@ -26,6 +26,7 @@ import (
 	"github.com/rotemmiz/opcode42/conformance/rewrite/openapi"
 	"github.com/rotemmiz/opcode42/internal/auth"
 	"github.com/rotemmiz/opcode42/internal/engine/runstate"
+	"github.com/rotemmiz/opcode42/internal/pluginbridge"
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/transcript"
@@ -52,6 +53,7 @@ type Options struct {
 	SnapshotDir    string
 	WorktreeDir    string
 	PersistentPTY  PersistentPTYOwner
+	Plugins        *pluginbridge.V2Host
 }
 
 type serverCapabilities struct {
@@ -77,6 +79,7 @@ type Server struct {
 	sessionShell  *sessionShellRoutes
 	terminals     *ptyRoutes
 	persistentPTY PersistentPTYOwner
+	plugins       *pluginbridge.V2Host
 }
 
 // Wait waits for prompt workers after the daemon cancels their lifecycle context.
@@ -94,6 +97,9 @@ func (server *Server) Close(ctx context.Context) error {
 		err = errors.Join(err, server.sessionShell.shutdown(ctx))
 	}
 	err = errors.Join(err, server.Wait(ctx))
+	if server.plugins != nil {
+		err = errors.Join(err, server.plugins.Close(ctx))
+	}
 	if server.shells != nil {
 		return errors.Join(err, server.shells.Close(ctx))
 	}
@@ -154,7 +160,6 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/worktree", worktrees.list)
 	mux.Post("/api/worktree", worktrees.create)
 	catalog := catalogRoutes{cwd: opts.Cwd, provider: opts.Provider}
-	mux.Get("/api/command", catalog.commands)
 	if opts.Provider != nil {
 		mux.Get("/api/provider", catalog.providers)
 		mux.Get("/api/provider/{providerID}", catalog.providers)
@@ -250,7 +255,14 @@ func New(opts Options) (*Server, error) {
 			}
 		}
 	}
-	inbox := promptInbox{writer: writer, wake: prompts.wake}
+	plugins := &pluginRoutes{host: opts.Plugins, cwd: opts.Cwd}
+	inbox := promptInbox{writer: writer, wake: prompts.wake, plugins: plugins}
+	plugins.inbox = inbox
+	plugins.events = events
+	catalog.plugins = plugins
+	mux.Get("/api/command", catalog.commands)
+	mux.Get("/api/plugin", plugins.list)
+	mux.Post("/api/rpc/{rpcID}/{method}", plugins.rpc)
 	mux.Post("/api/session/{sessionID}/prompt", inbox.admit)
 	mux.Post("/api/session/{sessionID}/command", inbox.command)
 	mux.Get("/api/session/{sessionID}/inbox", inbox.list)
@@ -298,6 +310,7 @@ func New(opts Options) (*Server, error) {
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
 		sessionShell: sessionShell, terminals: terminals, persistentPTY: opts.PersistentPTY,
+		plugins: opts.Plugins,
 	}, nil
 }
 

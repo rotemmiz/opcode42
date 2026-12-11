@@ -15,6 +15,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/auth"
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 	"github.com/rotemmiz/opcode42/internal/engine/runstate"
+	"github.com/rotemmiz/opcode42/internal/pluginbridge"
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/serverv2"
 	"github.com/rotemmiz/opcode42/internal/session"
@@ -75,6 +76,12 @@ func runV2(opts options) error {
 	if persistentPTY != nil {
 		defer persistentPTY.Close()
 	}
+	pluginScript := os.Getenv("OPCODE42_V2_PLUGIN_HOST")
+	if pluginScript == "" {
+		if executable, err := os.Executable(); err == nil {
+			pluginScript = filepath.Join(filepath.Dir(executable), "opcode42-plugin-host", "worker.ts")
+		}
+	}
 	handler, err := serverv2.New(serverv2.Options{
 		Version:       version,
 		Auth:          authCfg,
@@ -92,6 +99,7 @@ func runV2(opts options) error {
 		SnapshotDir:   filepath.Join(filepath.Dir(dbPath), "snapshot"),
 		WorktreeDir:   filepath.Join(filepath.Dir(dbPath), "worktree"),
 		PersistentPTY: persistentPTY,
+		Plugins:       pluginbridge.NewV2Host(db, firstNonEmpty(os.Getenv("OPCODE42_V2_PLUGIN_RUNTIME"), "bun"), pluginScript),
 	})
 	if err != nil {
 		return err

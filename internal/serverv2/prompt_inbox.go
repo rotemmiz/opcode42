@@ -23,8 +23,9 @@ const (
 )
 
 type promptInbox struct {
-	writer sessionWriter
-	wake   func(string)
+	writer  sessionWriter
+	wake    func(string)
+	plugins *pluginRoutes
 }
 
 type inboxEventData struct {
