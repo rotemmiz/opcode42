@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const (
@@ -137,7 +138,10 @@ func (c Config) AuthorizesBasic(header, token string) bool {
 		return false
 	}
 	user, pass := basicCredential(header, token)
-	return c.authorized(user, pass)
+	passwordOK := c.authorized(user, pass)
+	sessionOK := c.VerifyV2Session(pass, time.Now())
+	userOK := subtle.ConstantTimeCompare([]byte(user), []byte(c.Username)) == 1
+	return passwordOK || (userOK && sessionOK)
 }
 
 // credentialFromRequest extracts (username, password) from the request: the
