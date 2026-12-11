@@ -285,7 +285,7 @@ func (m *Manager) dialAndList(ctx context.Context, name string, s Server) (conn,
 			_ = c.Close()
 			return nil, nil, nil, "", err
 		}
-	} else if initialized, ok := c.(initializedRemote); ok {
+	} else if initialized, ok := c.(*initializedRemote); ok {
 		init = initialized.result
 	}
 	var title string
@@ -621,7 +621,7 @@ type initializedRemote struct {
 	cancel context.CancelFunc
 }
 
-func (c initializedRemote) Close() error {
+func (c *initializedRemote) Close() error {
 	c.cancel()
 	return c.Client.Close()
 }
@@ -690,7 +690,7 @@ func remoteDial(ctx context.Context, s Server) (conn, bool, error) {
 			continue
 		}
 		if s.NativeV2 {
-			return initializedRemote{Client: c, result: result, cancel: cancel}, true, nil
+			return &initializedRemote{Client: c, result: result, cancel: cancel}, true, nil
 		}
 		return c, true, nil // already Started+Initialized by probeRemote
 	}
