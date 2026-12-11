@@ -29,7 +29,6 @@ OWNERS = {group: team for team, groups in GROUPS.items() for group in groups.spl
 CANDIDATE_FIXTURES = {
     "v2_bootstrap_fixture.py": "server.info location.get",
     "v2_pairing_fixture.py": "server.pair server.connect",
-    "capture_released_web.py": "agent.list config.get model.list provider.list session.switchModel session.view",
     "v2_decision_fixture.py": (
         "form.list session.form.list session.form.create session.form.get session.form.cancel session.form.reply "
         "permission.request.list permission.saved.list permission.saved.update permission.saved.remove "

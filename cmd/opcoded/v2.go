@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log"
 	"net"
 	"net/netip"
@@ -76,13 +75,6 @@ func runV2(opts options) error {
 	if persistentPTY != nil {
 		defer persistentPTY.Close()
 	}
-	var webAssets fs.FS
-	if executable, err := os.Executable(); err == nil {
-		if assets, err := os.OpenRoot(filepath.Join(filepath.Dir(executable), "web")); err == nil {
-			defer func() { _ = assets.Close() }()
-			webAssets = assets.FS()
-		}
-	}
 	handler, err := serverv2.New(serverv2.Options{
 		Version:       version,
 		Auth:          authCfg,
@@ -98,7 +90,6 @@ func runV2(opts options) error {
 		Provider:      v2provider.New(catalog.NewLive(""), nil),
 		ShellStateDir: filepath.Join(filepath.Dir(dbPath), "shell"),
 		PersistentPTY: persistentPTY,
-		WebAssets:     webAssets,
 	})
 	if err != nil {
 		return err

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -49,7 +48,6 @@ type Options struct {
 	PromptResolver PromptResolver
 	ShellStateDir  string
 	PersistentPTY  PersistentPTYOwner
-	WebAssets      fs.FS
 }
 
 type serverCapabilities struct {
@@ -270,7 +268,7 @@ func New(opts Options) (*Server, error) {
 	mux.Delete("/api/session/{sessionID}", writer.remove)
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
 	return &Server{
-		Handler: withWebUI(opts.WebAssets, withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS)),
+		Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
 		sessionShell: sessionShell, terminals: terminals, persistentPTY: opts.PersistentPTY,
 	}, nil
