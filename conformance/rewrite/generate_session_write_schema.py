@@ -94,6 +94,7 @@ def generate():
     include("persistentPTYCreate", request("/api/experimental/session/{sessionID}/terminal"))
     include("persistentPTYUpdate", request("/api/experimental/persistent-pty/{ptyID}", "put"))
     include("mcpAdd", request("/api/experimental/mcp/{server}", "put"))
+    include("configPatch", request("/api/experimental/config", "patch"))
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Generated from conformance/rewrite/openapi/v2.4.5.json by generate_session_write_schema.py",

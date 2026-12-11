@@ -161,7 +161,7 @@ func readPromptFile(uri *url.URL) ([]byte, string, error) {
 }
 
 func preparePromptSkills(directory string, requested []any) *promptFieldError {
-	cfg, err := config.Load(directory)
+	cfg, err := config.LoadV2(directory)
 	if err != nil {
 		return invalidPromptField("skills", "Unable to load skills")
 	}

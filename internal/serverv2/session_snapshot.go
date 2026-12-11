@@ -259,7 +259,7 @@ func (step *promptStep) captureStart(ctx context.Context, fields map[string]any)
 	if checkout.repo == "" {
 		return
 	}
-	cfg, err := config.Load(step.turn.directory())
+	cfg, err := config.LoadV2(step.turn.directory())
 	if err != nil || cfg["snapshots"] == false {
 		return
 	}

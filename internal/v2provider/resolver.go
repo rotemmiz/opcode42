@@ -46,7 +46,7 @@ type Selection struct {
 // Resolve prefers an explicitly chosen model, then the agent's model, then
 // the location's configured model or an available provider's default model.
 func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, providerID, modelID, variant string) (Selection, error) {
-	cfg, err := config.Load(directory)
+	cfg, err := config.LoadV2(directory)
 	if err != nil {
 		return Selection{}, err
 	}

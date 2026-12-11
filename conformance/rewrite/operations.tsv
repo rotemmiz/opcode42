@@ -2,7 +2,7 @@ oracle	operation_id	method	path	owner	scope	declared_responses	declared_auth	ora
 v2.4.5	agent.list	GET	/api/agent	Tools	standard	200,400,401,404			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	agent.get	GET	/api/agent/{agentID}	Tools	standard	200,400,401,404				v2-listener-pending
 v2.4.5	command.list	GET	/api/command	Tools	standard	200,400,401,404			../../android/e2e/v2_fixture.py	v2-native-opt-in
-v2.4.5	config.get	GET	/api/config	Core	standard	200,400,401,404				v2-listener-pending
+v2.4.5	config.get	GET	/api/config	Core	standard	200,400,401,404			v2_config_fixture.py	v2-native-opt-in
 v2.4.5	config.shells	GET	/api/config/shell	Core	standard	200,400,401,404				v2-listener-pending
 v2.4.5	credential.list	GET	/api/credential	Providers	standard	200,400,401				v2-listener-pending
 v2.4.5	credential.create	POST	/api/credential	Providers	standard	200,400,401,409				v2-listener-pending
@@ -36,7 +36,7 @@ v2.4.5	experimental.blob.content	GET	/api/experimental/blob/{blobID}/content	Ext
 v2.4.5	experimental.browser.tunnel	GET	/api/experimental/browser/tunnel	Extended services	experimental	200,400,401,403				v2-listener-pending
 v2.4.5	experimental.mcp.client	GET	/api/experimental/client-mcp	Tools	experimental	200,400,401,403,404				v2-listener-pending
 v2.4.5	experimental.mcp.client.token	POST	/api/experimental/client-mcp/token	Tools	experimental	200,400,401,403,404				v2-listener-pending
-v2.4.5	experimental.config.update	PATCH	/api/experimental/config	Core	experimental	204,400,401,404				v2-listener-pending
+v2.4.5	experimental.config.update	PATCH	/api/experimental/config	Core	experimental	204,400,401,404			v2_config_fixture.py	v2-native-opt-in
 v2.4.5	experimental.flag.get	GET	/api/experimental/flag	Core	experimental	200,400,401,404				v2-listener-pending
 v2.4.5	experimental.fs.unwatch	DELETE	/api/experimental/fs/watch	Workspace	experimental	204,400,401,404				v2-listener-pending
 v2.4.5	experimental.fs.watch	POST	/api/experimental/fs/watch	Workspace	experimental	204,400,401,404,503				v2-listener-pending

@@ -165,7 +165,7 @@ func (routes *worktreeRoutes) recoverWorktree(ctx context.Context, source, direc
 }
 
 func (routes *worktreeRoutes) reserveWorktreeDirectory(info project.Info, request worktreeCreate, reserve bool) (string, error) {
-	cfg, err := config.Load(info.Canonical)
+	cfg, err := config.LoadV2(info.Canonical)
 	if err != nil {
 		return "", err
 	}

@@ -3353,6 +3353,54 @@
       },
       "additionalProperties": false,
       "$comment": "client_id,client_secret,scope,callback_port,redirect_uri,auth_server_metadata_url"
+    },
+    "configPatch": {
+      "$ref": "#/$defs/Config.Patch"
+    },
+    "Config.Patch": {
+      "type": "object",
+      "properties": {
+        "shell": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agents": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Config.ModelShort"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false,
+              "$comment": "model"
+            }
+          },
+          "additionalProperties": false,
+          "$comment": "title"
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "shell,agents"
+    },
+    "Config.ModelShort": {
+      "type": "string",
+      "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
     }
   }
 }

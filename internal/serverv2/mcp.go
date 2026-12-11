@@ -20,6 +20,7 @@ type nativeMCP struct {
 	events *eventFeed
 	ctx    context.Context
 	cancel context.CancelFunc
+	config *configRoutes
 
 	mu     sync.Mutex
 	closed bool
@@ -30,8 +31,10 @@ type nativeMCP struct {
 type mcpLocation struct {
 	manager     *mcp.Manager
 	done        chan struct{}
-	policies    []permissionRule
 	transitions sync.Map // server name → *sync.Mutex
+	settings    sync.Mutex
+	policies    []permissionRule
+	overrides   map[string]*mcp.Server // nil suppresses the file-backed entry
 }
 
 func newNativeMCP(parent context.Context, cwd string, events *eventFeed) *nativeMCP {
@@ -63,15 +66,14 @@ func (runtime *nativeMCP) scope(directory string) (*mcpLocation, error) {
 	if exists {
 		return scope, nil
 	}
-	documents, err := config.LoadDocuments(directory)
-	if err != nil {
-		return nil, err
+	var location *configLocation
+	var err error
+	if runtime.config != nil {
+		location, err = runtime.config.location(directory)
+		if err != nil {
+			return nil, err
+		}
 	}
-	permission, err := loadPermissionConfig(documents)
-	if err != nil {
-		return nil, err
-	}
-	servers := nativeMCPConfig(documents, directory, permission.policies)
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
 	if runtime.closed {
@@ -80,10 +82,25 @@ func (runtime *nativeMCP) scope(directory string) (*mcpLocation, error) {
 	if scope, exists := runtime.scopes[directory]; exists {
 		return scope, nil
 	}
+	var documents []map[string]any
+	if location != nil {
+		documents = config.EntryDocuments(*location.entries.Load())
+	} else {
+		documents, err = config.LoadV2Documents(directory)
+		if err != nil {
+			return nil, err
+		}
+	}
+	permission, err := loadPermissionConfig(documents)
+	if err != nil {
+		return nil, err
+	}
+	servers := nativeMCPConfig(documents, directory, permission.policies)
 	scope = &mcpLocation{
-		manager:  mcp.NewNativeManager(servers).WithBus(mcpLocationEvents{runtime.events, directory, runtime.ctx}),
-		done:     make(chan struct{}),
-		policies: permission.policies,
+		manager:   mcp.NewNativeManager(servers).WithBus(mcpLocationEvents{runtime.events, directory, runtime.ctx}),
+		done:      make(chan struct{}),
+		policies:  permission.policies,
+		overrides: make(map[string]*mcp.Server),
 	}
 	runtime.scopes[directory] = scope
 	if len(servers) == 0 {

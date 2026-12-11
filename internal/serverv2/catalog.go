@@ -64,7 +64,7 @@ func (routes catalogRoutes) inventory(w http.ResponseWriter, r *http.Request) (s
 	if !ok {
 		return sessionLocation{}, v2provider.Inventory{}, false
 	}
-	cfg, err := config.Load(directory)
+	cfg, err := config.LoadV2(directory)
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return sessionLocation{}, v2provider.Inventory{}, false
@@ -77,7 +77,7 @@ func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	documents, err := config.LoadDocuments(directory)
+	documents, err := config.LoadV2Documents(directory)
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return
@@ -145,7 +145,11 @@ func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (routes catalogRoutes) location(w http.ResponseWriter, r *http.Request) (sessionLocation, string, bool) {
-	requested := normalizeRequestedDirectory(requestDirectory(r, routes.cwd))
+	return catalogLocation(w, r, routes.cwd)
+}
+
+func catalogLocation(w http.ResponseWriter, r *http.Request, cwd string) (sessionLocation, string, bool) {
+	requested := normalizeRequestedDirectory(requestDirectory(r, cwd))
 	if !filepath.IsAbs(requested) {
 		writeJSON(w, http.StatusNotFound, locationNotFound{
 			Tag: "LocationNotFoundError", Location: map[string]string{"directory": requested},
@@ -153,29 +157,21 @@ func (routes catalogRoutes) location(w http.ResponseWriter, r *http.Request) (se
 		})
 		return sessionLocation{}, "", false
 	}
-	location, directory, ok := nativeWorkspaceLocation(w, r, routes.cwd)
+	location, directory, ok := nativeWorkspaceLocation(w, r, cwd)
 	if !ok {
 		return sessionLocation{}, "", false
 	}
 	return location, worktree.Resolve(directory), true
 }
 
-func (routes catalogRoutes) config(w http.ResponseWriter, r *http.Request) {
-	_, directory, ok := routes.location(w, r)
-	if !ok {
-		return
-	}
-	entries, err := config.LoadEntries(directory)
-	if err != nil {
-		writeUnexpected(w, r, err)
-		return
-	}
-	for i := range entries {
-		if entries[i].Type == "document" {
-			entries[i].Info = nativeConfigDocument(entries[i].Info)
+func wireConfigEntries(entries []config.Entry) []config.Entry {
+	wire := slices.Clone(entries)
+	for i := range wire {
+		if wire[i].Type == "document" {
+			wire[i].Info = nativeConfigDocument(wire[i].Info)
 		}
 	}
-	writeJSON(w, http.StatusOK, entries)
+	return wire
 }
 
 func nativeConfigDocument(document map[string]any) map[string]any {
@@ -186,18 +182,59 @@ func nativeConfigDocument(document map[string]any) map[string]any {
 			info[field] = value
 		}
 	}
-	if model, ok := info["model"].(string); ok {
-		provider, name, _ := strings.Cut(model, "/")
-		name, variant, _ := strings.Cut(name, "#")
-		if provider != "" && name != "" {
-			ref := map[string]string{"providerID": provider, "model": name}
-			if variant != "" {
-				ref["variant"] = variant
+	if model, exists := info["model"]; exists {
+		info["model"] = configModelRef(model)
+	}
+	rawAgents, _ := info["agents"].(map[string]any)
+	agents := make(map[string]any, len(rawAgents))
+	for name, raw := range rawAgents {
+		configured, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		agent := map[string]any{}
+		for field := range strings.FieldsSeq("model request system description mode hidden color steps disabled permissions") {
+			if value, exists := configured[field]; exists {
+				agent[field] = value
 			}
-			info["model"] = ref
+		}
+		if model, exists := agent["model"]; exists {
+			agent["model"] = configModelRef(model)
+		}
+		agents[name] = agent
+	}
+	if _, exists := agents["title"]; !exists {
+		legacyAgents, _ := document["agent"].(map[string]any)
+		legacyTitle, _ := legacyAgents["title"].(map[string]any)
+		model, ok := legacyTitle["model"].(string)
+		if !ok {
+			model, ok = document["small_model"].(string)
+		}
+		if ok {
+			agents["title"] = map[string]any{"model": configModelRef(model)}
 		}
 	}
+	if len(agents) != 0 || rawAgents != nil {
+		info["agents"] = agents
+	}
 	return info
+}
+
+func configModelRef(value any) any {
+	model, ok := value.(string)
+	if !ok {
+		return value
+	}
+	provider, name, _ := strings.Cut(model, "/")
+	name, variant, _ := strings.Cut(name, "#")
+	if provider == "" || name == "" {
+		return value
+	}
+	ref := map[string]string{"providerID": provider, "model": name}
+	if variant != "" {
+		ref["variant"] = variant
+	}
+	return ref
 }
 
 func writeCatalogItems(w http.ResponseWriter, location sessionLocation, items []map[string]any, kind, id string) {

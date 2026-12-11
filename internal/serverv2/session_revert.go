@@ -201,7 +201,7 @@ func (routes revertRoutes) readIdle(w http.ResponseWriter, r *http.Request, id s
 
 func (routes revertRoutes) checkout(ctx context.Context, row session.ReadRow) snapshotCheckout {
 	directory := resolveLocationPath(routes.writer.cwd, row.Directory)
-	cfg, err := config.Load(directory)
+	cfg, err := config.LoadV2(directory)
 	if err != nil || cfg["snapshots"] == false {
 		return snapshotCheckout{}
 	}

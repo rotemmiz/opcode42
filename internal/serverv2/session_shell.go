@@ -179,7 +179,7 @@ func (routes *sessionShellRoutes) admit(ctx context.Context, sessionID string, s
 		directory = routes.writer.cwd
 	}
 	cwd := resolveLocationPath(routes.writer.cwd, directory)
-	cfg, err := config.Load(cwd)
+	cfg, err := config.LoadV2(cwd)
 	if err != nil {
 		return nil, err
 	}

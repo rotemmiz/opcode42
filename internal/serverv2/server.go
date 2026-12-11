@@ -81,6 +81,7 @@ type Server struct {
 	persistentPTY PersistentPTYOwner
 	plugins       *pluginbridge.V2Host
 	mcp           *nativeMCP
+	config        *configRoutes
 }
 
 // Wait waits for prompt workers after the daemon cancels their lifecycle context.
@@ -99,6 +100,7 @@ func (server *Server) Close(ctx context.Context) error {
 	}
 	err = errors.Join(err, server.Wait(ctx))
 	err = errors.Join(err, server.mcp.close(ctx))
+	err = errors.Join(err, server.config.wait(ctx))
 	if server.plugins != nil {
 		err = errors.Join(err, server.plugins.Close(ctx))
 	}
@@ -169,7 +171,6 @@ func New(opts Options) (*Server, error) {
 		mux.Get("/api/provider/{providerID}", catalog.providers)
 		mux.Get("/api/model", catalog.models)
 		mux.Get("/api/model/default", catalog.defaultModel)
-		mux.Get("/api/config", catalog.config)
 		mux.Get("/api/agent", catalog.agents)
 		mux.Get("/api/agent/{agentID}", catalog.agents)
 		if opts.PromptResolver == nil {
@@ -247,6 +248,10 @@ func New(opts Options) (*Server, error) {
 		mux.Get("/api/shell/{id}/output", routes.output)
 	}
 	mcpRuntime := newNativeMCP(opts.PromptContext, opts.Cwd, events)
+	configRoutes := newConfigRoutes(opts.Cwd, mcpRuntime)
+	mcpRuntime.config = configRoutes
+	mux.Get("/api/config", configRoutes.get)
+	mux.Patch("/api/experimental/config", configRoutes.patch)
 	prompts.tools = &promptTools{shells: shells, permissions: permissions, mcp: mcpRuntime}
 	mux.Get("/api/mcp", mcpRuntime.list)
 	mux.Get("/api/mcp/resource", mcpRuntime.resources)
@@ -322,7 +327,7 @@ func New(opts Options) (*Server, error) {
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
 		sessionShell: sessionShell, terminals: terminals, persistentPTY: opts.PersistentPTY,
-		plugins: opts.Plugins, mcp: mcpRuntime,
+		plugins: opts.Plugins, mcp: mcpRuntime, config: configRoutes,
 	}, nil
 }
 

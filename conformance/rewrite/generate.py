@@ -68,6 +68,7 @@ CANDIDATE_FIXTURES = {
     "v2_mcp_lifecycle_fixture.py": (
         "experimental.mcp.add experimental.mcp.remove experimental.mcp.connect experimental.mcp.disconnect"
     ),
+    "v2_config_fixture.py": "config.get experimental.config.update",
     "v2_event_bootstrap_fixture.py": "event.subscribe session.update session.remove",
     "v2_prompt_admission_fixture.py": (
         "session.prompt session.inbox.list session.inbox.update session.inbox.cancel "

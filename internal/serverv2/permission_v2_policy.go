@@ -122,7 +122,7 @@ func (cfg permissionConfig) agentRules(name string, configured bool) []permissio
 }
 
 func readConfiguredPermission(directory string, row session.ReadRow, requestedAgent *string) (configuredPermission, error) {
-	documents, err := config.LoadDocuments(directory)
+	documents, err := config.LoadV2Documents(directory)
 	if err != nil {
 		return configuredPermission{}, err
 	}

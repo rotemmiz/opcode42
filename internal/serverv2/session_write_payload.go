@@ -112,6 +112,7 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 		"persistentPTYCreate":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/persistentPTYCreate"),
 		"persistentPTYUpdate":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/persistentPTYUpdate"),
 		"mcpAdd":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/mcpAdd"),
+		"configPatch":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/configPatch"),
 	}
 })
 
@@ -144,12 +145,16 @@ func readImportPayload(r *http.Request) (importPayload, *invalidRequestError, er
 }
 
 func readSessionWritePayload(r *http.Request, operation string) (map[string]any, error) {
+	missing := "Expected object"
+	if operation == "configPatch" {
+		missing = "Expected Config.Patch"
+	}
 	if r.Body == nil {
-		return nil, invalidSessionPayload("", "Expected object")
+		return nil, invalidSessionPayload("", missing)
 	}
 	reader := bufio.NewReader(r.Body)
 	if _, err := reader.Peek(1); err == io.EOF {
-		return nil, invalidSessionPayload("", "Expected object")
+		return nil, invalidSessionPayload("", missing)
 	} else if err != nil {
 		return nil, invalidSessionPayload("", "Expected a valid JSON body")
 	}
@@ -175,6 +180,17 @@ func readSessionWritePayload(r *http.Request, operation string) (map[string]any,
 		// A present null title clears the override; omission leaves it alone.
 		if title, present := value.(map[string]any)["title"]; present && title == nil {
 			result["title"] = nil
+		}
+	}
+	if operation == "configPatch" {
+		raw := value.(map[string]any)
+		if shell, present := raw["shell"]; present && shell == nil {
+			result["shell"] = nil
+		}
+		if title := configTitle(raw); title != nil {
+			if model, present := title["model"]; present && model == nil {
+				configTitle(result)["model"] = nil
+			}
 		}
 	}
 	return result, nil

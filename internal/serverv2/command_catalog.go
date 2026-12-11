@@ -64,7 +64,7 @@ func (routes catalogRoutes) commands(w http.ResponseWriter, r *http.Request) {
 }
 
 func loadV2Commands(directory string) ([]v2Command, error) {
-	documents, err := config.LoadDocuments(directory)
+	documents, err := config.LoadV2Documents(directory)
 	if err != nil {
 		return nil, err
 	}

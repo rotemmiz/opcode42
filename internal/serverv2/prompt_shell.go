@@ -99,7 +99,7 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, mes
 	if err != nil {
 		return nil, nil, shellToolFault("Resolve shell working directory: %v", err)
 	}
-	cfg, err := config.Load(directory)
+	cfg, err := config.LoadV2(directory)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -152,7 +152,7 @@ func (routes *ptyRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Command == "" {
-		cfg, err := config.Load(resolveLocationPath(routes.cwd, location.Directory))
+		cfg, err := config.LoadV2(resolveLocationPath(routes.cwd, location.Directory))
 		if err != nil {
 			writeUnexpected(w, r, err)
 			return

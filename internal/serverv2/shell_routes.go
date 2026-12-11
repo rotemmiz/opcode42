@@ -62,7 +62,7 @@ func (routes shellRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	directory := location.Directory
-	cfg, err := config.Load(resolveLocationPath(routes.cwd, directory))
+	cfg, err := config.LoadV2(resolveLocationPath(routes.cwd, directory))
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return
