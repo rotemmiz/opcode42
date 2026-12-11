@@ -48,12 +48,15 @@ func (*promptTools) definitions() []llm.ToolDefinition {
 			},
 			"required": []string{"command"}, "additionalProperties": false,
 		},
-	}}
+	}, writeToolDefinition()}
 }
 
 func (tools *promptTools) execute(ctx context.Context, turn promptExecution, messageID, agent string, span *assistantSpan) (
 	[]json.RawMessage, map[string]any, error,
 ) {
+	if span.Name == "write" {
+		return tools.writeFile(ctx, turn, messageID, agent, span)
+	}
 	if span.Name != "shell" {
 		return nil, nil, shellToolFault("Tool %q is unavailable", span.Name)
 	}

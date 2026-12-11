@@ -92,6 +92,7 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 		"selectModel":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/selectModel"),
 		"viewSession":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/viewSession"),
 		"update":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/update"),
+		"command":               compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/command"),
 		"prompt":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/prompt"),
 		"delivery":              compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/delivery"),
 		"formCreate":            compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/formCreate"),

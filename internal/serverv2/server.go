@@ -142,8 +142,9 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/event", events.serve)
 	mux.Get("/api/location", locationHandler(opts.Cwd, opts.Projects, events))
 	mux.Get("/api/project", projectListHandler(opts.Projects))
+	catalog := catalogRoutes{cwd: opts.Cwd, provider: opts.Provider}
+	mux.Get("/api/command", catalog.commands)
 	if opts.Provider != nil {
-		catalog := catalogRoutes{cwd: opts.Cwd, provider: opts.Provider}
 		mux.Get("/api/provider", catalog.providers)
 		mux.Get("/api/provider/{providerID}", catalog.providers)
 		mux.Get("/api/model", catalog.models)
@@ -157,6 +158,7 @@ func New(opts Options) (*Server, error) {
 	}
 	files := filesystemRoutes{cwd: opts.Cwd}
 	mux.Get("/api/fs/list", files.list)
+	mux.Get("/api/fs/find", files.find)
 	mux.Get("/api/fs/read", files.read)
 	mux.Get("/api/fs/read/*", files.read)
 	vcs := vcsRoutes{cwd: opts.Cwd}
@@ -238,6 +240,7 @@ func New(opts Options) (*Server, error) {
 	}
 	inbox := promptInbox{writer: writer, wake: prompts.wake}
 	mux.Post("/api/session/{sessionID}/prompt", inbox.admit)
+	mux.Post("/api/session/{sessionID}/command", inbox.command)
 	mux.Get("/api/session/{sessionID}/inbox", inbox.list)
 	mux.Patch("/api/session/{sessionID}/inbox/{inboxID}", inbox.changeDelivery)
 	mux.Delete("/api/session/{sessionID}/inbox/{inboxID}", inbox.cancel)

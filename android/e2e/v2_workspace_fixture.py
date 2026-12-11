@@ -122,7 +122,7 @@ def checked_request(port, method, path, body=None, status=200):
     return result
 
 
-def verify_workspace_fixture(primary, secondary, output, fixture):
+def verify_workspace_fixture(primary, secondary, output, fixture, *, tools_only=False):
     setup = fixture["workspace"]
     directory = Path(setup["directory"])
     destination = setup["destination"]
@@ -158,11 +158,14 @@ def verify_workspace_fixture(primary, secondary, output, fixture):
         assert any(tool["name"] == "write" and tool["state"]["status"] == "completed" for tool in tools), tools
         assert any(part.get("text") == REPLY for message in history if message["type"] == "assistant" for part in message["content"]), history
         assert edited.read_text(encoding="utf-8") == EDITED_TEXT
+        tree_diff = observe("both working changes", "GET", f"/api/vcs/diff?mode=working&untracked=files&{query}")
+        assert {row["file"] for row in tree_diff} == {DIRTY_FILE, EDITED_FILE}, tree_diff
+        if tools_only:
+            return
+
         user_id = user["id"]
         session_diff = observe("turn-only changes", "GET", f"{source}/diff?{urlencode({'from': user_id})}")
         assert [(row["file"], row["status"]) for row in session_diff] == [(EDITED_FILE, "added")], session_diff
-        tree_diff = observe("both working changes", "GET", f"/api/vcs/diff?mode=working&untracked=files&{query}")
-        assert {row["file"] for row in tree_diff} == {DIRTY_FILE, EDITED_FILE}, tree_diff
 
         transcript = observe("export before revert", "GET", f"/api/experimental/session/{SESSION_ID}/export")
         imported = observe("import into isolated store", "POST", "/api/experimental/session/import", port=secondary,

@@ -19,3 +19,7 @@ func openLocationID(path string) (*os.File, error) {
 func openWorkspaceFile(root *os.Root, name string) (*os.File, error) {
 	return root.OpenFile(name, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 }
+
+func openWorkspaceWriteAccess(root *os.Root, name string) (*os.File, error) {
+	return root.OpenFile(name, unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+}

@@ -40,6 +40,52 @@ func (s *Store) EnqueueV2(ctx context.Context, item InboxItem) (InboxItem, bool,
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	receipt, changed, seq, err := enqueueV2(ctx, tx, item)
+	if err != nil || !changed {
+		return receipt, changed, seq, err
+	}
+	if err := tx.Commit(); err != nil {
+		return InboxItem{}, false, 0, fmt.Errorf("commit V2 inbox admission: %w", err)
+	}
+	return receipt, true, seq, nil
+}
+
+// EnqueueV2Command commits the configured selection and command input together.
+func (s *Store) EnqueueV2Command(ctx context.Context, item InboxItem, agent string, model *V2ModelRef) ([]V2MutationEvent, int64, error) {
+	tx, err := s.beginV2Mutation(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var events []V2MutationEvent
+	if agent != "" {
+		updates, err := selectV2Agent(ctx, tx, item.SessionID, agent)
+		if err != nil {
+			return nil, 0, err
+		}
+		events = append(events, updates...)
+	}
+	if model != nil {
+		updates, err := selectV2Model(ctx, tx, item.SessionID, *model)
+		if err != nil {
+			return nil, 0, err
+		}
+		events = append(events, updates...)
+	}
+	_, changed, seq, err := enqueueV2(ctx, tx, item)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !changed {
+		return nil, 0, ErrInboxIDConflict
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, fmt.Errorf("commit V2 command admission: %w", err)
+	}
+	return events, seq, nil
+}
+
+func enqueueV2(ctx context.Context, tx *sql.Tx, item InboxItem) (InboxItem, bool, int64, error) {
 	seq, err := currentV2Sequence(ctx, tx, item.SessionID)
 	if err != nil {
 		return InboxItem{}, false, 0, err
@@ -57,7 +103,7 @@ func (s *Store) EnqueueV2(ctx context.Context, item InboxItem) (InboxItem, bool,
 	if _, err := tx.ExecContext(ctx, "UPDATE session SET time_updated = MAX(time_updated, ?) WHERE id = ?", item.Time.Created, item.SessionID); err != nil {
 		return InboxItem{}, false, 0, fmt.Errorf("touch V2 prompt session: %w", err)
 	}
-	if err := commitV2InboxChange(ctx, tx, item.SessionID, seq+1); err != nil {
+	if err := recordV2Sequence(ctx, tx, item.SessionID, seq+1); err != nil {
 		return InboxItem{}, false, 0, err
 	}
 	return item, true, seq + 1, nil

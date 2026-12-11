@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,7 +46,7 @@ func (provider permissionShellProvider) Stream(_ context.Context, request *llm.R
 	last := request.Messages[len(request.Messages)-1]
 	switch last.Role {
 	case llm.RoleUser:
-		if len(request.Tools) != 1 || request.Tools[0].Name != "shell" {
+		if !slices.ContainsFunc(request.Tools, func(tool llm.ToolDefinition) bool { return tool.Name == "shell" }) {
 			return nil, errors.New("model was not offered the shell tool")
 		}
 		args := map[string]any{"command": fixtureShellCommand}

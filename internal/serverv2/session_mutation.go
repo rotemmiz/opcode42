@@ -101,6 +101,11 @@ func (writer sessionWriter) applyMutation(mutate func() ([]session.V2MutationEve
 	if err != nil {
 		return err
 	}
+	writer.publishMutations(events)
+	return nil
+}
+
+func (writer sessionWriter) publishMutations(events []session.V2MutationEvent) {
 	for _, event := range events {
 		if event.Type == "session.deleted" && writer.removeRuns != nil {
 			writer.removeRuns(event.Data.SessionID)
@@ -113,7 +118,6 @@ func (writer sessionWriter) applyMutation(mutate func() ([]session.V2MutationEve
 			writer.removeDecisions(event.Data.SessionID, event.Directory)
 		}
 	}
-	return nil
 }
 
 func writeMutationResult(w http.ResponseWriter, r *http.Request, id string, err error) {

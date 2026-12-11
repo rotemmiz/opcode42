@@ -1,7 +1,7 @@
 oracle	operation_id	method	path	owner	scope	declared_responses	declared_auth	oracle_fixtures	candidate_fixtures	opcode_binding
 v2.4.5	agent.list	GET	/api/agent	Tools	standard	200,400,401,404			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	agent.get	GET	/api/agent/{agentID}	Tools	standard	200,400,401,404				v2-listener-pending
-v2.4.5	command.list	GET	/api/command	Tools	standard	200,400,401,404				v2-listener-pending
+v2.4.5	command.list	GET	/api/command	Tools	standard	200,400,401,404			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	config.get	GET	/api/config	Core	standard	200,400,401,404				v2-listener-pending
 v2.4.5	config.shells	GET	/api/config/shell	Core	standard	200,400,401,404				v2-listener-pending
 v2.4.5	credential.list	GET	/api/credential	Providers	standard	200,400,401				v2-listener-pending
@@ -103,7 +103,7 @@ v2.4.5	experimental.usage.limits	GET	/api/experimental/usage/limits	Providers	ex
 v2.4.5	experimental.voice.models	GET	/api/experimental/voice/models	Providers	experimental	200,400,401,404,503				v2-listener-pending
 v2.4.5	experimental.voice.session	POST	/api/experimental/voice/session	Providers	experimental	200,400,401,404,503				v2-listener-pending
 v2.4.5	form.list	GET	/api/form	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
-v2.4.5	fs.find	GET	/api/fs/find	Workspace	standard	200,400,401,404,503				v2-listener-pending
+v2.4.5	fs.find	GET	/api/fs/find	Workspace	standard	200,400,401,404,503			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	fs.list	GET	/api/fs/list	Workspace	standard	200,400,401,404,503			v2_filesystem_reads_fixture.py	v2-native-opt-in
 v2.4.5	fs.read	GET	/api/fs/read/*	Workspace	standard	200,400,401,404,503			v2_filesystem_reads_fixture.py	v2-native-opt-in
 v2.4.5	server.info	GET	/api/info	Core	standard	200,400,401		fixtures/v2-crash-restart-v2.4.5.json,fixtures/v2-persistent-restart-v2.4.5.json,fixtures/v2.4.5.json	v2_bootstrap_fixture.py	v2-native-opt-in
@@ -154,7 +154,7 @@ v2.4.5	session.get	GET	/api/session/{sessionID}	Sessions	standard	200,400,401,40
 v2.4.5	session.update	PATCH	/api/session/{sessionID}	Sessions	standard	204,400,401,404		fixtures/v2-crash-restart-v2.4.5.json	v2_event_bootstrap_fixture.py	v2-native-opt-in
 v2.4.5	session.switchAgent	POST	/api/session/{sessionID}/agent	Sessions	standard	204,400,401,404			v2_session_write_fixture.py	v2-native-opt-in
 v2.4.5	session.background	POST	/api/session/{sessionID}/background	Sessions	standard	204,400,401,404				v2-listener-pending
-v2.4.5	session.command	POST	/api/session/{sessionID}/command	Sessions	standard	204,400,401,404,500				v2-listener-pending
+v2.4.5	session.command	POST	/api/session/{sessionID}/command	Sessions	standard	204,400,401,404,500			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	session.compact	POST	/api/session/{sessionID}/compact	Sessions	standard	200,400,401,404,409				v2-listener-pending
 v2.4.5	session.context	GET	/api/session/{sessionID}/context	Sessions	standard	200,400,401,404,500				v2-listener-pending
 v2.4.5	session.diff	GET	/api/session/{sessionID}/diff	Sessions	standard	200,400,401,404,500				v2-listener-pending

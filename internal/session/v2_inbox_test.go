@@ -93,6 +93,37 @@ func TestV2InboxAdmissionAndDelivery(t *testing.T) {
 	}
 }
 
+func TestV2CommandAdmissionConflictRollsBackSelections(t *testing.T) {
+	ctx := context.Background()
+	store := openV2WriteTestStore(t, filepath.Join(t.TempDir(), "inbox.db"))
+	seedV2WriteTestProjects(t, store)
+	const sessionID = "ses_command"
+	if _, err := store.CreateV2(ctx, v2WriteTestRow(sessionID)); err != nil {
+		t.Fatal(err)
+	}
+	item := InboxItem{ID: "msg_command", SessionID: sessionID, Type: "user", Delivery: "queue", Payload: json.RawMessage(`{"text":"original"}`)}
+	if _, changed, seq, err := store.EnqueueV2(ctx, item); err != nil || !changed || seq != 1 {
+		t.Fatalf("enqueue: changed=%t seq=%d err=%v", changed, seq, err)
+	}
+	model := &V2ModelRef{ID: "fixture", ProviderID: "scripted"}
+	if _, _, err := store.EnqueueV2Command(ctx, item, "plan", model); !errors.Is(err, ErrInboxIDConflict) {
+		t.Fatalf("command admission: %v", err)
+	}
+	row, err := store.GetV2(ctx, sessionID)
+	if err != nil || row.HasAgent || row.HasModel {
+		t.Fatalf("session after failed command: agent=%q model=%q err=%v", row.Agent, row.ModelID, err)
+	}
+	entries, err := transcript.NewStore(store.db).List(ctx, sessionID, transcript.Filter{})
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("transcript after failed command: entries=%+v err=%v", entries, err)
+	}
+	item.ID = "msg_next"
+	events, seq, err := store.EnqueueV2Command(ctx, item, "plan", model)
+	if err != nil || seq != 4 || len(events) != 2 || events[0].Sequence != 2 || events[1].Sequence != 3 {
+		t.Fatalf("command after rollback: events=%+v seq=%d err=%v", events, seq, err)
+	}
+}
+
 func TestV2InboxTransferRollsBackAndCancelFreesID(t *testing.T) {
 	ctx := context.Background()
 	store := openV2WriteTestStore(t, filepath.Join(t.TempDir(), "inbox.db"))

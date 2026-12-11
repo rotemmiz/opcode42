@@ -53,23 +53,8 @@ func (inbox promptInbox) admit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := inbox.writer.sessions.GetV2(r.Context(), sessionID)
-	if err != nil {
-		writeInboxError(w, r, sessionID, "", err)
-		return
-	}
-	directory := row.Directory
-	if directory == "" {
-		directory = inbox.writer.cwd
-	}
-	if info, err := os.Stat(directory); errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
-		writeJSON(w, http.StatusNotFound, locationNotFound{
-			Tag: "LocationNotFoundError", Location: map[string]string{"directory": row.Directory},
-			Message: "Location not found: " + row.Directory,
-		})
-		return
-	} else if err != nil {
-		writeUnexpected(w, r, err)
+	_, directory, ok := inbox.location(w, r, sessionID)
+	if !ok {
 		return
 	}
 	messageID, _ := value["id"].(string)
@@ -117,6 +102,29 @@ func (inbox promptInbox) admit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dataResponse[session.InboxItem]{receipt})
 }
 
+func (inbox promptInbox) location(w http.ResponseWriter, r *http.Request, sessionID string) (session.ReadRow, string, bool) {
+	row, err := inbox.writer.sessions.GetV2(r.Context(), sessionID)
+	if err != nil {
+		writeInboxError(w, r, sessionID, "", err)
+		return session.ReadRow{}, "", false
+	}
+	directory := row.Directory
+	if directory == "" {
+		directory = inbox.writer.cwd
+	}
+	if info, err := os.Stat(directory); errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
+		writeJSON(w, http.StatusNotFound, locationNotFound{
+			Tag: "LocationNotFoundError", Location: map[string]string{"directory": row.Directory},
+			Message: "Location not found: " + row.Directory,
+		})
+		return session.ReadRow{}, "", false
+	} else if err != nil {
+		writeUnexpected(w, r, err)
+		return session.ReadRow{}, "", false
+	}
+	return row, directory, true
+}
+
 func (inbox promptInbox) replay(w http.ResponseWriter, r *http.Request, item session.InboxItem, resume bool) bool {
 	receipt, _, found, err := inbox.writer.sessions.FindInboxReceiptV2(r.Context(), item)
 	if err != nil {
@@ -137,11 +145,15 @@ func (inbox promptInbox) persistAdmission(ctx context.Context, directory string,
 	defer inbox.writer.lockMutations()()
 	receipt, changed, seq, err := inbox.writer.sessions.EnqueueV2(ctx, item)
 	if err == nil && changed {
-		data := inboxEventData{SessionID: item.SessionID, InboxID: item.ID,
-			Item: &inboxPayload{Type: receipt.Type, Payload: receipt.Payload, Delivery: receipt.Delivery}}
-		inbox.writer.events.publishSession("session.inbox.enqueued", seq, 1, directory, data, item.SessionID, receipt.Time.Created)
+		inbox.publishAdmission(directory, receipt, seq)
 	}
 	return receipt, err
+}
+
+func (inbox promptInbox) publishAdmission(directory string, item session.InboxItem, seq int64) {
+	data := inboxEventData{SessionID: item.SessionID, InboxID: item.ID,
+		Item: &inboxPayload{Type: item.Type, Payload: item.Payload, Delivery: item.Delivery}}
+	inbox.writer.events.publishSession("session.inbox.enqueued", seq, 1, directory, data, item.SessionID, item.Time.Created)
 }
 
 func (inbox promptInbox) list(w http.ResponseWriter, r *http.Request) {

@@ -15,14 +15,14 @@ import (
 
 // SelectV2Model updates the model, transcript and event sequence together.
 func (s *Store) SelectV2Model(ctx context.Context, sessionID string, model V2ModelRef) ([]V2MutationEvent, error) {
-	tx, err := s.beginV2Mutation(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	return s.updateV2Projection(ctx, func(tx *sql.Tx) ([]V2MutationEvent, error) {
+		return selectV2Model(ctx, tx, sessionID, model)
+	})
+}
 
+func selectV2Model(ctx context.Context, tx *sql.Tx, sessionID string, model V2ModelRef) ([]V2MutationEvent, error) {
 	var modelID, providerID, variant sql.NullString
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 		SELECT session.model_id, session.provider_id, native.model_variant FROM session
 		LEFT JOIN session_v2_fields AS native ON native.session_id = session.id WHERE session.id = ?`, sessionID).
 		Scan(&modelID, &providerID, &variant)
@@ -61,19 +61,19 @@ func (s *Store) SelectV2Model(ctx context.Context, sessionID string, model V2Mod
 	if previous != nil {
 		data.Previous = previous
 	}
-	return commitV2Selection(ctx, tx, "session.model.selected", "model-switched", created, data)
+	return recordV2Selection(ctx, tx, "session.model.selected", "model-switched", created, data)
 }
 
 // SelectV2Agent updates the agent, transcript and event sequence together.
 func (s *Store) SelectV2Agent(ctx context.Context, sessionID, agent string) ([]V2MutationEvent, error) {
-	tx, err := s.beginV2Mutation(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	return s.updateV2Projection(ctx, func(tx *sql.Tx) ([]V2MutationEvent, error) {
+		return selectV2Agent(ctx, tx, sessionID, agent)
+	})
+}
 
+func selectV2Agent(ctx context.Context, tx *sql.Tx, sessionID, agent string) ([]V2MutationEvent, error) {
 	var previous sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT agent FROM session WHERE id = ?`, sessionID).Scan(&previous)
+	err := tx.QueryRowContext(ctx, `SELECT agent FROM session WHERE id = ?`, sessionID).Scan(&previous)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -91,10 +91,10 @@ func (s *Store) SelectV2Agent(ctx context.Context, sessionID, agent string) ([]V
 	if previous.Valid {
 		data.Previous = previous.String
 	}
-	return commitV2Selection(ctx, tx, "session.agent.selected", "agent-switched", created, data)
+	return recordV2Selection(ctx, tx, "session.agent.selected", "agent-switched", created, data)
 }
 
-func commitV2Selection(ctx context.Context, tx *sql.Tx, kind, messageType string, created int64, data V2MutationData) ([]V2MutationEvent, error) {
+func recordV2Selection(ctx context.Context, tx *sql.Tx, kind, messageType string, created int64, data V2MutationData) ([]V2MutationEvent, error) {
 	eventID := id.Ascending(id.Event)
 	record := struct {
 		ID   string           `json:"id"`
@@ -107,21 +107,21 @@ func commitV2Selection(ctx context.Context, tx *sql.Tx, kind, messageType string
 	if err != nil {
 		return nil, err
 	}
-	return commitV2Projection(ctx, tx, V2MutationEvent{
+	return recordV2Projection(ctx, tx, V2MutationEvent{
 		ID: eventID, Type: kind, Created: created, Version: 1, Data: data,
 	}, message)
 }
 
 // ViewV2 advances the viewed marker for an already observed idle timestamp.
 func (s *Store) ViewV2(ctx context.Context, sessionID string, observed float64) ([]V2MutationEvent, error) {
-	tx, err := s.beginV2Mutation(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	return s.updateV2Projection(ctx, func(tx *sql.Tx) ([]V2MutationEvent, error) {
+		return viewV2(ctx, tx, sessionID, observed)
+	})
+}
 
+func viewV2(ctx context.Context, tx *sql.Tx, sessionID string, observed float64) ([]V2MutationEvent, error) {
 	var idle, viewed sql.NullFloat64
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 		SELECT native.time_idle, native.time_viewed FROM session
 		LEFT JOIN session_v2_fields AS native ON native.session_id = session.id WHERE session.id = ?`, sessionID).
 		Scan(&idle, &viewed)
@@ -138,13 +138,13 @@ func (s *Store) ViewV2(ctx context.Context, sessionID string, observed float64) 
 	if _, err := tx.ExecContext(ctx, `UPDATE session_v2_fields SET time_viewed = ? WHERE session_id = ?`, observed, sessionID); err != nil {
 		return nil, fmt.Errorf("project V2 viewed marker: %w", err)
 	}
-	return commitV2Projection(ctx, tx, V2MutationEvent{
+	return recordV2Projection(ctx, tx, V2MutationEvent{
 		Type: "session.viewed", Created: time.Now().UnixMilli(), Version: 1,
 		Data: V2MutationData{SessionID: sessionID, Idle: &observed},
 	})
 }
 
-func commitV2Projection(ctx context.Context, tx *sql.Tx, event V2MutationEvent, records ...json.RawMessage) ([]V2MutationEvent, error) {
+func recordV2Projection(ctx context.Context, tx *sql.Tx, event V2MutationEvent, records ...json.RawMessage) ([]V2MutationEvent, error) {
 	sessionID := event.Data.SessionID
 	seq, err := currentV2Sequence(ctx, tx, sessionID)
 	if err != nil {
@@ -157,8 +157,21 @@ func commitV2Projection(ctx context.Context, tx *sql.Tx, event V2MutationEvent, 
 	if err := recordV2Sequence(ctx, tx, sessionID, event.Sequence); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit V2 %s: %w", event.Type, err)
-	}
 	return []V2MutationEvent{event}, nil
+}
+
+func (s *Store) updateV2Projection(ctx context.Context, update func(*sql.Tx) ([]V2MutationEvent, error)) ([]V2MutationEvent, error) {
+	tx, err := s.beginV2Mutation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	events, err := update(tx)
+	if err != nil || len(events) == 0 {
+		return events, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit V2 %s: %w", events[0].Type, err)
+	}
+	return events, nil
 }
