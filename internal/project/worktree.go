@@ -62,3 +62,56 @@ func (c *Catalog) Worktrees(ctx context.Context, id string) ([]Checkout, error) 
 	}
 	return checkouts, nil
 }
+
+// SaveWorktree records a checkout created by the selected strategy.
+func (c *Catalog) SaveWorktree(ctx context.Context, id string, checkout Checkout) error {
+	_, err := c.db.ExecContext(ctx, `INSERT INTO project_checkout (project_id, directory, strategy)
+		VALUES (?, ?, NULLIF(?, '')) ON CONFLICT(project_id, directory) DO UPDATE SET strategy = excluded.strategy`,
+		id, checkout.Directory, checkout.Strategy)
+	return err
+}
+
+// RemoveWorktree forgets a removed checkout and reports whether inventory changed.
+func (c *Catalog) RemoveWorktree(ctx context.Context, id, directory string) (bool, error) {
+	result, err := c.db.ExecContext(ctx, `DELETE FROM project_checkout WHERE project_id = ? AND directory = ?`, id, directory)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count > 0, err
+}
+
+// ReconcileWorktrees registers discoveries and prunes missing rows in one transaction.
+func (c *Catalog) ReconcileWorktrees(ctx context.Context, id string, found []Checkout, missing []string) (bool, error) {
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	changed := false
+	for _, checkout := range found {
+		result, err := tx.ExecContext(ctx, `INSERT INTO project_checkout (project_id, directory, strategy)
+			VALUES (?, ?, NULLIF(?, '')) ON CONFLICT(project_id, directory) DO UPDATE SET strategy = excluded.strategy
+			WHERE project_checkout.strategy IS NULL AND excluded.strategy IS NOT NULL`, id, checkout.Directory, checkout.Strategy)
+		if err != nil {
+			return false, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		changed = changed || count > 0
+	}
+	for _, directory := range missing {
+		result, err := tx.ExecContext(ctx, `DELETE FROM project_checkout WHERE project_id = ? AND directory = ?`, id, directory)
+		if err != nil {
+			return false, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		changed = changed || count > 0
+	}
+	return changed, tx.Commit()
+}

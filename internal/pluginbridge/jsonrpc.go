@@ -36,8 +36,9 @@ type rpcResponse struct {
 
 // rpcError is the JSON-RPC 2.0 error object.
 type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 func (e *rpcError) Error() string { return fmt.Sprintf("plugin host error %d: %s", e.Code, e.Message) }

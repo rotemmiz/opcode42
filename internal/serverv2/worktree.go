@@ -22,6 +22,7 @@ type worktreeRoutes struct {
 	catalog *project.Catalog
 	events  *eventFeed
 	state   string
+	plugins *pluginRoutes
 	mu      sync.Mutex
 }
 
@@ -65,11 +66,21 @@ func (routes *worktreeRoutes) create(w http.ResponseWriter, r *http.Request) {
 		writeProjectLookupError(w, r, err)
 		return
 	}
+	if !isWorktreeDirectory(info.Canonical) {
+		writeWorktreeError(w, "Worktree directory unavailable: "+info.Canonical, nil)
+		return
+	}
 	checkouts, err := routes.catalog.Worktrees(ctx, info.ID)
 	if err != nil {
 		writeProjectLookupError(w, r, err)
 		return
 	}
+	strategies, err := routes.strategies(ctx, info.Canonical)
+	if err != nil {
+		writeUnexpected(w, r, err)
+		return
+	}
+	selected := strategies[len(strategies)-1]
 	source := info.Canonical
 	if request.From != nil {
 		source = worktree.Resolve(resolveLocationPath(info.Canonical, *request.From))
@@ -78,9 +89,8 @@ func (routes *worktreeRoutes) create(w http.ResponseWriter, r *http.Request) {
 		writeWorktreeError(w, "Worktree directory unavailable: "+source, nil)
 		return
 	}
-	found := resolveLocationProject(ctx, source)
-	if !slices.ContainsFunc(checkouts, func(checkout project.Checkout) bool { return checkout.Directory == source }) ||
-		found.Directory != source || found.ID != info.ID || found.VCS != "git" {
+	saved := slices.ContainsFunc(checkouts, func(checkout project.Checkout) bool { return checkout.Directory == source })
+	if !saved || (selected.plugin == nil && !isGitProjectRoot(ctx, source, info.ID)) {
 		writeWorktreeError(w, fmt.Sprintf("Cannot create a worktree from %s: it is not a checkout of this project that supports worktrees, such as a git repository", source), nil)
 		return
 	}
@@ -88,9 +98,13 @@ func (routes *worktreeRoutes) create(w http.ResponseWriter, r *http.Request) {
 		writeUnexpected(w, r, errors.New("worktree destination directory is empty"))
 		return
 	}
-	directory, err := routes.reserveWorktreeDirectory(info, request)
+	directory, err := routes.reserveWorktreeDirectory(info, request, selected.plugin == nil)
 	if err != nil {
 		writeWorktreeError(w, err.Error(), nil)
+		return
+	}
+	if selected.plugin != nil {
+		routes.createPluginWorktree(w, r, info, checkouts, selected, source, directory, request.Branch)
 		return
 	}
 	preserve := false
@@ -118,7 +132,7 @@ func (routes *worktreeRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := routes.recordWorktree(ctx, directory, info); err != nil {
+	if err := routes.recordWorktree(ctx, info.ID, directory, selected.id); err != nil {
 		writeUnexpected(w, r, errors.Join(err, routes.recoverWorktree(ctx, source, directory, info)))
 		return
 	}
@@ -128,13 +142,11 @@ func (routes *worktreeRoutes) create(w http.ResponseWriter, r *http.Request) {
 	}{directory})
 }
 
-func (routes *worktreeRoutes) recordWorktree(ctx context.Context, directory string, info project.Info) error {
-	if _, err := routes.catalog.Discover(ctx, project.Discovered{
-		ID: info.ID, Canonical: info.Canonical, Directory: directory, VCS: "git",
-	}); err != nil {
+func (routes *worktreeRoutes) recordWorktree(ctx context.Context, projectID, directory, strategy string) error {
+	if err := routes.catalog.SaveWorktree(ctx, projectID, project.Checkout{Directory: directory, Strategy: strategy}); err != nil {
 		return err
 	}
-	routes.events.publishVolatile("worktree.updated", "", map[string]string{"projectID": info.ID})
+	routes.worktreeChanged(projectID)
 	return nil
 }
 
@@ -144,15 +156,15 @@ func (routes *worktreeRoutes) recoverWorktree(ctx context.Context, source, direc
 	if _, err := runVCSGit(recovery, source, "worktree", "remove", "--", directory); err != nil {
 		// A hook can leave files behind. Preserve them and keep the
 		// successfully registered Git checkout visible in the inventory.
-		if found := resolveLocationProject(recovery, directory); found.Directory == directory && found.ID == info.ID {
-			return errors.Join(err, routes.recordWorktree(recovery, directory, info))
+		if isGitProjectRoot(recovery, directory, info.ID) {
+			return errors.Join(err, routes.recordWorktree(recovery, info.ID, directory, "git"))
 		}
 		return err
 	}
 	return nil
 }
 
-func (routes *worktreeRoutes) reserveWorktreeDirectory(info project.Info, request worktreeCreate) (string, error) {
+func (routes *worktreeRoutes) reserveWorktreeDirectory(info project.Info, request worktreeCreate, reserve bool) (string, error) {
 	cfg, err := config.Load(info.Canonical)
 	if err != nil {
 		return "", err
@@ -201,9 +213,17 @@ func (routes *worktreeRoutes) reserveWorktreeDirectory(info project.Info, reques
 		if candidate == "" {
 			continue
 		}
-		if err := root.Mkdir(candidate, 0o755); err == nil {
+		if reserve {
+			if err := root.Mkdir(candidate, 0o755); err == nil {
+				return worktree.Resolve(filepath.Join(parent, candidate)), nil
+			} else if !errors.Is(err, os.ErrExist) {
+				return "", err
+			}
+			continue
+		}
+		if _, err := root.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
 			return worktree.Resolve(filepath.Join(parent, candidate)), nil
-		} else if !errors.Is(err, os.ErrExist) {
+		} else if err != nil {
 			return "", err
 		}
 	}

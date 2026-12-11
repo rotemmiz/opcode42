@@ -2199,6 +2199,43 @@
       "additionalProperties": false,
       "$comment": "projectID,from,branch,directory,name"
     },
+    "worktreeRemove": {
+      "$ref": "#/$defs/Worktree.RemoveInput"
+    },
+    "Worktree.RemoveInput": {
+      "type": "object",
+      "properties": {
+        "projectID": {
+          "$ref": "#/$defs/Project.ID"
+        },
+        "directory": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "force": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectID",
+        "directory",
+        "force"
+      ],
+      "additionalProperties": false,
+      "$comment": "projectID,directory,force"
+    },
+    "worktreeRefresh": {
+      "type": "object",
+      "properties": {
+        "projectID": {
+          "$ref": "#/$defs/Project.ID"
+        }
+      },
+      "required": [
+        "projectID"
+      ],
+      "additionalProperties": false,
+      "$comment": "projectID"
+    },
     "delivery": {
       "type": "object",
       "properties": {

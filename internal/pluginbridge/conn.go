@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"time"
 )
@@ -235,6 +236,12 @@ func (c *conn) call(ctx context.Context, method string, params any) (json.RawMes
 
 	select {
 	case <-ctx.Done():
+		if c.onRequest != nil && strings.HasPrefix(method, "worktree.") {
+			if response, received := c.cancelWorktree(id, ch); received && response.Error == nil {
+				// The strategy may have committed before receiving cancellation.
+				return response.Result, nil
+			}
+		}
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
@@ -245,6 +252,27 @@ func (c *conn) call(ctx context.Context, method string, params any) (json.RawMes
 		}
 		return resp.Result, nil
 	}
+}
+
+func (c *conn) cancelWorktree(id uint64, result <-chan rpcResponse) (rpcResponse, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	params, err := json.Marshal(struct {
+		ID uint64 `json:"id"`
+	}{id})
+	if err == nil {
+		err = c.writeFrame(ctx, rpcRequest{JSONRPC: "2.0", Method: "$/cancelRequest", Params: params})
+	}
+	if err == nil {
+		select {
+		case response := <-result:
+			return response, true
+		case <-ctx.Done():
+		}
+	}
+	// Closing the peer tells the supervisor to terminate an unresponsive worker.
+	_ = c.rw.Close()
+	return rpcResponse{}, false
 }
 
 // notify sends a fire-and-forget notification (no id, no response).

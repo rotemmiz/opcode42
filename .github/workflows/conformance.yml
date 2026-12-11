@@ -117,6 +117,20 @@ jobs:
           name: v2-project-catalog-evidence
           path: ${{ runner.temp }}/v2-project-catalog-evidence.json
           if-no-files-found: ignore
+      - name: Compare native Git worktree lifecycle with pinned OpenCode V2
+        run: |
+          python3 -B conformance/rewrite/v2_worktree_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-worktree-evidence.json"
+      - name: Upload V2 worktree lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-worktree-evidence
+          path: ${{ runner.temp }}/v2-worktree-evidence.json
+          if-no-files-found: ignore
       - name: Compare Go session reads with pinned OpenCode V2
         run: |
           python3 -B conformance/rewrite/v2_session_reads_fixture.py \
@@ -446,8 +460,9 @@ jobs:
       - name: Verify native V2 plugins and released SDKs
         run: |
           plugin_host="$RUNNER_TEMP/opcode42-plugin-host"
-          mkdir -p "$plugin_host"
+          mkdir -p "$plugin_host/fixtures"
           cp packages/opcode42-plugin-host/v2-probe/{worker.ts,package.json,bun.lock} "$plugin_host/"
+          cp -R packages/opcode42-plugin-host/v2-probe/fixtures/worktree "$plugin_host/fixtures/"
           (cd "$plugin_host" && bun install --frozen-lockfile --ignore-scripts)
           archive="$RUNNER_TEMP/opencode-restart-v2.tar.gz"
           candidate="$RUNNER_TEMP/opcoded-v2-bootstrap"
@@ -456,6 +471,8 @@ jobs:
           mkdir -p "$results"
           python3 -B conformance/rewrite/v2_plugin_fixture.py --oracle "$archive" \
             --candidate "$candidate" --candidate-config "$settings" --output "$results/paired.json"
+          python3 -B packages/opcode42-plugin-host/v2-probe/upstream.py "$archive" "$plugin_host/fixtures/worktree" \
+            --candidate "$candidate" --candidate-config "$settings" > "$results/worktree-plugin.json"
           python3 -B conformance/rewrite/capture_released_sdk_smoke.py "$archive" "$results/stock" \
             --node-modules "$plugin_host/node_modules"
           python3 -B conformance/rewrite/capture_released_sdk_smoke.py "$candidate" "$results/go" \

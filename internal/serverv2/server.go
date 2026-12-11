@@ -159,6 +159,8 @@ func New(opts Options) (*Server, error) {
 	worktrees := &worktreeRoutes{catalog: opts.Projects, events: events, state: opts.WorktreeDir}
 	mux.Get("/api/worktree", worktrees.list)
 	mux.Post("/api/worktree", worktrees.create)
+	mux.Delete("/api/worktree", worktrees.remove)
+	mux.Post("/api/worktree/refresh", worktrees.refresh)
 	catalog := catalogRoutes{cwd: opts.Cwd, provider: opts.Provider}
 	if opts.Provider != nil {
 		mux.Get("/api/provider", catalog.providers)
@@ -259,6 +261,7 @@ func New(opts Options) (*Server, error) {
 	inbox := promptInbox{writer: writer, wake: prompts.wake, plugins: plugins}
 	plugins.inbox = inbox
 	plugins.events = events
+	worktrees.plugins = plugins
 	catalog.plugins = plugins
 	mux.Get("/api/command", catalog.commands)
 	mux.Get("/api/plugin", plugins.list)

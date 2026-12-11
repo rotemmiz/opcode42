@@ -49,8 +49,17 @@ Bun 1.3.14 returns a different error type during optional entrypoint resolution.
   The test reports readiness measured from initial worker spawn and timings
   for 100 warm tool calls. These are local measurements of the probe.
 
-The Go worker and its Promise context are test-only, with synchronous Go
-calls, asynchronous Bun callbacks, and in-memory storage. The released server
-control covers the unchanged worktree fixture. Production Go V2 activation,
-persistent storage, concurrency, cancellation, location isolation, Effect
-plugins, registry installation, and UI entrypoints remain outside this probe.
+The original stdio probe uses in-memory storage. The HTTP fixture can also
+compare the pinned release with the Go daemon and its staged Bun companion.
+It checks branch and source selection, restart, refresh, and removal with
+and without force using the unchanged worktree plugin.
+
+```sh
+python3 packages/opcode42-plugin-host/v2-probe/upstream.py \
+  /path/to/opencode-2.4.5-archive /path/to/staged/fixtures/worktree \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json
+```
+
+[Stage the Go companion](../../../conformance/rewrite/RELEASED_SDK_SMOKE.md)
+and keep its locked dependencies available to the fixture. Effect plugins,
+registry installation, and UI entrypoints remain outside these checks.

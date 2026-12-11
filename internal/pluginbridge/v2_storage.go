@@ -56,30 +56,54 @@ func (host *V2Host) callback(ctx context.Context, directory string, prompt V2Plu
 	}
 }
 
-func (host *V2Host) scanStorage(ctx context.Context, pluginID string, input json.RawMessage) (any, error) {
-	var options struct{ Prefix string }
-	if err := json.Unmarshal(input, &options); err != nil {
-		return nil, err
+type v2PluginStorageEntry struct {
+	Key   string          `json:"key"`
+	Value json.RawMessage `json:"value"`
+}
+
+type v2PluginStoragePage struct {
+	Entries []v2PluginStorageEntry `json:"entries"`
+	Next    *string                `json:"next,omitempty"`
+}
+
+func (host *V2Host) scanStorage(ctx context.Context, pluginID string, input json.RawMessage) (v2PluginStoragePage, error) {
+	var options struct {
+		Prefix *string
+		After  *string
+		Limit  *float64
 	}
+	if err := json.Unmarshal(input, &options); err != nil {
+		return v2PluginStoragePage{}, err
+	}
+	page := v2PluginStoragePage{Entries: []v2PluginStorageEntry{}}
+	if options.Prefix == nil {
+		return page, nil
+	}
+	const defaultLimit, maxLimit = 100, 1000
+	limit := defaultLimit
+	if options.Limit != nil {
+		limit = int(max(1, min(*options.Limit, maxLimit)))
+	}
+
 	rows, err := host.db.QueryContext(ctx, `SELECT key, value FROM v2_plugin_storage
-		WHERE plugin_id = ? AND substr(key, 1, length(?)) = ? ORDER BY key`, pluginID, options.Prefix, options.Prefix)
+		WHERE plugin_id = ? AND substr(key, 1, length(?)) = ? AND (? IS NULL OR key > ?)
+		ORDER BY key LIMIT ?`, pluginID, *options.Prefix, *options.Prefix, options.After, options.After, limit+1)
 	if err != nil {
-		return nil, err
+		return v2PluginStoragePage{}, err
 	}
 	defer func() { _ = rows.Close() }()
-	type entry struct {
-		Key   string          `json:"key"`
-		Value json.RawMessage `json:"value"`
-	}
-	entries := []entry{}
 	for rows.Next() {
-		var e entry
+		if len(page.Entries) == limit {
+			page.Next = new(page.Entries[limit-1].Key)
+			break
+		}
+		var e v2PluginStorageEntry
 		var value string
 		if err := rows.Scan(&e.Key, &value); err != nil {
-			return nil, err
+			return v2PluginStoragePage{}, err
 		}
 		e.Value = json.RawMessage(value)
-		entries = append(entries, e)
+		page.Entries = append(page.Entries, e)
 	}
-	return map[string][]entry{"entries": entries}, rows.Err()
+	return page, rows.Err()
 }

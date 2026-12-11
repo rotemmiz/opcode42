@@ -10,6 +10,7 @@ ensurePluginRuntime()
 
 const handlers = new Map<string, (...args: any[]) => unknown>()
 const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>()
+const worktreeCalls = new Map<number, AbortController>()
 const maxFrameBytes = 64 << 20
 const commandOwner = new AsyncLocalStorage<unknown>()
 let nextID = 0
@@ -57,6 +58,7 @@ async function activate(params: { directory: string; name?: string; options: unk
     throw new Error("expected a Promise Plugin.define default export")
 
   const methods: Record<string, unknown> = {}
+  const worktrees: string[] = []
   const register = (name: string, execute: (...args: any[]) => unknown, info: unknown = true) => {
     if (handlers.has(name)) throw new Error(`duplicate registration ${name}`)
     methods[name] = info
@@ -69,9 +71,13 @@ async function activate(params: { directory: string; name?: string; options: unk
       worktree: {
         transform: async (transform: (editor: object) => void) => transform({
           add(strategy: { id: string; create: Function; list: Function; remove: Function }) {
+            const previous = worktrees.indexOf(strategy.id)
+            if (previous !== -1) worktrees.splice(previous, 1)
+            worktrees.push(strategy.id)
             for (const method of ["create", "list", "remove"] as const) {
-              register(`worktree.${strategy.id}.${method}`, (input) =>
-                strategy[method](input, { signal: new AbortController().signal }))
+              const key = `worktree.${strategy.id}.${method}`
+              handlers.delete(key)
+              register(key, (input, signal) => strategy[method](input, { signal }))
             }
           },
         }),
@@ -123,7 +129,7 @@ async function activate(params: { directory: string; name?: string; options: unk
       },
     })
     pluginID = plugin.id
-    return { pluginID, server, methods, metrics: metrics() }
+    return { pluginID, server, methods, worktrees, metrics: metrics() }
   } catch (error) {
     handlers.clear()
     throw error
@@ -147,7 +153,7 @@ function deactivate() {
   })().finally(() => { shutdown = undefined })
 }
 
-async function invoke(method: string, params: any) {
+async function invoke(method: string, params: any, signal?: AbortSignal) {
   if (method === "activate") {
     if (activation || pluginID || shutdown) throw new Error("already activated")
     activation = activate(params)
@@ -161,7 +167,7 @@ async function invoke(method: string, params: any) {
   if (method === "shutdown" || method === "host.shutdown") return deactivate()
   const handler = handlers.get(method)
   if (!handler) throw new Error(`no handler for ${method}`)
-  return handler(params)
+  return handler(params, signal)
 }
 
 function receive(line: string) {
@@ -174,21 +180,31 @@ function receive(line: string) {
     else request.resolve(message.result)
     return
   }
+  if (message.method === "$/cancelRequest") {
+    worktreeCalls.get(message.params?.id)?.abort()
+    return
+  }
+  const controller = message.method.startsWith("worktree.") ? new AbortController() : undefined
+  if (controller) worktreeCalls.set(message.id, controller)
   // Dispatch without awaiting inside the reader so a callback result can arrive
   // while its initiating request is still running.
-  void invoke(message.method, message.params).then(
+  void invoke(message.method, message.params, controller?.signal).then(
     (result) => { if (message.id !== undefined) send({ id: message.id, result: result ?? null }) },
     (error) => {
       const text = error instanceof Error ? error.message : String(error)
-      if (message.id !== undefined) send({ id: message.id, error: framed ? { code: -32000, message: text } : text })
+      const data = message.method.startsWith("worktree.") && error?._tag === "Worktree.OperationError"
+        ? { forceRequired: error.forceRequired ?? null }
+        : undefined
+      if (message.id !== undefined) send({ id: message.id, error: framed ? { code: -32000, message: text, data } : text })
       else console.error(text)
     },
-  )
+  ).finally(() => { if (controller) worktreeCalls.delete(message.id) })
 }
 
 function closeInput() {
   if (!inputOpen) return
   inputOpen = false
+  for (const controller of worktreeCalls.values()) controller.abort()
   for (const request of pending.values()) request.reject(new Error("plugin input closed"))
   pending.clear()
   void deactivate().then(

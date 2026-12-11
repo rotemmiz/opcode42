@@ -41,13 +41,14 @@ type v2PluginScope struct {
 
 // V2Plugin exposes the registered contributions of one scoped worker.
 type V2Plugin struct {
-	id      string
-	source  map[string]string
-	problem string
-	methods map[string]json.RawMessage
-	peer    *conn
-	process *os.Process
-	done    <-chan struct{}
+	id        string
+	source    map[string]string
+	problem   string
+	methods   map[string]json.RawMessage
+	worktrees []string
+	peer      *conn
+	process   *os.Process
+	done      <-chan struct{}
 }
 
 // NewV2Host creates the supervisor without starting Bun or reading plugin configuration.
@@ -273,8 +274,9 @@ func (host *V2Host) start(plugin *V2Plugin, directory string, spec v2PluginSpec,
 	activation, err := plugin.peer.call(ctx, "activate", map[string]any{"directory": spec.target, "options": spec.options})
 	if err == nil {
 		var result struct {
-			ID      string                     `json:"pluginID"`
-			Methods map[string]json.RawMessage `json:"methods"`
+			ID        string                     `json:"pluginID"`
+			Methods   map[string]json.RawMessage `json:"methods"`
+			Worktrees []string                   `json:"worktrees"`
 		}
 		err = json.Unmarshal(activation, &result)
 		if err == nil && result.ID == "" {
@@ -282,6 +284,7 @@ func (host *V2Host) start(plugin *V2Plugin, directory string, spec v2PluginSpec,
 		}
 		if err == nil {
 			plugin.id, plugin.methods = result.ID, result.Methods
+			plugin.worktrees = result.Worktrees
 			return nil
 		}
 	}
@@ -324,6 +327,32 @@ func (plugin *V2Plugin) Methods() map[string]json.RawMessage {
 		return nil
 	}
 	return plugin.methods
+}
+
+// Worktrees returns strategy IDs in activation order.
+func (plugin *V2Plugin) Worktrees() []string {
+	if !plugin.running() {
+		return nil
+	}
+	return plugin.worktrees
+}
+
+// V2WorktreeFailure retains the worker's typed operation error and force hint.
+func V2WorktreeFailure(err error) (message string, force *bool, typed bool) {
+	failure, ok := errors.AsType[*rpcError](err)
+	if !ok {
+		return err.Error(), nil, false
+	}
+	if len(failure.Data) == 0 {
+		return failure.Message, nil, false
+	}
+	var data struct {
+		ForceRequired *bool `json:"forceRequired"`
+	}
+	if err := json.Unmarshal(failure.Data, &data); err != nil {
+		return failure.Message, nil, false
+	}
+	return failure.Message, data.ForceRequired, true
 }
 
 // Call invokes a registered contribution over the worker's private pipe.
