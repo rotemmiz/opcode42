@@ -245,6 +245,11 @@ def protected(fixture, password):
     fixture.expired("missing JSON code", MISSING_CODE)
     fixture.expired("missing browser code", MISSING_CODE, browser=True)
 
+    head_code = fixture.issue("issue code for HEAD", client_auth)
+    fixture.check("HEAD consumes code like GET", "HEAD", CONNECT + head_code,
+                  {"status": 200, "media_type": "application/json", "body": None})
+    fixture.expired("GET after HEAD consumption", head_code)
+
     code = fixture.issue("issue code with password", client_auth)
     token = fixture.redeem("redeem JSON without credentials", code)
     fixture.expired("replay JSON code", code)

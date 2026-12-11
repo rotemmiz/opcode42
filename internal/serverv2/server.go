@@ -128,6 +128,9 @@ func New(opts Options) (*Server, error) {
 	mux.Use(routeEscapedPath, middleware.GetHead)
 	mux.NotFound(notFound)
 	mux.MethodNotAllowed(notFound)
+	pairing := &pairingRoutes{config: opts.Auth, codes: make(map[string]time.Time)}
+	mux.Post("/api/pair", pairing.issue)
+	mux.Get(pairingPrefix+"{code}", pairing.redeem)
 	mux.Get("/api/info", func(w http.ResponseWriter, _ *http.Request) {
 		response := info
 		response.URLs = connectionURLs(opts.Address)
@@ -307,7 +310,8 @@ func authorize(config auth.Config, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isTicketedNativePTYConnect(r) || isTicketedPersistentPTYConnect(r) || config.AuthorizesBasic(r.Header.Get("Authorization"), firstFormValue(r.URL.RawQuery, "auth_token")) {
+		if isPairingConnect(r) || isTicketedNativePTYConnect(r) || isTicketedPersistentPTYConnect(r) ||
+			config.AuthorizesBasic(r.Header.Get("Authorization"), firstFormValue(r.URL.RawQuery, "auth_token")) || authorizesSessionCookie(config, r) {
 			next.ServeHTTP(w, r)
 			return
 		}

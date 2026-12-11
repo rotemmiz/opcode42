@@ -28,6 +28,7 @@ OWNERS = {group: team for team, groups in GROUPS.items() for group in groups.spl
 # has live candidate coverage and may still have open release cases.
 CANDIDATE_FIXTURES = {
     "v2_bootstrap_fixture.py": "server.info location.get",
+    "v2_pairing_fixture.py": "server.pair server.connect",
     "v2_decision_fixture.py": (
         "form.list session.form.list session.form.create session.form.get session.form.cancel session.form.reply "
         "permission.request.list permission.saved.list permission.saved.update permission.saved.remove "

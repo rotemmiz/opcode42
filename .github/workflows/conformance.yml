@@ -89,6 +89,20 @@ jobs:
           name: v2-bootstrap-evidence
           path: ${{ runner.temp }}/v2-bootstrap-evidence.json
           if-no-files-found: ignore
+      - name: Compare Go browser pairing with pinned OpenCode V2
+        run: |
+          python3 -B conformance/rewrite/v2_pairing_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-pairing-evidence.json"
+      - name: Upload V2 pairing evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-pairing-evidence
+          path: ${{ runner.temp }}/v2-pairing-evidence.json
+          if-no-files-found: ignore
       - name: Compare Go project catalog and restart with pinned OpenCode V2
         run: |
           python3 -B conformance/rewrite/v2_project_catalog_fixture.py \
