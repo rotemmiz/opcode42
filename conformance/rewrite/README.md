@@ -352,47 +352,6 @@ reference lane checks JSON-RPC initialization, session creation, a scripted
 prompt, reply chunks, usage and EOF shutdown on that released backend. Use
 `--journey acp` to run this reference separately.
 
-## Released web browser
-
-The browser fixture opens the V2 server's own web origin using a fresh Chromium
-profile. It redeems a pairing link, opens the test Git project, types a Unicode
-prompt, observes a partial and complete scripted reply, and reloads the direct
-session URL. A separate authenticated HTTP read verifies the durable turn.
-
-Use Node.js 20 or newer, Playwright Core 1.59.1, and a local Chrome or Chromium
-executable. The driver intercepts direct page requests and WebSocket
-connections outside the fixture origin.
-
-```sh
-npm install --prefix /path/to/browser-tools --ignore-scripts playwright-core@1.59.1
-python3 conformance/rewrite/capture_released_web.py /path/to/archive /path/to/stock-evidence \
-  --playwright /path/to/browser-tools/node_modules/playwright-core --browser /path/to/chromium
-python3 conformance/rewrite/capture_released_web.py /path/to/archive /path/to/candidate-evidence \
-  --playwright /path/to/browser-tools/node_modules/playwright-core --browser /path/to/chromium \
-  --candidate /path/to/daemon --candidate-config /path/to/daemon.json
-```
-
-Use the pinned release archive in both lanes and the shared launch settings for
-the candidate, bound to `127.0.0.1`. The selected daemon serves the UI, including
-the deep session route. The fixture compares the root, deep route, and all observed bundled
-assets with the pinned release running separately in the candidate lane. The
-evidence includes asset digests, observed API statuses, and a transcript
-screenshot. Pairing credentials, browser profiles, and daemon logs are
-disposable. Add `--journey image` to exercise the browser's file chooser
-with the same PNG as the Android test. The fixture verifies exact PNG bytes
-in the saved attachment, the restored browser image, and the scripted model
-request. Use `--journey decisions` to answer a native two-part question and
-approve a separate, pending file-read permission with Allow once. The
-fixture checks both V2 reply requests, confirms the stored answer and
-cleared permission independently, and requires a fresh decision when
-the same file-read request repeats. Use `--journey workspace` to review
-tracked and untracked Git changes and exercise the released browser's
-session-owned persistent terminal. It checks the scoped V2 diff and
-unchanged checkout, terminal snapshot, ticketed WebSocket, distinct shell
-output, and removal from the session and by ID after closing the tab. Terminal tickets,
-query values, and raw terminal output are omitted from the evidence.
-Additional web and packaged desktop journeys have their own release gates.
-
 ## Released Linux ARM64 desktop
 
 Run the packaged OpenCode Desktop 2.4.5 client against a separate stock
