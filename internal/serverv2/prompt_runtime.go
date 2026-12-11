@@ -23,11 +23,12 @@ type PromptResolver interface {
 }
 
 type promptRuntime struct {
-	writer   sessionWriter
-	history  *transcript.Store
-	resolver PromptResolver
-	tools    *promptTools
-	parent   context.Context
+	writer      sessionWriter
+	history     *transcript.Store
+	resolver    PromptResolver
+	tools       *promptTools
+	snapshotDir string
+	parent      context.Context
 
 	mu      sync.Mutex
 	runs    map[string]*promptRun
@@ -139,6 +140,13 @@ func (runtime *promptRuntime) removeSession(sessionID string) {
 		delete(runtime.runs, sessionID)
 		run.cancel()
 	}
+}
+
+func (runtime *promptRuntime) activeSession(sessionID string) bool {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	run := runtime.runs[sessionID]
+	return run != nil && run.active
 }
 
 func (runtime *promptRuntime) activeSessions() []string {

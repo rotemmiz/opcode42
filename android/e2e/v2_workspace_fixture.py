@@ -122,7 +122,7 @@ def checked_request(port, method, path, body=None, status=200):
     return result
 
 
-def verify_workspace_fixture(primary, secondary, output, fixture, *, tools_only=False):
+def verify_workspace_fixture(primary, secondary, output, fixture, *, through_transfer=False):
     setup = fixture["workspace"]
     directory = Path(setup["directory"])
     destination = setup["destination"]
@@ -160,9 +160,6 @@ def verify_workspace_fixture(primary, secondary, output, fixture, *, tools_only=
         assert edited.read_text(encoding="utf-8") == EDITED_TEXT
         tree_diff = observe("both working changes", "GET", f"/api/vcs/diff?mode=working&untracked=files&{query}")
         assert {row["file"] for row in tree_diff} == {DIRTY_FILE, EDITED_FILE}, tree_diff
-        if tools_only:
-            return
-
         user_id = user["id"]
         session_diff = observe("turn-only changes", "GET", f"{source}/diff?{urlencode({'from': user_id})}")
         assert [(row["file"], row["status"]) for row in session_diff] == [(EDITED_FILE, "added")], session_diff
@@ -173,6 +170,8 @@ def verify_workspace_fixture(primary, secondary, output, fixture, *, tools_only=
         assert imported["id"] == SESSION_ID and imported["location"]["directory"] == destination, imported
         imported_history = observe("imported history", "GET", f"{source}/message?order=asc", port=secondary)
         assert imported_history == history
+        if through_transfer:
+            return
 
         staged = observe("stage file revert", "POST", f"{source}/revert/stage", body={"messageID": user_id, "files": True})
         assert staged["messageID"] == user_id and not edited.exists(), staged

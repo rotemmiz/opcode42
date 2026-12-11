@@ -47,6 +47,7 @@ type Options struct {
 	Provider       *v2provider.Resolver
 	PromptResolver PromptResolver
 	ShellStateDir  string
+	SnapshotDir    string
 	PersistentPTY  PersistentPTYOwner
 }
 
@@ -200,6 +201,7 @@ func New(opts Options) (*Server, error) {
 		writer.removeTerminals = retained.removeSessions
 	}
 	prompts := newPromptRuntime(opts.PromptContext, writer, opts.Transcript, opts.PromptResolver)
+	prompts.snapshotDir = opts.SnapshotDir
 	writer.removeRuns = prompts.removeSession
 	forms := newV2Forms(writer)
 	permissions := newPermissionRuntime(writer)
@@ -262,6 +264,7 @@ func New(opts Options) (*Server, error) {
 	mux.Post("/api/session/{sessionID}/permission/{requestID}/reply", permissions.reply)
 	mux.Post("/api/session", writer.create)
 	mux.Post("/api/experimental/session/import", writer.importSession)
+	mux.Get("/api/experimental/session/{sessionID}/export", sessionExportHandler(opts.Sessions, opts.Transcript))
 	mux.Get("/api/session", sessionListHandler(opts.Sessions))
 	mux.Get("/api/session/active", sessionActiveHandler(opts.Runs, prompts))
 	mux.Get("/api/session/{sessionID}", sessionGetHandler(opts.Sessions))
@@ -270,6 +273,7 @@ func New(opts Options) (*Server, error) {
 	mux.Post("/api/session/{sessionID}/model", writer.selectModel)
 	mux.Post("/api/session/{sessionID}/view", writer.view)
 	mux.Delete("/api/session/{sessionID}", writer.remove)
+	mux.Get("/api/session/{sessionID}/diff", sessionDiffHandler(opts.Sessions, opts.Transcript, prompts, opts.SnapshotDir, opts.Cwd))
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
 	mux.Get("/api/session/{sessionID}/message/{messageID}", sessionMessageHandler(opts.Transcript, prompts))
 	return &Server{

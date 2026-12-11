@@ -57,7 +57,7 @@ func (routes vcsRoutes) diff(w http.ResponseWriter, r *http.Request) {
 }
 
 func parseVCSDiffQuery(raw string) (vcsDiffQuery, *invalidRequestError) {
-	query := vcsDiffQuery{context: vcsFullContext, untracked: "files"}
+	query := vcsDiffQuery{untracked: "files"}
 	mode, reason := queryString(raw, "mode")
 	switch {
 	case reason != "":
@@ -72,18 +72,11 @@ func parseVCSDiffQuery(raw string) (vcsDiffQuery, *invalidRequestError) {
 	if reason != "" {
 		return query, invalidRequest("Query", "base", reason)
 	}
-	if value, reason := queryString(raw, "context"); reason != "" {
-		return query, invalidRequest("Query", "context", reason)
-	} else if value != nil {
-		lines, ok := parseQueryInteger(*value)
-		if !ok {
-			return query, invalidRequest("Query", "context", "Expected an integer")
-		}
-		if lines < 0 {
-			return query, invalidRequest("Query", "context", "Expected a value greater than or equal to 0")
-		}
-		query.context = lines
+	lines, invalid := parseDiffContext(raw)
+	if invalid != nil {
+		return query, invalid
 	}
+	query.context = lines
 	if value, reason := queryString(raw, "untracked"); reason != "" {
 		return query, invalidRequest("Query", "untracked", "Expected Vcs.Untracked")
 	} else if value != nil {
@@ -93,6 +86,24 @@ func parseVCSDiffQuery(raw string) (vcsDiffQuery, *invalidRequestError) {
 		query.untracked = *value
 	}
 	return query, nil
+}
+
+func parseDiffContext(raw string) (int64, *invalidRequestError) {
+	value, reason := queryString(raw, "context")
+	if reason != "" {
+		return 0, invalidRequest("Query", "context", reason)
+	}
+	if value == nil {
+		return vcsFullContext, nil
+	}
+	lines, ok := parseQueryInteger(*value)
+	if !ok {
+		return 0, invalidRequest("Query", "context", "Expected an integer")
+	}
+	if lines < 0 {
+		return 0, invalidRequest("Query", "context", "Expected a value greater than or equal to 0")
+	}
+	return lines, nil
 }
 
 func vcsGitDiff(ctx context.Context, directory, root string, query vcsDiffQuery) ([]vcsFileDiff, string) {

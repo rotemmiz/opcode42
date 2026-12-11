@@ -192,11 +192,7 @@ func sessionMessageHandler(store *transcript.Store, prompts *promptRuntime) http
 		case err != nil:
 			writeUnexpected(w, r, err)
 		case len(entries) == 0:
-			writeJSON(w, http.StatusNotFound, struct {
-				apiError
-				SessionID string `json:"sessionID"`
-				MessageID string `json:"messageID"`
-			}{apiError{Tag: "MessageNotFoundError", Message: "Message not found: " + messageID}, sessionID, messageID})
+			writeMessageNotFound(w, sessionID, messageID)
 		default:
 			raw, err := projectHistoryEntry(entries[0], live)
 			if err != nil {
@@ -206,6 +202,14 @@ func sessionMessageHandler(store *transcript.Store, prompts *promptRuntime) http
 			writeJSON(w, http.StatusOK, dataResponse[json.RawMessage]{Data: raw})
 		}
 	}
+}
+
+func writeMessageNotFound(w http.ResponseWriter, sessionID, messageID string) {
+	writeJSON(w, http.StatusNotFound, struct {
+		apiError
+		SessionID string `json:"sessionID"`
+		MessageID string `json:"messageID"`
+	}{apiError{Tag: "MessageNotFoundError", Message: "Message not found: " + messageID}, sessionID, messageID})
 }
 
 func projectHistoryEntry(entry transcript.Entry, live livePromptText) (json.RawMessage, error) {

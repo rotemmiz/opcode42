@@ -46,7 +46,7 @@ python3 android/e2e/v2_fixture.py /path/to/opencode-darwin-arm64.zip "$workspace
   --profile workspace --verify-workspace
 ```
 
-The host run writes `workspace-evidence.json` and exits. Use `--verify-workspace-tools` for the file search, command, attachment, and write checks. Omit the verification flag to leave the two seeded servers available to a device runner through the `connections` file.
+The host run writes `workspace-evidence.json` and exits. Use `--verify-workspace-transfer` to finish after comparing the exported and reimported transcript. Omit the verification flag to leave the two seeded servers available to a device runner through the `connections` file.
 
 Use `scripts/android-e2e.sh v2-pty` to exercise the standard terminal. The test resizes the viewport, checks Unicode output across reconnect, and verifies that OpenCode retains the exit code until the app removes the terminal.
 

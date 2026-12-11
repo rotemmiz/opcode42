@@ -46,17 +46,18 @@ type assistantTurnTime struct {
 }
 
 type assistantTurnRecord struct {
-	ID        string            `json:"id"`
-	Type      string            `json:"type"`
-	Time      assistantTurnTime `json:"time"`
-	Agent     string            `json:"agent"`
-	Model     writeModel        `json:"model"`
-	Content   []assistantSpan   `json:"content"`
-	Finish    string            `json:"finish,omitempty"`
-	RawFinish string            `json:"rawFinish,omitempty"`
-	Tokens    *session.Tokens   `json:"tokens,omitempty"`
-	Cost      *float64          `json:"cost,omitempty"`
-	Error     *promptFault      `json:"error,omitempty"`
+	ID        string             `json:"id"`
+	Type      string             `json:"type"`
+	Time      assistantTurnTime  `json:"time"`
+	Agent     string             `json:"agent"`
+	Model     writeModel         `json:"model"`
+	Content   []assistantSpan    `json:"content"`
+	Finish    string             `json:"finish,omitempty"`
+	RawFinish string             `json:"rawFinish,omitempty"`
+	Tokens    *session.Tokens    `json:"tokens,omitempty"`
+	Cost      *float64           `json:"cost,omitempty"`
+	Error     *promptFault       `json:"error,omitempty"`
+	Snapshot  *assistantSnapshot `json:"snapshot,omitempty"`
 }
 
 type assistantSpan struct {
@@ -80,6 +81,7 @@ type promptStep struct {
 	assistant assistantTurnRecord
 	open      *openPromptSpan
 	toolCalls []promptToolCall
+	checkout  snapshotCheckout
 }
 
 type openPromptSpan struct {
@@ -109,12 +111,13 @@ func (turn promptExecution) runStep(ctx context.Context, selected v2provider.Sel
 		ID: id.Ascending(id.Message), Type: "assistant", Time: assistantTurnTime{Created: now},
 		Agent: selected.Agent, Model: model, Content: []assistantSpan{},
 	}}
+	fields := map[string]any{"assistantMessageID": step.assistant.ID, "agent": selected.Agent, "model": model, "started": now}
+	step.captureStart(ctx, fields)
 	initial, err := json.Marshal(step.assistant)
 	if err != nil {
 		return false, err
 	}
-	if err := turn.commit(ctx, "session.step.started", turn.directory(), now,
-		map[string]any{"assistantMessageID": step.assistant.ID, "agent": selected.Agent, "model": model, "started": now},
+	if err := turn.commit(ctx, "session.step.started", turn.directory(), now, fields,
 		session.V2TurnChange{Append: []json.RawMessage{initial}}); err != nil {
 		return false, err
 	}
@@ -293,6 +296,7 @@ func (step *promptStep) complete(ctx context.Context, selected v2provider.Select
 		change.Tokens, change.Cost = step.assistant.Tokens, cost
 		fields["tokens"], fields["cost"] = step.assistant.Tokens, cost
 	}
+	step.captureEnd(ctx, fields)
 	record, err := json.Marshal(step.assistant)
 	if err != nil {
 		return err
@@ -342,7 +346,9 @@ func (step *promptStep) fail(ctx context.Context, cause error) error {
 	fault := promptFailure(cause)
 	step.assistant.Time.Completed = &now
 	step.assistant.Finish, step.assistant.Error = "error", &fault
-	return step.project(ctx, "session.step.failed", now, map[string]any{"error": fault})
+	fields := map[string]any{"error": fault}
+	step.captureEnd(ctx, fields)
+	return step.project(ctx, "session.step.failed", now, fields)
 }
 
 func (step *promptStep) project(ctx context.Context, kind string, now int64, fields map[string]any) error {

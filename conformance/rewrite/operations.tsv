@@ -83,7 +83,7 @@ v2.4.5	experimental.push.session.set	PUT	/api/experimental/push/session/{session
 v2.4.5	experimental.push.settings.set	PUT	/api/experimental/push/settings	Extended services	experimental	200,400,401				v2-listener-pending
 v2.4.5	experimental.session.import	POST	/api/experimental/session/import	Sessions	experimental	200,400,401,404,409			v2_session_write_fixture.py	v2-native-opt-in
 v2.4.5	experimental.session.stats	GET	/api/experimental/session/stats	Sessions	experimental	200,400,401				v2-listener-pending
-v2.4.5	experimental.session.export	GET	/api/experimental/session/{sessionID}/export	Sessions	experimental	200,400,401,404,500				v2-listener-pending
+v2.4.5	experimental.session.export	GET	/api/experimental/session/{sessionID}/export	Sessions	experimental	200,400,401,404,500			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	experimental.session.instructions.entry.list	GET	/api/experimental/session/{sessionID}/instructions/entries	Sessions	experimental	200,400,401,404				v2-listener-pending
 v2.4.5	experimental.session.instructions.entry.remove	DELETE	/api/experimental/session/{sessionID}/instructions/entries/{key}	Sessions	experimental	204,400,401,404				v2-listener-pending
 v2.4.5	experimental.session.instructions.entry.put	PUT	/api/experimental/session/{sessionID}/instructions/entries/{key}	Sessions	experimental	204,400,401,404,413				v2-listener-pending
@@ -157,7 +157,7 @@ v2.4.5	session.background	POST	/api/session/{sessionID}/background	Sessions	stan
 v2.4.5	session.command	POST	/api/session/{sessionID}/command	Sessions	standard	204,400,401,404,500			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	session.compact	POST	/api/session/{sessionID}/compact	Sessions	standard	200,400,401,404,409				v2-listener-pending
 v2.4.5	session.context	GET	/api/session/{sessionID}/context	Sessions	standard	200,400,401,404,500				v2-listener-pending
-v2.4.5	session.diff	GET	/api/session/{sessionID}/diff	Sessions	standard	200,400,401,404,500				v2-listener-pending
+v2.4.5	session.diff	GET	/api/session/{sessionID}/diff	Sessions	standard	200,400,401,404,500			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	session.environment	PUT	/api/session/{sessionID}/environment	Sessions	standard	204,400,401,404				v2-listener-pending
 v2.4.5	session.fork	POST	/api/session/{sessionID}/fork	Sessions	standard	200,400,401,404				v2-listener-pending
 v2.4.5	session.form.list	GET	/api/session/{sessionID}/form	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
