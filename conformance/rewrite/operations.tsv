@@ -58,10 +58,10 @@ v2.4.5	experimental.machine.file.ticket	POST	/api/experimental/machine/file/tick
 v2.4.5	experimental.machine.link	GET	/api/experimental/machine/link	Extended services	experimental	200,400,401				v2-listener-pending
 v2.4.5	experimental.machine.remove	DELETE	/api/experimental/machine/{name}	Extended services	experimental	204,400,401,403,404				v2-listener-pending
 v2.4.5	experimental.machine.update	POST	/api/experimental/machine/{name}/update	Extended services	experimental	200,400,401,403,404,409,503				v2-listener-pending
-v2.4.5	experimental.mcp.remove	DELETE	/api/experimental/mcp/{server}	Tools	experimental	204,400,401,404				v2-listener-pending
-v2.4.5	experimental.mcp.add	PUT	/api/experimental/mcp/{server}	Tools	experimental	204,400,401,404				v2-listener-pending
-v2.4.5	experimental.mcp.connect	POST	/api/experimental/mcp/{server}/connect	Tools	experimental	204,400,401,404				v2-listener-pending
-v2.4.5	experimental.mcp.disconnect	POST	/api/experimental/mcp/{server}/disconnect	Tools	experimental	204,400,401,404				v2-listener-pending
+v2.4.5	experimental.mcp.remove	DELETE	/api/experimental/mcp/{server}	Tools	experimental	204,400,401,404			v2_mcp_lifecycle_fixture.py	v2-native-opt-in
+v2.4.5	experimental.mcp.add	PUT	/api/experimental/mcp/{server}	Tools	experimental	204,400,401,404			v2_mcp_lifecycle_fixture.py	v2-native-opt-in
+v2.4.5	experimental.mcp.connect	POST	/api/experimental/mcp/{server}/connect	Tools	experimental	204,400,401,404			v2_mcp_lifecycle_fixture.py	v2-native-opt-in
+v2.4.5	experimental.mcp.disconnect	POST	/api/experimental/mcp/{server}/disconnect	Tools	experimental	204,400,401,404			v2_mcp_lifecycle_fixture.py	v2-native-opt-in
 v2.4.5	experimental.media.get	GET	/api/experimental/media/{hash}	Extended services	experimental	200,400,401,404				v2-listener-pending
 v2.4.5	experimental.migration.v1.status	GET	/api/experimental/migration/v1	Storage	experimental	200,400,401				v2-listener-pending
 v2.4.5	experimental.persistentPty.handoff	POST	/api/experimental/persistent-pty/handoff	Terminal	experimental	200,400,401,503		fixtures/v2-persistent-restart-v2.4.5.json	v2_persistent_pty_fixture.py	v2-native-opt-in

@@ -24,13 +24,14 @@ type nativeMCP struct {
 	mu     sync.Mutex
 	closed bool
 	scopes map[string]*mcpLocation
+	work   sync.WaitGroup
 }
 
 type mcpLocation struct {
-	manager *mcp.Manager
-	ready   chan struct{}
-	done    chan struct{}
-	initial map[string]mcp.Status
+	manager     *mcp.Manager
+	done        chan struct{}
+	policies    []permissionRule
+	transitions sync.Map // server name → *sync.Mutex
 }
 
 func newNativeMCP(parent context.Context, cwd string, events *eventFeed) *nativeMCP {
@@ -66,10 +67,11 @@ func (runtime *nativeMCP) scope(directory string) (*mcpLocation, error) {
 	if err != nil {
 		return nil, err
 	}
-	servers, initial, err := nativeMCPConfig(documents, directory)
+	permission, err := loadPermissionConfig(documents)
 	if err != nil {
 		return nil, err
 	}
+	servers := nativeMCPConfig(documents, directory, permission.policies)
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
 	if runtime.closed {
@@ -78,42 +80,34 @@ func (runtime *nativeMCP) scope(directory string) (*mcpLocation, error) {
 	if scope, exists := runtime.scopes[directory]; exists {
 		return scope, nil
 	}
-	if len(initial) == 0 {
-		runtime.scopes[directory] = nil
-		return nil, nil
-	}
 	scope = &mcpLocation{
-		manager: mcp.NewManager(servers).WithBus(mcpLocationEvents{runtime.events, directory}),
-		ready:   make(chan struct{}),
-		done:    make(chan struct{}),
-		initial: initial,
+		manager:  mcp.NewNativeManager(servers).WithBus(mcpLocationEvents{runtime.events, directory, runtime.ctx}),
+		done:     make(chan struct{}),
+		policies: permission.policies,
 	}
 	runtime.scopes[directory] = scope
+	if len(servers) == 0 {
+		close(scope.done)
+		return scope, nil
+	}
+	var starts sync.WaitGroup
+	for name := range servers {
+		lock := new(sync.Mutex)
+		lock.Lock()
+		scope.transitions.Store(name, lock)
+		starts.Go(func() {
+			defer lock.Unlock()
+			scope.manager.Activate(runtime.ctx, name)
+		})
+	}
 	go func() {
-		defer close(scope.done)
-		statuses := scope.manager.Status(runtime.ctx)
-		close(scope.ready)
-		if runtime.ctx.Err() != nil {
-			return
-		}
-		names := slices.Sorted(maps.Keys(initial))
-		for _, name := range names {
-			runtime.events.publishVolatile("mcp.status.changed", directory, map[string]string{"server": name})
-		}
-		scope.manager.ResourceCatalog(runtime.ctx)
-		if runtime.ctx.Err() != nil {
-			return
-		}
-		for _, name := range names {
-			if statuses[name].Status == "connected" {
-				runtime.events.publishVolatile("mcp.resources.changed", directory, map[string]string{"server": name})
-			}
-		}
+		starts.Wait()
+		close(scope.done)
 	}()
 	return scope, nil
 }
 
-func nativeMCPConfig(documents []map[string]any, directory string) (map[string]mcp.Server, map[string]mcp.Status, error) {
+func nativeMCPConfig(documents []map[string]any, directory string, policies []permissionRule) map[string]mcp.Server {
 	entries, timeout := make(map[string]any), make(map[string]any)
 	for _, document := range documents {
 		group, _ := document["mcp"].(map[string]any)
@@ -122,45 +116,38 @@ func nativeMCPConfig(documents []map[string]any, directory string) (map[string]m
 		maps.Copy(entries, servers)
 		maps.Copy(timeout, defaults)
 	}
-	if len(entries) == 0 {
-		return nil, nil, nil
-	}
-	permission, err := loadPermissionConfig(documents)
-	if err != nil {
-		return nil, nil, err
-	}
 	servers := mcp.ParseConfig(map[string]any{"mcp": entries})
-	initial := make(map[string]mcp.Status, len(servers))
 	for name, server := range servers {
-		if permissionRuleEffect(permission.policies, "mcp.use", name) == permissionDeny {
+		if permissionRuleEffect(policies, "mcp.use", name) == permissionDeny {
 			delete(servers, name)
 			continue
 		}
-		server.NativeV2 = true
 		entry, _ := entries[name].(map[string]any)
-		if disabled, ok := entry["disabled"].(bool); ok {
-			server.Enabled = new(!disabled)
-		}
-		if server.Type == "local" {
-			cwd, _ := entry["cwd"].(string)
-			server.Directory = worktree.Resolve(resolveLocationPath(directory, cwd))
-		}
-		serverTimeout := maps.Clone(timeout)
-		overrides, _ := entry["timeout"].(map[string]any)
-		maps.Copy(serverTimeout, overrides)
-		server.Timeout = mcpConfigTimeout(serverTimeout["startup"])
-		server.ExecutionTimeout = mcpConfigTimeout(serverTimeout["execution"])
-		status := mcp.Status{Status: "pending"}
-		if server.Enabled != nil && !*server.Enabled {
-			status.Status = "disabled"
-		} else if entry["protocol"] == "2026-07-28" {
-			initial[name] = mcp.Status{Status: "failed", Error: "MCP protocol 2026-07-28 is unavailable"}
-			delete(servers, name)
-			continue
-		}
-		initial[name], servers[name] = status, server
+		servers[name] = scopedMCPServer(server, entry, timeout, directory)
 	}
-	return servers, initial, nil
+	return servers
+}
+
+func scopedMCPServer(server mcp.Server, entry, defaults map[string]any, directory string) mcp.Server {
+	server.NativeV2 = true
+	server.Protocol, _ = entry["protocol"].(string)
+	if disabled, ok := entry["disabled"].(bool); ok {
+		server.Enabled = new(!disabled)
+	}
+	if server.Type == "local" {
+		cwd, _ := entry["cwd"].(string)
+		server.Directory = worktree.Resolve(resolveLocationPath(directory, cwd))
+	}
+	timeout := maps.Clone(defaults)
+	if timeout == nil {
+		timeout, _ = entry["timeout"].(map[string]any)
+	} else {
+		overrides, _ := entry["timeout"].(map[string]any)
+		maps.Copy(timeout, overrides)
+	}
+	server.Timeout = mcpConfigTimeout(timeout["startup"])
+	server.ExecutionTimeout = mcpConfigTimeout(timeout["execution"])
+	return server
 }
 
 func mcpConfigTimeout(value any) int {
@@ -172,21 +159,24 @@ func mcpConfigTimeout(value any) int {
 type mcpLocationEvents struct {
 	feed      *eventFeed
 	directory string
+	ctx       context.Context
 }
 
 func (events mcpLocationEvents) Publish(kind string, data any) {
-	events.feed.publishVolatile(kind, events.directory, data)
+	if events.ctx.Err() == nil {
+		events.feed.publishVolatile(kind, events.directory, data)
+	}
 }
 
 func (runtime *nativeMCP) manager(ctx context.Context, directory string) (*mcp.Manager, error) {
 	scope, err := runtime.scope(directory)
-	if err != nil || scope == nil {
+	if err != nil {
 		return nil, err
 	}
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-scope.ready:
+	case <-scope.done:
 		return scope.manager, nil
 	}
 }
@@ -207,24 +197,16 @@ func (runtime *nativeMCP) list(w http.ResponseWriter, r *http.Request) {
 		Title  string     `json:"title,omitempty"`
 	}
 	rows := []row{}
-	if scope != nil {
-		statuses := scope.initial
-		select {
-		case <-scope.ready:
-			statuses = maps.Clone(statuses)
-			maps.Copy(statuses, scope.manager.Status(r.Context()))
-		default:
+	statuses := scope.manager.Status(r.Context())
+	for _, name := range slices.Sorted(maps.Keys(statuses)) {
+		status := statuses[name]
+		if status.Status == "needs_client_registration" {
+			status.Status = "needs_auth"
 		}
-		for _, name := range slices.Sorted(maps.Keys(statuses)) {
-			status := statuses[name]
-			if status.Status == "needs_client_registration" {
-				status.Status = "needs_auth"
-			}
-			if status.Status == "needs_auth" && status.Error == "" {
-				status.Error = "MCP authentication required"
-			}
-			rows = append(rows, row{name, status, status.Title})
+		if status.Status == "needs_auth" && status.Error == "" {
+			status.Error = "MCP authentication required"
 		}
+		rows = append(rows, row{name, status, status.Title})
 	}
 	writeJSON(w, http.StatusOK, scopedCatalog{location, rows})
 }
@@ -249,28 +231,22 @@ func (runtime *nativeMCP) resources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resources, templates := []nativeMCPResource{}, []nativeMCPResource{}
-	if scope != nil {
-		select {
-		case <-scope.ready:
-			listed, patterns := scope.manager.ResourceCatalog(r.Context())
-			for _, item := range listed {
-				resource := item.Resource
-				resources = append(resources, nativeMCPResource{
-					Server: item.Server, Name: resource.Name, URI: resource.URI, Description: resource.Description, MIMEType: resource.MIMEType,
-				})
-			}
-			for _, item := range patterns {
-				template := item.Template
-				if template.URITemplate == nil || template.URITemplate.Template == nil {
-					continue
-				}
-				templates = append(templates, nativeMCPResource{
-					Server: item.Server, Name: template.Name, URITemplate: template.URITemplate.Raw(),
-					Description: template.Description, MIMEType: template.MIMEType,
-				})
-			}
-		default:
+	listed, patterns := scope.manager.ResourceCatalog(r.Context())
+	for _, item := range listed {
+		resource := item.Resource
+		resources = append(resources, nativeMCPResource{
+			Server: item.Server, Name: resource.Name, URI: resource.URI, Description: resource.Description, MIMEType: resource.MIMEType,
+		})
+	}
+	for _, item := range patterns {
+		template := item.Template
+		if template.URITemplate == nil || template.URITemplate.Template == nil {
+			continue
 		}
+		templates = append(templates, nativeMCPResource{
+			Server: item.Server, Name: template.Name, URITemplate: template.URITemplate.Raw(),
+			Description: template.Description, MIMEType: template.MIMEType,
+		})
 	}
 	writeJSON(w, http.StatusOK, scopedCatalog{location, map[string][]nativeMCPResource{"resources": resources, "templates": templates}})
 }
@@ -283,9 +259,6 @@ func (runtime *nativeMCP) close(ctx context.Context) error {
 	runtime.cancel()
 	var workers sync.WaitGroup
 	for _, scope := range scopes {
-		if scope == nil {
-			continue
-		}
 		workers.Go(func() {
 			scope.manager.Close()
 			<-scope.done
@@ -294,6 +267,7 @@ func (runtime *nativeMCP) close(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		workers.Wait()
+		runtime.work.Wait()
 		close(done)
 	}()
 	select {

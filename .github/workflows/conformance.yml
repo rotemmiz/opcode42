@@ -489,6 +489,8 @@ jobs:
           install -m 755 "$RUNNER_TEMP/v2-persistent-go/opencode-pty" "$RUNNER_TEMP/opencode-pty"
           python3 -B conformance/rewrite/v2_mcp_fixture.py --oracle "$archive" \
             --candidate "$candidate" --candidate-config "$settings" --output "$RUNNER_TEMP/v2-mcp-paired.json"
+          python3 -B conformance/rewrite/v2_mcp_lifecycle_fixture.py --oracle "$archive" \
+            --candidate "$candidate" --candidate-config "$settings" --output "$RUNNER_TEMP/v2-mcp-lifecycle.json"
           python3 -B bench/run_session_events_pilot.py "$candidate" "$RUNNER_TEMP/v2-full-install-go" \
             --full-install-components --candidate-config "$settings"
       - name: Upload Go V2 MCP and full-install evidence
@@ -498,5 +500,6 @@ jobs:
           name: v2-mcp-full-install-go
           path: |
             ${{ runner.temp }}/v2-mcp-paired.json
+            ${{ runner.temp }}/v2-mcp-lifecycle.json
             ${{ runner.temp }}/v2-full-install-go/
           if-no-files-found: ignore

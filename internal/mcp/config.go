@@ -25,6 +25,7 @@ type Server struct {
 	Timeout     int               // ms; 0 ⇒ default
 	// NativeV2 uses the negotiated tool capability for catalog-only servers.
 	NativeV2 bool
+	Protocol string
 	// ExecutionTimeout optionally overrides Timeout for tool calls, in ms.
 	ExecutionTimeout int
 	// OAuth is the remote-server OAuth configuration (config/mcp.ts OAuth union):

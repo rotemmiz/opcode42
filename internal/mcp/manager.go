@@ -111,6 +111,23 @@ func NewManager(servers map[string]Server) *Manager {
 	return &Manager{servers: servers, dial: dialTransport}
 }
 
+// NewNativeManager makes configured entries visible before activation. The
+// location owns startup and serializes activation with later changes by name.
+func NewNativeManager(servers map[string]Server) *Manager {
+	m := NewManager(servers)
+	m.once.Do(func() {
+		m.ensureMaps()
+		for name, server := range servers {
+			status := "disabled"
+			if server.enabled() {
+				status = "pending"
+			}
+			m.status[name] = Status{Status: status}
+		}
+	})
+	return m
+}
+
 // WithBus attaches an event publisher so the manager emits mcp.tools.changed
 // when a connected server notifies that its tool list changed. Returns the
 // manager for chaining at construction time.
@@ -240,6 +257,9 @@ func initializeServer(ctx context.Context, c conn) (*mcp.InitializeResult, error
 // skipped so a remote transport isn't initialized twice (some servers reject a
 // second `initialize`).
 func (m *Manager) dialAndList(ctx context.Context, name string, s Server) (conn, []mcp.Tool, []mcp.Resource, string, error) {
+	if s.Protocol == "2026-07-28" {
+		return nil, nil, nil, "", fmt.Errorf("MCP protocol %s is unavailable", s.Protocol)
+	}
 	timeout := defaultTimeout
 	if s.Timeout > 0 {
 		timeout = time.Duration(s.Timeout) * time.Millisecond
@@ -547,9 +567,11 @@ func (m *Manager) Close() {
 	m.clients = nil
 	m.templates = nil
 	m.mu.Unlock()
+	var closing sync.WaitGroup
 	for _, c := range clients {
-		_ = c.Close()
+		closing.Go(func() { closeConnection(c) })
 	}
+	closing.Wait()
 }
 
 // dialTransport is the default transport selector: local servers spawn a

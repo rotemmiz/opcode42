@@ -250,6 +250,10 @@ func New(opts Options) (*Server, error) {
 	prompts.tools = &promptTools{shells: shells, permissions: permissions, mcp: mcpRuntime}
 	mux.Get("/api/mcp", mcpRuntime.list)
 	mux.Get("/api/mcp/resource", mcpRuntime.resources)
+	mux.Put("/api/experimental/mcp/{server}", mcpRuntime.change("add"))
+	mux.Delete("/api/experimental/mcp/{server}", mcpRuntime.change("remove"))
+	mux.Post("/api/experimental/mcp/{server}/connect", mcpRuntime.change("connect"))
+	mux.Post("/api/experimental/mcp/{server}/disconnect", mcpRuntime.change("disconnect"))
 	writer.removeDecisions = func(sessionID, directory string) {
 		forms.sessionDeleted(sessionID, directory)
 		permissions.removeSession(sessionID)

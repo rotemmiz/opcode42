@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -38,11 +39,8 @@ func (m *Manager) ResourceCatalog(ctx context.Context) ([]CatalogResource, []Cat
 	}
 	m.connect(ctx)
 	m.mu.Lock()
-	names := make([]string, 0, len(m.clients))
-	for name := range m.clients {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	clients := maps.Clone(m.clients)
+	names := slices.Sorted(maps.Keys(clients))
 	var resources []CatalogResource
 	for _, name := range names {
 		for _, resource := range m.resources[name] {
@@ -58,7 +56,7 @@ func (m *Manager) ResourceCatalog(ctx context.Context) ([]CatalogResource, []Cat
 		if ctx.Err() != nil {
 			break
 		}
-		for _, template := range m.resourceTemplates(ctx, name) {
+		for _, template := range m.resourceTemplates(ctx, name, clients[name]) {
 			if template.URITemplate != nil && template.Name != "" {
 				templates = append(templates, CatalogTemplate{Server: name, Template: template})
 			}
@@ -67,8 +65,12 @@ func (m *Manager) ResourceCatalog(ctx context.Context) ([]CatalogResource, []Cat
 	return resources, templates
 }
 
-func (m *Manager) resourceTemplates(ctx context.Context, name string) []mcp.ResourceTemplate {
+func (m *Manager) resourceTemplates(ctx context.Context, name string, connection conn) []mcp.ResourceTemplate {
 	m.mu.Lock()
+	if m.clients[name] != connection {
+		m.mu.Unlock()
+		return nil
+	}
 	if cached := m.templates[name]; cached != nil {
 		m.mu.Unlock()
 		select {
@@ -78,7 +80,7 @@ func (m *Manager) resourceTemplates(ctx context.Context, name string) []mcp.Reso
 			return nil
 		}
 	}
-	client, ok := m.clients[name].(resourceTemplateConn)
+	client, ok := connection.(resourceTemplateConn)
 	if !ok || client.GetServerCapabilities().Resources == nil {
 		m.mu.Unlock()
 		return nil
