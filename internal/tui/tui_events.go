@@ -1,30 +1,22 @@
 package tui
 
 import (
+	"encoding/json"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-
-	"github.com/rotemmiz/opcode42/scrollregion"
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
-// Server→TUI control events (plan 08f H16 / G.18): tui.toast.show,
-// tui.session.select, tui.command.execute, tui.prompt.append.
-// Mirrors opencode app.tsx:971-992 + prompt/index.tsx:233-244.
-// Workspace scoping is a no-op here (Opcode42 has no multi-workspace TUI).
-
-// handleTUIControlEvent applies a server-pushed tui.* event. Returns ok=false
-// when ev.Type is not a control event (caller continues normal Reduce).
-func (m Model) handleTUIControlEvent(ev opcode42client.SSEEvent) (Model, tea.Cmd, bool) {
-	switch ev.Type {
+// handleTUIControlEvent returns whether it recognized the server-pushed action.
+func (m Model) handleTUIControlEvent(eventType string, data json.RawMessage) (Model, tea.Cmd, bool) {
+	switch eventType {
 	case "tui.toast.show":
 		var p struct {
 			Title   string `json:"title"`
 			Message string `json:"message"`
 			Variant string `json:"variant"`
 		}
-		if !decode(ev.Properties, &p) || strings.TrimSpace(p.Message) == "" {
+		if !decode(data, &p) || strings.TrimSpace(p.Message) == "" {
 			return m, nil, true
 		}
 		text := p.Message
@@ -46,7 +38,7 @@ func (m Model) handleTUIControlEvent(ev opcode42client.SSEEvent) (Model, tea.Cmd
 		var p struct {
 			SessionID string `json:"sessionID"`
 		}
-		if !decode(ev.Properties, &p) || p.SessionID == "" {
+		if !decode(data, &p) || p.SessionID == "" {
 			return m, nil, true
 		}
 		nm, cmd := m.openSession(p.SessionID)
@@ -57,7 +49,7 @@ func (m Model) handleTUIControlEvent(ev opcode42client.SSEEvent) (Model, tea.Cmd
 		var p struct {
 			Text string `json:"text"`
 		}
-		if !decode(ev.Properties, &p) || p.Text == "" {
+		if !decode(data, &p) || p.Text == "" {
 			return m, nil, true
 		}
 		// insert-at-end (opencode insertText then gotoBufferEnd).
@@ -71,7 +63,7 @@ func (m Model) handleTUIControlEvent(ev opcode42client.SSEEvent) (Model, tea.Cmd
 		var p struct {
 			Command string `json:"command"`
 		}
-		if !decode(ev.Properties, &p) || p.Command == "" {
+		if !decode(data, &p) || p.Command == "" {
 			return m, nil, true
 		}
 		nm, cmd := m.executeTUICommand(p.Command)
@@ -83,15 +75,14 @@ func (m Model) handleTUIControlEvent(ev opcode42client.SSEEvent) (Model, tea.Cmd
 // executeTUICommand dispatches a small registry of server-pushed command names
 // (schema TuiEvent.CommandExecute literals + a few Opcode42 palette aliases).
 func (m Model) executeTUICommand(name string) (Model, tea.Cmd) {
-	page := m.scrollBodyHeight()
-	if page < 1 {
-		page = 1
-	}
-	step := m.scrollLines()
+	var lines int
 	switch name {
 	case "session.list":
 		m = m.openModal(modalSessions, 0)
 		m = m.rerenderChrome()
+		if m.nativeMode {
+			return m, m.refreshNativeSessions()
+		}
 		return m, loadSessionsCmd(m.ctx, m.client)
 	case "session.new":
 		return m, m.createSession()
@@ -106,56 +97,41 @@ func (m Model) executeTUICommand(name string) (Model, tea.Cmd) {
 		return m, m.abortSession(m.cfg.SessionID)
 	case "session.compact":
 		return m.compactSession()
+	case "session.background":
+		return m, m.backgroundChildren()
 	case "session.page.up":
-		m.scroll.Back(page)
-		m = m.rerenderFull()
-		return m, nil
+		lines = max(1, m.scrollBodyHeight())
 	case "session.page.down":
-		m.scroll.Forward(page)
-		m = m.rerenderFull()
-		return m, nil
+		lines = -max(1, m.scrollBodyHeight())
 	case "session.line.up":
-		m.scroll.Back(step)
-		m = m.rerenderFull()
-		return m, nil
+		lines = m.scrollLines()
 	case "session.line.down":
-		m.scroll.Forward(step)
-		m = m.rerenderFull()
-		return m, nil
+		lines = -m.scrollLines()
 	case "session.half.page.up":
-		m.scroll.Back(page / 2)
-		m = m.rerenderFull()
-		return m, nil
+		lines = m.scrollBodyHeight() / 2
 	case "session.half.page.down":
-		m.scroll.Forward(page / 2)
-		m = m.rerenderFull()
-		return m, nil
+		lines = -m.scrollBodyHeight() / 2
 	case "session.first":
-		m.scroll.Apply(scrollregion.Top, 0, 0)
-		m = m.rerenderFull()
-		return m, nil
+		return m.jumpToOldestMessage()
 	case "session.last":
 		m.scroll.ToTail()
 		m = m.rerenderFull()
 		return m, nil
 	case "prompt.clear":
-		m.input.SetValue("")
-		m = m.resizeComposer()
-		m = m.rerenderChrome()
-		return m, nil
+		return m.clearComposer()
 	case "prompt.submit":
 		next, cmd := m.submit()
 		return next.(Model), cmd
 	case "agent.cycle":
 		if len(m.cycleableAgents()) == 0 {
-			return m, loadAgentsCmd(m.ctx, m.client)
+			return m, m.requestAgents()
 		}
 		m = m.cycleAgent(+1)
 		m = m.rerenderChrome()
 		return m, nil
 	case "agent.cycle.reverse":
 		if len(m.cycleableAgents()) == 0 {
-			return m, loadAgentsCmd(m.ctx, m.client)
+			return m, m.requestAgents()
 		}
 		m = m.cycleAgent(-1)
 		m = m.rerenderChrome()
@@ -165,4 +141,13 @@ func (m Model) executeTUICommand(name string) (Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		return m, nil
 	}
+	m.scrollTranscript(lines)
+	return m.rerenderFull(), nil
+}
+
+func (m Model) clearComposer() (Model, tea.Cmd) {
+	m.input.SetValue("")
+	m.pendingFiles, m.pasteParts, m.nativeMentions = nil, nil, nil
+	m, command := m.resizeComposer().refreshAutocomplete()
+	return m.rerenderFooter(), command
 }

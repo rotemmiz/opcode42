@@ -1068,14 +1068,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// handlePTYKey.
 		if msg.String() == "ctrl+c" {
 			if strings.TrimSpace(m.input.Value()) != "" || len(m.pendingFiles) > 0 || len(m.pasteParts) > 0 {
-				m.input.SetValue("")
-				m.pendingFiles = nil
-				m.pasteParts = nil
-				m = m.resizeComposer()
-				m, acCmd := m.refreshAutocomplete()
-				// Plan 20: composer cleared → footer only.
-				m = m.rerenderFooter()
-				return m, acCmd
+				return m.clearComposer()
 			}
 			if m.exiting {
 				if m.stream != nil {
@@ -1134,13 +1127,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// opencode session.background (ctrl+b): detach sync subagents.
 		if msg.String() == "ctrl+b" {
-			if m.cfg.SessionID == "" {
-				return m, nil
-			}
-			if m.nativeMode {
-				return m, m.backgroundNativeSubagents()
-			}
-			return m, backgroundSubagentsCmd(m.ctx, m.client, m.cfg.SessionID)
+			return m, m.backgroundChildren()
 		}
 		// Child session: hide prompt (opencode visible=false) and use bare
 		// arrows for parent/sibling nav (keybind.ts session_parent / child_*).
@@ -1270,17 +1257,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scrollTranscript(-(m.scrollBodyHeight() / 4))
 			return m, nil
 		case "home", "ctrl+g":
-			// Home / ctrl+g jump to the first message (opencode
-			// messages_first: "ctrl+g,home"). scrollregion.Apply maps Top
-			// to a deliberately large offset that Window/Clamp bound to the
-			// oldest line at render time.
-			m.scroll.Apply(scrollregion.Top, 0, 0)
-			if m.native != nil && m.nativeHistoryCursor != "" {
-				cmd := m.loadNativeHistory(m.cfg.SessionID, m.nativeHistoryCursor)
-				m.nativeHistoryCursor = ""
-				return m.rerenderFull(), cmd
-			}
-			return m, nil
+			return m.jumpToOldestMessage()
 		case "end", "ctrl+alt+g":
 			// End / ctrl+alt+g jump to the tail (opencode messages_last:
 			// "ctrl+alt+g,end").

@@ -44,7 +44,7 @@ func (m Model) applySSEBatch(evs []opcode42client.SSEEvent) (Model, tea.Cmd) {
 		if ev.Type == "" {
 			continue
 		}
-		if nm, cmd, ok := m.handleTUIControlEvent(ev); ok {
+		if nm, cmd, ok := m.handleTUIControlEvent(ev.Type, ev.Properties); ok {
 			m = nm
 			if cmd != nil {
 				cmds = append(cmds, cmd)

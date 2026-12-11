@@ -108,6 +108,16 @@ func titlecase(s string) string {
 	return string(b)
 }
 
+func (m Model) backgroundChildren() tea.Cmd {
+	if m.cfg.SessionID == "" {
+		return nil
+	}
+	if m.nativeMode {
+		return m.backgroundNativeSubagents()
+	}
+	return backgroundSubagentsCmd(m.ctx, m.client, m.cfg.SessionID)
+}
+
 // openSession switches the open session to id (loading its stream + children).
 // A no-op when id is empty or already current. Saves/restores the composer
 // draft per session (plan 08f H19 / G.22; opencode prompt stash on route change).

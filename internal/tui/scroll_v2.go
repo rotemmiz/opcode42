@@ -3,6 +3,8 @@ package tui
 import (
 	"slices"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/rotemmiz/opcode42/scrollregion"
 )
 
@@ -45,4 +47,14 @@ func (m *Model) scrollTranscript(lines int) {
 	} else {
 		m.scroll.Back(lines)
 	}
+}
+
+func (m Model) jumpToOldestMessage() (Model, tea.Cmd) {
+	m.scroll.Apply(scrollregion.Top, 0, 0)
+	if m.native == nil || m.nativeHistoryCursor == "" {
+		return m, nil
+	}
+	command := m.loadNativeHistory(m.cfg.SessionID, m.nativeHistoryCursor)
+	m.nativeHistoryCursor = ""
+	return m.rerenderFull(), command
 }

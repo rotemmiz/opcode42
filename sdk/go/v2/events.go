@@ -14,10 +14,11 @@ const maxEventSize = maxAttachmentResponse
 
 // Event is the native SSE JSON envelope. Data depends on the event Type.
 type Event struct {
-	ID      string          `json:"id"`
-	Type    string          `json:"type"`
-	Created float64         `json:"created"`
-	Data    json.RawMessage `json:"data"`
+	ID       string             `json:"id"`
+	Type     string             `json:"type"`
+	Created  float64            `json:"created"`
+	Data     json.RawMessage    `json:"data"`
+	Location *LocationReference `json:"location,omitempty"`
 }
 
 // EventStream owns a live /api/event response. Recv is for one consumer.

@@ -328,6 +328,14 @@ func (m Model) nativeFrameResult(msg nativeFrameMsg) (tea.Model, tea.Cmd) {
 		m.nativeStream = nil
 		return m.nativeReconnect()
 	}
+	if strings.HasPrefix(msg.frame.Type, "tui.") {
+		command := readNativeFrameCmd(msg.stream)
+		if location := msg.frame.Location; location != nil && (location.WorkspaceID != "" || location.Directory != m.promptDirectory()) {
+			return m, command
+		}
+		next, action, _ := m.handleTUIControlEvent(msg.frame.Type, msg.frame.Data)
+		return next, tea.Batch(command, action)
+	}
 	if msg.frame.Type == "permission.asked" || msg.frame.Type == "permission.replied" {
 		next, reply := m.nativePermissionFrame(msg.frame)
 		return next, tea.Batch(readNativeFrameCmd(msg.stream), reply)
