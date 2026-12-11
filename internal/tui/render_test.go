@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
 
@@ -360,6 +361,49 @@ func TestChildStatusMap_RecomputedOnStoreChange(t *testing.T) {
 	}
 	if got := m.childStatus("ses_child_b"); got != "running" {
 		t.Fatalf("unchanged child: childStatus(ses_child_b) = %q, want %q", got, "running")
+	}
+}
+
+// TestBodyLines_UnchangedOnComposerEdit pins plan 20's composer rule: typing /
+// backspace / paste must re-render the footer only. Calling rerenderFull() on
+// every keystroke rebuilt the whole session body and made multi-backspace lag.
+func TestBodyLines_UnchangedOnComposerEdit(t *testing.T) {
+	m := seededSessionModel(t)
+	finalizeReasoning(&m)
+	m.ensureMDCache()
+	m.input.SetValue("hello world")
+	m.input.CursorEnd()
+	m = m.rerenderFull()
+
+	if len(m.bodyLines) == 0 {
+		t.Fatal("expected a non-empty pre-rendered body")
+	}
+	bodyBefore := m.bodyLines // same slice header — must survive composer edits
+	footerBefore := m.footerRendered
+
+	m, _ = step(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+
+	if m.input.Value() != "hello worl" {
+		t.Fatalf("backspace did not edit composer: got %q", m.input.Value())
+	}
+	if len(m.bodyLines) == 0 || &m.bodyLines[0] != &bodyBefore[0] {
+		t.Fatal("bodyLines was rebuilt on composer backspace — expected rerenderFooter only")
+	}
+	if m.footerRendered == footerBefore {
+		t.Fatal("footerRendered unchanged after backspace — composer edit must re-render chrome")
+	}
+	if !strings.Contains(stripANSI(m.footerRendered), "hello worl") {
+		t.Fatalf("footer missing updated composer text: %q", stripANSI(m.footerRendered))
+	}
+
+	// Paste path (insertComposerText) must also skip the body rebuild.
+	bodyBefore = m.bodyLines
+	m, _ = m.insertComposerText("X")
+	if m.input.Value() != "hello worlX" {
+		t.Fatalf("paste did not edit composer: got %q", m.input.Value())
+	}
+	if len(m.bodyLines) == 0 || &m.bodyLines[0] != &bodyBefore[0] {
+		t.Fatal("bodyLines was rebuilt on composer paste — expected rerenderFooter only")
 	}
 }
 

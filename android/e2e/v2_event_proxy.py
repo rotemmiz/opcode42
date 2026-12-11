@@ -17,7 +17,7 @@ CONNECTION_HEADERS = {"connection", "keep-alive", "proxy-connection", "transfer-
 
 
 @contextmanager
-def event_proxy(upstream_port, password, evidence, tool_frames=None):
+def event_proxy(upstream_port, password, evidence, tool_frames=None, drop_ack_for=None):
     authorization = "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode()
     lock = Lock()
     streams = set()
@@ -84,6 +84,16 @@ def event_proxy(upstream_port, password, evidence, tool_frames=None):
                 body = self.rfile.read(length) if length else None
                 connection.request(self.command, self.path, body=body, headers=headers)
                 response = connection.getresponse()
+                if self.command == "POST" and path == drop_ack_for and response.status == 204:
+                    with lock:
+                        record("ack-dropped")
+                    self.close_connection = True
+                    return
+                if drop_ack_for and self.command == "GET" and response.status == 200:
+                    message_prefix = drop_ack_for.rsplit("/", 1)[0] + "/message/"
+                    if path.startswith(message_prefix):
+                        with lock:
+                            record("durable-message-read")
                 self.send_response(response.status)
                 for name, value in response.getheaders():
                     if name.lower() not in CONNECTION_HEADERS:

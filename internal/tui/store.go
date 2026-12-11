@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 
 	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
@@ -22,6 +23,7 @@ type Session struct {
 	Cost      float64       `json:"cost"`
 	Tokens    SessionTokens `json:"tokens"`
 	Share     *SessionShare `json:"share,omitempty"`
+	native    nativeSessionState
 }
 
 // SessionShare carries a published share link (session.share.url).
@@ -47,6 +49,7 @@ type Message struct {
 	ID        string    `json:"id"`
 	SessionID string    `json:"sessionID"`
 	Role      string    `json:"role"`
+	Created   float64   `json:"-"` // native V2 creation time, independent of caller-chosen IDs
 	Error     *MsgError `json:"error,omitempty"`
 	// Agent is the user/assistant agent name (wire `agent`). Used to restore
 	// Build/Plan (etc.) when opening a session — opencode prompt/index.tsx:317-325.
@@ -218,7 +221,7 @@ type AnsweredQuestion struct {
 // store holds the mirrored, sorted view-state.
 type store struct {
 	sessions          []Session                     // sorted by id
-	messages          map[string][]Message          // sessionID -> sorted by id
+	messages          map[string][]Message          // sessionID -> chronological order
 	parts             map[string][]Part             // messageID -> sorted by id
 	permissions       []Permission                  // pending permission requests (FIFO)
 	questions         []Question                    // pending question requests (FIFO)
@@ -306,8 +309,7 @@ func (s store) Reduce(ev opcode42client.SSEEvent) store {
 			Info Message `json:"info"`
 		}
 		if decode(ev.Properties, &p) && p.Info.ID != "" {
-			s.messages[p.Info.SessionID] = upsertByID(s.messages[p.Info.SessionID], p.Info,
-				func(m Message) string { return m.ID })
+			s.messages[p.Info.SessionID] = mergeMessages(s.messages[p.Info.SessionID], p.Info)
 		}
 	case "message.part.updated":
 		var p struct {
@@ -339,7 +341,7 @@ func (s store) Reduce(ev opcode42client.SSEEvent) store {
 			MessageID string `json:"messageID"`
 		}
 		if decode(ev.Properties, &p) {
-			s.messages[p.SessionID] = removeByID(s.messages[p.SessionID], p.MessageID, func(m Message) string { return m.ID })
+			s.messages[p.SessionID] = slices.DeleteFunc(s.messages[p.SessionID], func(m Message) bool { return m.ID == p.MessageID })
 			delete(s.parts, p.MessageID)
 		}
 	case "message.part.removed":
@@ -401,6 +403,27 @@ func (s store) Reduce(ev opcode42client.SSEEvent) store {
 // upsertByID inserts or replaces v in a slice kept sorted by its id key. The
 // store keeps slices sorted ASCENDING by id (chronological); callers that want
 // "newest" read the last element (or the API response slice).
+func mergeMessages(existing []Message, incoming ...Message) []Message {
+	byID := make(map[string]Message, len(existing)+len(incoming))
+	for _, item := range existing {
+		byID[item.ID] = item
+	}
+	for _, item := range incoming {
+		byID[item.ID] = item
+	}
+	merged := make([]Message, 0, len(byID))
+	for _, item := range byID {
+		merged = append(merged, item)
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].Created != merged[j].Created {
+			return merged[i].Created < merged[j].Created
+		}
+		return merged[i].ID < merged[j].ID
+	})
+	return merged
+}
+
 func upsertByID[T any](items []T, v T, id func(T) string) []T {
 	key := id(v)
 	i := sort.Search(len(items), func(i int) bool { return id(items[i]) >= key })

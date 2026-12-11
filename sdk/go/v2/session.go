@@ -134,10 +134,23 @@ type Message struct {
 	Files   []MessageFile    `json:"files"`
 	Tokens  TokenUsage       `json:"tokens"`
 	Error   *MessageError    `json:"error"`
+	ShellID string           `json:"shellID"`
+	Command string           `json:"command"`
+	Status  string           `json:"status"`
+	Exit    json.RawMessage  `json:"exit"`
+	Output  *ShellOutput     `json:"output"`
 	Time    struct {
 		Created   float64  `json:"created"`
 		Completed *float64 `json:"completed"`
 	} `json:"time"`
+}
+
+// ShellOutput contains the merged shell output and its byte position.
+type ShellOutput struct {
+	Output    string `json:"output"`
+	Cursor    int64  `json:"cursor"`
+	Size      int64  `json:"size"`
+	Truncated bool   `json:"truncated"`
 }
 
 // MessageContent includes transcript text, reasoning, and native tool calls.
@@ -287,6 +300,22 @@ func (c *Client) Messages(ctx context.Context, id string, filter MessageFilter) 
 	}
 	err = c.sendJSONLimited(request, &page, http.StatusOK, maxAttachmentResponse)
 	return page, err
+}
+
+// Message reads one durable message from its owning session.
+func (c *Client) Message(ctx context.Context, session, id string) (Message, error) {
+	var response envelope[Message]
+	for _, identifier := range []string{session, id} {
+		if err := validateID(identifier); err != nil {
+			return response.Data, err
+		}
+	}
+	request, err := c.request(ctx, http.MethodGet, nil, nil, "api", "session", session, "message", id)
+	if err != nil {
+		return response.Data, err
+	}
+	err = c.sendJSONLimited(request, &response, http.StatusOK, maxAttachmentResponse)
+	return response.Data, err
 }
 
 func setString(query url.Values, key, value string) {

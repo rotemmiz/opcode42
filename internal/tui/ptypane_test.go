@@ -212,11 +212,11 @@ func TestResizePTY_Reflows(t *testing.T) {
 	m := withPTY()
 	oldRows := m.pty.rows
 	m.height = 40 // taller screen → more terminal rows
-	cmd := (&m).resizePTY()
+	remote := m.applyPTYGridSize()
 	if m.pty.rows == oldRows {
-		t.Fatalf("resizePTY should reflow rows (still %d)", oldRows)
+		t.Fatalf("grid resize should reflow rows (still %d)", oldRows)
 	}
-	if cmd != nil {
+	if remote {
 		t.Fatal("unconnected pane should not push a resize to the daemon")
 	}
 }

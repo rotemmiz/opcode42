@@ -13,7 +13,15 @@ import (
 func step(t *testing.T, m Model, msg tea.Msg) (Model, tea.Cmd) {
 	t.Helper()
 	next, cmd := m.Update(msg)
-	return next.(Model), cmd
+	m2 := next.(Model)
+	// WindowSizeMsg coalesces the O(transcript) body rebuild onto a settle
+	// tick. Unit tests assert on settled layout, so flush synchronously and
+	// drop the Tick (resizePending clears so a late Tick is a no-op).
+	if _, ok := msg.(tea.WindowSizeMsg); ok && m2.resizePending {
+		settled, settleCmd := m2.Update(resizeSettleMsg{gen: m2.resizeGen})
+		return settled.(Model), settleCmd
+	}
+	return m2, cmd
 }
 
 // openSes binds the model to a root session id so pendingPermission /

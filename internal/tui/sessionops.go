@@ -119,7 +119,7 @@ func (m Model) confirmDeleteSession() (Model, tea.Cmd) {
 		m.deleting = false
 		m.status = "deleting…"
 		m = m.rerenderChrome()
-		return m, deleteSessionCmd(m.ctx, m.client, m.cfg.SessionID)
+		return m, m.deleteSession(m.cfg.SessionID)
 	}
 	m.deleting = true
 	m.status = "press ctrl+d again to delete session"
@@ -130,6 +130,9 @@ func (m Model) confirmDeleteSession() (Model, tea.Cmd) {
 // compactSession summarizes/compacts the open session (opencode <leader>c /
 // plan 08f H1a). Requires a resolved model.
 func (m Model) compactSession() (Model, tea.Cmd) {
+	if m.nativeMode {
+		return m.compactNativeSession()
+	}
 	if m.cfg.SessionID == "" || !m.model.ok() {
 		m.status = "summarize needs an open session + model"
 		m = m.rerenderChrome()
@@ -142,6 +145,10 @@ func (m Model) compactSession() (Model, tea.Cmd) {
 
 // shareOrCopyLink shares the session (or copies an existing share URL).
 func (m Model) shareOrCopyLink() (Model, tea.Cmd) {
+	if m.nativeMode {
+		m.status = "Session sharing is unavailable on OpenCode V2"
+		return m.rerenderChrome(), nil
+	}
 	if m.cfg.SessionID == "" {
 		m.status = "no session to share"
 		m = m.rerenderChrome()
@@ -149,7 +156,7 @@ func (m Model) shareOrCopyLink() (Model, tea.Cmd) {
 	}
 	cur := m.currentSession()
 	if cur != nil && cur.Share != nil && cur.Share.URL != "" {
-		m.status = "shared · " + cur.Share.URL + " (copied)"
+		m.status = "shared · " + cur.Share.URL
 		m = m.rerenderChrome()
 		return m, copyClipboardCmd(cur.Share.URL, m.osc52Enabled)
 	}
@@ -160,6 +167,10 @@ func (m Model) shareOrCopyLink() (Model, tea.Cmd) {
 
 // unshareCurrent revokes the share link for the open session.
 func (m Model) unshareCurrent() (Model, tea.Cmd) {
+	if m.nativeMode {
+		m.status = "Session sharing is unavailable on OpenCode V2"
+		return m.rerenderChrome(), nil
+	}
 	if m.cfg.SessionID == "" {
 		return m, nil
 	}
@@ -175,7 +186,5 @@ func (m Model) copyTranscript() (Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		return m, nil
 	}
-	m.status = "copied transcript"
-	m = m.rerenderChrome()
 	return m, copyClipboardCmd(txt, m.osc52Enabled)
 }

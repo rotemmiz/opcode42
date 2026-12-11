@@ -15,10 +15,10 @@
            │                                                        │           
            │  enter open · ctrl+n new · ctrl+d delete · t subtree   │           
            │  · esc close                                           │           
-  ┃        │                                                        │           
-  ┃  Ask an╰────────────────────────────────────────────────────────╯           
+           │                                                        │           
+  ┃        ╰────────────────────────────────────────────────────────╯           
+  ┃  Ask anything... "Fix a TODO in the                                         
   ┃                                                                             
   ┃  Build · no model                                                           
+                                                                                
                                                    tab agents  ctrl+p commands  
-                                                                                
-                                                                                

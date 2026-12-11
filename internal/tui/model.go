@@ -6,6 +6,7 @@ package tui
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/tui/theme"
 	"github.com/rotemmiz/opcode42/scrollregion"
 	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 // Screen is the active top-level view.
@@ -115,12 +117,40 @@ type Model struct {
 	err    error
 
 	// Connection.
-	client     *opcode42client.Opcode42Client
-	ctx        context.Context
-	cancel     context.CancelFunc
-	stream     *opcode42client.EventStream
-	attempt    int // reconnect backoff attempt
-	eventCount int // events seen this connection (status line)
+	client                       *opcode42client.Opcode42Client
+	ctx                          context.Context
+	cancel                       context.CancelFunc
+	stream                       *opcode42client.EventStream
+	attempt                      int // reconnect backoff attempt
+	eventCount                   int // events seen this connection (status line)
+	nativeMode                   bool
+	clientCLI                    nativeCLIConfig
+	nativeTerminalDark           bool
+	native                       *openv2.Client
+	nativeStream                 *openv2.EventStream
+	nativeVerifiedURL            string
+	nativeActive                 map[string]openv2.ActiveSession
+	nativeActiveRevision         uint64
+	serverVersion                string
+	nativeHistoryCursor          string
+	nativeHistoryEpoch           uint64
+	nativeSessionRevision        uint64
+	nativeSessionsCursor         string
+	nativePrompt                 *nativePromptAttempt
+	nativePromptAttempts         map[nativeDraftKey]*nativePromptAttempt
+	nativeSending                bool
+	nativeModelPicked            bool
+	nativeAgentPicked            bool
+	nativePermissionRevision     uint64
+	nativeForms                  []openv2.Form
+	nativeForm                   nativeFormEditor
+	nativeFormRevision           uint64
+	nativeMentions               []nativeMention
+	nativeDrafts                 map[nativeDraftKey]nativeSessionDraft
+	nativePersistentPTYAvailable bool
+	nativePersistentPTYResume    persistentPTYResume
+	nativeWorkspacePicker        nativeWorkspacePicker
+	nativeInbox                  nativeInboxState
 
 	// store mirrors the daemon state from the SSE stream.
 	store store
@@ -130,10 +160,9 @@ type Model struct {
 	model     promptModel
 	shellMode bool // composer is in `!` shell mode (submit → POST /session/{id}/shell)
 	// exiting is the two-press ctrl+c exit guard (opencode footer.ts:987-1006):
-	// the first ctrl+c on an empty composer arms it (status bar shows the EXIT
-	// chip + "press ctrl+c again to exit"); a second ctrl+c quits; any other
-	// key, a prompt submit, or a 5s timeout cancels it. Mirrors opencode's
-	// exit counter + armExitTimer.
+	// the first ctrl+c on an empty composer arms it (hint: "press ctrl+c again
+	// to exit"; mode chip stays Build, not red Exit); a second ctrl+c quits;
+	// any other key, a prompt submit, or a 5s timeout cancels it.
 	exiting bool
 	// deleting is the two-press ctrl+d delete-session guard (plan 08f H1a):
 	// first ctrl+d arms it; second deletes the open session; any other key
@@ -141,17 +170,19 @@ type Model struct {
 	deleting bool
 
 	// Command overlay.
-	modal    modalKind
-	modalSel int
+	modal        modalKind
+	modalSel     int
+	paletteQuery string
 	// modalListOff is the sticky first-visible row for windowed list modals
 	// (palette, sessions, …). Keyboard nav scrolls this; mouse hover only
 	// moves modalSel inside the current window (no recenter).
-	modalListOff int
-	renameInput  textinput.Model // text-input overlay (rename current session)
-	mcpServers   []mcpItem       // read-only MCP list (GET /mcp)
-	lspServers   []lspItem       // read-only LSP status list (GET /lsp; refreshed on lsp.updated)
-	mcpResources []mcpResource   // MCP resources for @-mention (GET /experimental/resource; 08f H10)
-	skills       []skillItem     // read-only skills list (GET /skill)
+	modalListOff        int
+	renameInput         textinput.Model // text-input overlay (rename current session)
+	nativePasswordInput textinput.Model
+	mcpServers          []mcpItem     // read-only MCP list (GET /mcp)
+	lspServers          []lspItem     // read-only LSP status list (GET /lsp; refreshed on lsp.updated)
+	mcpResources        []mcpResource // MCP resources for @-mention (GET /experimental/resource; 08f H10)
+	skills              []skillItem   // read-only skills list (GET /skill)
 	// permState is the 3-stage permission UI state machine (plan 17 §B3):
 	// permission → always confirm → reject message. The render path
 	// (permission.go permissionView) reads it; the key path
@@ -175,6 +206,7 @@ type Model struct {
 	discoverOut       <-chan mdns.DiscoveredService
 	connectURLInput   textinput.Model
 	connectFieldFocus bool
+	connectError      string
 	serverProbe       map[string]serverProbeState
 
 	// Question footer panel (plan 17 §B5): a pure state machine
@@ -217,6 +249,7 @@ type Model struct {
 	// has finished so --prompt does not race ahead into the wrong session.
 	startupSessionReady bool
 	themeName           string              // active theme name (theme switcher)
+	localThemes         []theme.LocalTheme  // client configuration directory only
 	sidebarHidden       bool                // right sidebar visibility (toggle: ctrl+x b)
 	streamWidth         int                 // transient: stream column width when the sidebar is shown
 	leader              bool                // ctrl+x leader pressed, awaiting the chord key
@@ -237,6 +270,7 @@ type Model struct {
 
 	// Diff reviewer (plan 08b §1).
 	diff           diffState // full-screen diff reviewer (open == active)
+	diffSequence   int       // each load stays unique across reviewer reopen
 	diffTreeHidden bool      // persisted: file-tree pane preference
 
 	// PTY pane (plan 08b §2).
@@ -348,6 +382,19 @@ type Model struct {
 	// screen-buffer alloc per scroll frame (~260KB/op before reuse).
 	frameCanvas *lipgloss.Canvas
 
+	// resizeGen increments on every WindowSizeMsg that changes geometry.
+	// resizeSettleMsg carries the gen it was scheduled for; a mismatch means
+	// a newer size arrived and the tick is dropped (trailing debounce).
+	resizeGen int
+	// resizePending is true between scheduling a settle tick and applying it.
+	// Cleared on apply so a Tick that fires after a synchronous test flush
+	// (or after a superseded gen) is a no-op.
+	resizePending bool
+	// pendingPTYRemote is set when the local PTY grid was reflowed and a
+	// daemon PUT is still owed — flushed on the settle tick so drag storms
+	// don't spam PUT /pty/{id}.
+	pendingPTYRemote bool
+
 	// pendingFiles are clipboard image attachments staged for the next
 	// submit (plan 08f H2 / opencode pasteAttachment). Cleared on send.
 	pendingFiles []pendingFile
@@ -439,6 +486,10 @@ func pickDefaultTheme(darkBg bool) string {
 
 // New builds the initial Model, constructing the SDK client.
 func New(cfg Config) Model {
+	return newModel(cfg, false)
+}
+
+func newModel(cfg Config, native bool) Model {
 	ctx, cancel := context.WithCancel(context.Background())
 	ta := textarea.New()
 	ta.Placeholder = `Ask anything... "Fix a TODO in the codebase"`
@@ -480,6 +531,7 @@ func New(cfg Config) Model {
 	}
 	m := Model{
 		cfg:                     cfg,
+		nativeMode:              native,
 		screen:                  ScreenSplash,
 		conn:                    Connecting,
 		status:                  initialStatus,
@@ -510,7 +562,14 @@ func New(cfg Config) Model {
 	m.scrollStep = defaultScrollStep
 	// Plan 08f H13 / G.15: overlay opencode-compatible TUI file config
 	// (OPENCODE_TUI_CONFIG / tui.json / opencode.json) onto flags + defaults.
-	m.applyTUIFileConfig(loadMergedTUIConfig(cfg.TUIConfigPath, cfg.Directory))
+	if native {
+		m.clientCLI, _ = loadNativeCLIConfig()
+		if configDir := nativeCLIConfigDir(); configDir != "" {
+			m.localThemes = theme.LoadLocalThemes(filepath.Join(configDir, "themes"))
+		}
+	} else {
+		m.applyTUIFileConfig(loadMergedTUIConfig(cfg.TUIConfigPath, cfg.Directory))
+	}
 	// The bg-pulse is on by default for the splash (plan 08e §B2). It is
 	// turned off when the session screen is entered (sessionOpenedMsg /
 	// sessionCreatedMsg / sessionsLoadedMsg / forkedMsg) and back on when
@@ -580,12 +639,16 @@ func New(cfg Config) Model {
 	// theme_mode_lock behaviour. Restore() will override with any pinned KV theme.
 	// cfg.Theme (--theme flag) wins over both auto-pick and KV.
 	m.termDark = lipgloss.HasDarkBackground(os.Stdin, os.Stdout)
+	m.nativeTerminalDark = m.termDark
 	defName := pickDefaultTheme(m.termDark)
 	if cfg.Theme != "" {
 		defName = cfg.Theme
 	}
-	def, _ := theme.ByNameForMode(defName, m.termDark)
+	def, _ := m.themePalette(defName, m.termDark)
 	m = m.applyTheme(defName, def)
+	if native {
+		m = m.applyNativeCLIConfig()
+	}
 	m.histIdx = -1
 	// Build the SDK client only when a URL is known. The first-run flow
 	// (plan 08e §D3) defers client construction: New() is called with an
@@ -593,7 +656,7 @@ func New(cfg Config) Model {
 	// connect overlay's connectTo() rebuilds the client once the user picks
 	// a server. A nil client is handled throughout (Init and the connect
 	// overlay are no-ops without one).
-	if cfg.URL != "" {
+	if !native && cfg.URL != "" {
 		c, err := opcode42client.New(cfg.URL, opcode42client.Options{
 			Directory: cfg.Directory, Username: cfg.Username, Password: cfg.Password,
 		})
@@ -624,6 +687,13 @@ func New(cfg Config) Model {
 // it matches the elevated composer box — not stream Bg — avoiding a
 // white/foreign slab when themes switch (especially light).
 func (m Model) applyTheme(name string, p theme.Palette) Model {
+	// Render caches use the name, so switching modes of the same theme can
+	// otherwise retain output styled with the previous palette.
+	if name == m.themeName && p != m.styles.P {
+		clear(m.mdCache)
+		clear(m.mdBlockCache)
+		clear(m.diffCache)
+	}
 	m.themeName = name
 	m.styles = theme.New(p)
 	txt := lipgloss.NewStyle().Foreground(p.Fg).Background(p.BgElev)
@@ -722,8 +792,12 @@ func (m Model) Restore() Model {
 	}
 	// If no pinned theme the auto-pick applied in New() already selected the right
 	// default; nothing further needed here.
-	if !m.model.ok() && kv.Provider != "" && kv.Model != "" {
+	wantSavedModel := !m.nativeMode || m.cfg.URL == "" || m.cfg.URL == kv.ServerURL
+	if wantSavedModel && !m.model.ok() && kv.Provider != "" && kv.Model != "" {
 		m.model = promptModel{Provider: kv.Provider, Model: kv.Model, Variant: kv.Variant}
+	}
+	if m.nativeMode {
+		m = m.applyNativeCLIConfig()
 	}
 
 	// First-run / KV-pinned server resolution (plan 08e §D3).
@@ -735,6 +809,7 @@ func (m Model) Restore() Model {
 	// the user still needs a way to enter a URL; --no-discover only
 	// suppresses the mDNS browser (the manual URL field still works).
 	urlFromFlag := m.cfg.URL
+	m.nativeVerifiedURL = kv.ServerURL
 	if urlFromFlag == "" && kv.ServerURL != "" {
 		m = m.applyServerURL(kv.ServerURL)
 	}
@@ -760,7 +835,7 @@ func (m Model) applyThemeForMode(name string, dark bool) Model {
 	case "opcode42-dark", "opcode42-light", "":
 		name = pickDefaultTheme(dark)
 	}
-	if p, ok := theme.ByNameForMode(name, dark); ok {
+	if p, ok := m.themePalette(name, dark); ok {
 		return m.applyTheme(name, p)
 	}
 	return m
@@ -768,7 +843,13 @@ func (m Model) applyThemeForMode(name string, dark bool) Model {
 
 // Init kicks off the daemon health check.
 func (m Model) Init() tea.Cmd {
+	if m.native != nil {
+		return tea.Batch(readNativeStartupCmd(m.ctx, m.native, m.cfg), m.maybeKickAnim())
+	}
 	if m.client == nil {
+		if m.modal == modalConnect && m.discoverCtx != nil {
+			return tea.Batch(startDiscoverCmd(m.discoverCtx), m.maybeKickAnim())
+		}
 		return nil
 	}
 	// Kick the animation tick immediately: the splash screen is the initial state,
@@ -804,21 +885,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.input.Placeholder = m.composerPlaceholder()
 	// Keep the composer sized to the current left column: a screen change
 	// (splash→session) or sidebar toggle alters the available width even when no
-	// key was pressed. WindowSizeMsg re-runs this after updating m.width.
-	m = m.resizeComposer()
+	// key was pressed. WindowSizeMsg sizes after updating m.width instead —
+	// running here first would fit against the stale dimensions.
+	if _, isSize := msg.(tea.WindowSizeMsg); !isSize {
+		m = m.resizeComposer()
+	}
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
-		m = m.ensureFrameCanvas()
-		m = m.resizeComposer()
-		if cmd := m.resizePTY(); cmd != nil {
-			return m, cmd
-		}
-		// Plan 20: width/height change re-wraps the body, footer, and
-		// sidebar. Recompute all pre-rendered strings.
-		m = m.rerenderFull()
-		return m, nil
+		return m.applyWindowSize(msg)
+
+	case resizeSettleMsg:
+		return m.applyResizeSettle(msg)
 
 	case tea.PasteMsg:
 		// Bracketed paste (DECSET 2004). Large pastes may collapse to a
@@ -827,6 +905,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// macOS / Windows Terminal) cannot carry pixels through the paste
 		// stream; fall through to readClipboardCmd so images still attach
 		// (plan 08f H2 empty-paste edge case).
+		if m.modal == modalNativeAuth {
+			var cmd tea.Cmd
+			m.nativePasswordInput, cmd = m.nativePasswordInput.Update(msg)
+			return m, cmd
+		}
+		if m.nativeMode && m.modal == modalPalette {
+			return m.withPaletteQuery(m.paletteQuery + strings.Join(strings.Fields(msg.Content), " ")), nil
+		}
 		if !m.composerVisible() {
 			return m, nil
 		}
@@ -854,14 +940,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if (m.pty.open && m.pty.focused) || m.modal != modalNone ||
-			m.pendingPermission() != nil || m.pendingQuestion() != nil {
+			m.pendingPermission() != nil || m.pendingNativeForm() != nil || m.pendingQuestion() != nil {
 			return m, nil
 		}
 		switch msg.Button {
 		case tea.MouseWheelUp:
-			m.scroll.Back(m.scrollLines())
+			m.scrollTranscript(m.scrollLines())
 		case tea.MouseWheelDown:
-			m.scroll.Forward(m.scrollLines())
+			m.scrollTranscript(-m.scrollLines())
 		}
 		return m, nil
 
@@ -870,7 +956,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// selection. Diff tree is click-only (motion must not change the file).
 		// Modal lists use a sticky window (modalListOff) so hover only moves
 		// the highlight — it does not recenter/scroll the visible rows.
-		if m.pendingPermission() != nil || m.pendingQuestion() != nil {
+		if m.pendingPermission() != nil || m.pendingNativeForm() != nil || m.pendingQuestion() != nil {
 			return m, nil
 		}
 		if m.diff.open {
@@ -896,7 +982,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Button != tea.MouseLeft {
 			return m, nil
 		}
-		if m.pendingPermission() != nil || m.pendingQuestion() != nil {
+		if m.pendingPermission() != nil || m.pendingNativeForm() != nil || m.pendingQuestion() != nil {
 			return m, nil
 		}
 		if m.diff.open {
@@ -932,21 +1018,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// interrupt) — only ctrl+] escapes, handled inside handlePTYKey. A pending
 		// permission/question prompt still takes precedence (so it can be answered);
 		// focus returns to the shell once the prompt resolves.
-		if m.pty.open && m.pty.focused && m.pendingPermission() == nil && m.pendingQuestion() == nil {
+		if m.pty.open && m.pty.focused && m.pendingPermission() == nil && m.pendingNativeForm() == nil && m.pendingQuestion() == nil {
 			return m.handlePTYKey(msg)
 		}
 		// An open-but-unfocused terminal: ctrl+] closes it.
 		if m.pty.open && msg.String() == "ctrl+]" {
-			m.closePTY()
+			cleanup := m.closePTY()
 			// Plan 20: PTY closed → re-render footer (PTY pane removed).
 			m = m.rerenderChrome()
-			return m, nil
+			return m, cleanup
 		}
 		// Any non-ctrl+c keypress cancels the armed two-press exit guard
 		// (opencode footer.ts:684-692 handleInputClear resets exit on input
 		// activity). ctrl+c is handled below and advances/quits instead.
+		// Must re-render the footer when clearing the exit guard so Plan 20's
+		// cached mode/hint rows don't go stale (ctrl+x returns early).
 		if m.exiting && msg.String() != "ctrl+c" {
 			m.exiting = false
+			m = m.rerenderFooter()
 		}
 		// Same for the ctrl+d delete-session guard (plan 08f H1a).
 		if m.deleting && msg.String() != "ctrl+d" {
@@ -954,11 +1043,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// ctrl+c is context-dependent (opencode prompt-input.tsx:806 +
 		// app.tsx:963-966, footer.ts:987-1006): with text in the composer it
-		// clears the input; with an empty composer it enters a two-press
-		// exit guard — the first press shows the EXIT chip + "press ctrl+c
-		// again to exit", the second quits, and any other key / a 5s
-		// timeout cancels it. A focused PTY keeps the unconditional quit
-		// above via handlePTYKey.
+		// clears the input; with an empty composer it arms a silent two-press
+		// exit guard — first press shows "press ctrl+c again to exit" (mode
+		// chip stays Build), second quits, and any other key / a 5s timeout
+		// cancels it. A focused PTY keeps the unconditional quit above via
+		// handlePTYKey.
 		if msg.String() == "ctrl+c" {
 			if strings.TrimSpace(m.input.Value()) != "" || len(m.pendingFiles) > 0 || len(m.pasteParts) > 0 {
 				m.input.SetValue("")
@@ -966,8 +1055,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.pasteParts = nil
 				m = m.resizeComposer()
 				m, acCmd := m.refreshAutocomplete()
-				// Plan 20: composer cleared → re-render footer.
-				m = m.rerenderFull()
+				// Plan 20: composer cleared → footer only.
+				m = m.rerenderFooter()
 				return m, acCmd
 			}
 			if m.exiting {
@@ -980,13 +1069,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			}
 			m.exiting = true
-			// Plan 20: exit guard armed → status bar shows the EXIT chip.
+			// Plan 20: exit guard armed → footer rebuild (hint row).
 			m = m.rerenderChrome()
 			return m, exitTickCmd()
 		}
 		// A pending permission blocks everything until answered.
 		if m.pendingPermission() != nil {
 			return m.handlePermissionKey(msg)
+		}
+		if m.pendingNativeForm() != nil {
+			return m.handleNativeFormKey(msg)
 		}
 		// A pending question likewise blocks until answered/rejected.
 		if m.pendingQuestion() != nil {
@@ -1026,6 +1118,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.String() == "ctrl+b" {
 			if m.cfg.SessionID == "" {
 				return m, nil
+			}
+			if m.nativeMode {
+				return m, m.backgroundNativeSubagents()
 			}
 			return m, backgroundSubagentsCmd(m.ctx, m.client, m.cfg.SessionID)
 		}
@@ -1076,9 +1171,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if len(m.cycleableAgents()) == 0 {
-				return m, loadAgentsCmd(m.ctx, m.client)
+				return m, m.requestAgents()
 			}
 			m = m.cycleAgent(+1)
+			m.nativeAgentPicked = m.nativeMode
 			m = m.rerenderChrome()
 			return m, nil
 		case "shift+tab":
@@ -1087,9 +1183,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if len(m.cycleableAgents()) == 0 {
-				return m, loadAgentsCmd(m.ctx, m.client)
+				return m, m.requestAgents()
 			}
 			m = m.cycleAgent(-1)
+			m.nativeAgentPicked = m.nativeMode
 			m = m.rerenderChrome()
 			return m, nil
 		case "ctrl+p":
@@ -1103,7 +1200,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// insert / attach (plan 08f H2). Overlay owners keep the key.
 			if m.inChildSession() || m.modal != modalNone || m.diff.open ||
 				(m.pty.open && m.pty.focused) ||
-				m.pendingPermission() != nil || m.pendingQuestion() != nil {
+				m.pendingPermission() != nil || m.pendingNativeForm() != nil || m.pendingQuestion() != nil {
 				break
 			}
 			return m, readClipboardCmd()
@@ -1116,7 +1213,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if m.modal != modalNone || m.diff.open ||
 				(m.pty.open && m.pty.focused) ||
-				m.pendingPermission() != nil || m.pendingQuestion() != nil {
+				m.pendingPermission() != nil || m.pendingNativeForm() != nil || m.pendingQuestion() != nil {
 				break
 			}
 			return m, tea.Suspend
@@ -1129,6 +1226,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "ctrl+t":
 			m = m.cycleVariant() // cycle model variants (opencode variant_cycle)
+			m.nativeModelPicked = m.nativeMode
 			// Plan 20: variant changed → re-render footer (status bar variant
 			// chip).
 			m = m.rerenderChrome()
@@ -1139,19 +1237,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// ↑/↓ below) is untouched. Plan 17 §A3: kept as Opcode42's
 			// line-scroll convention (opencode uses ctrl+alt+y/e — see the
 			// known-divergence registry).
-			m.scroll.Back(m.scrollLines())
+			m.scrollTranscript(m.scrollLines())
 			return m, nil
 		case "ctrl+down", "pgdown", "pgdn":
-			m.scroll.Forward(m.scrollLines())
+			m.scrollTranscript(-m.scrollLines())
 			return m, nil
 		case "ctrl+alt+u":
 			// Half-page up (opencode messages_half_page_up, plan 17 §A3).
 			// ±bodyH/4 matches opencode's "half page" semantic.
-			m.scroll.Back(m.scrollBodyHeight() / 4)
+			m.scrollTranscript(m.scrollBodyHeight() / 4)
 			return m, nil
 		case "ctrl+alt+d":
 			// Half-page down (opencode messages_half_page_down).
-			m.scroll.Forward(m.scrollBodyHeight() / 4)
+			m.scrollTranscript(-(m.scrollBodyHeight() / 4))
 			return m, nil
 		case "home", "ctrl+g":
 			// Home / ctrl+g jump to the first message (opencode
@@ -1159,6 +1257,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// to a deliberately large offset that Window/Clamp bound to the
 			// oldest line at render time.
 			m.scroll.Apply(scrollregion.Top, 0, 0)
+			if m.native != nil && m.nativeHistoryCursor != "" {
+				cmd := m.loadNativeHistory(m.cfg.SessionID, m.nativeHistoryCursor)
+				m.nativeHistoryCursor = ""
+				return m.rerenderFull(), cmd
+			}
 			return m, nil
 		case "end", "ctrl+alt+g":
 			// End / ctrl+alt+g jump to the tail (opencode messages_last:
@@ -1197,6 +1300,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m = m.rerenderChrome()
 				return m, nil
 			}
+			if m.nativeMode && m.nativeSessionBusy() {
+				return m, m.abortSession(m.cfg.SessionID)
+			}
 		case "backspace":
 			// Shell mode exits on backspace at cursor offset 0 (opencode
 			// footer.prompt.tsx:1084-1091); a backspace mid-text falls through
@@ -1221,11 +1327,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Everything else goes to the composer (shift+enter / ctrl+j add a newline).
 		m.histIdx = -1 // editing exits history browse
 		var cmd, acCmd tea.Cmd
+		previous := m.input.Value()
 		m.input, cmd = m.input.Update(msg)
+		m.nativeMentions = editNativeMentions(m.nativeMentions, previous, m.input.Value())
 		m = m.resizeComposer()             // auto-grow to fit the new content
 		m, acCmd = m.refreshAutocomplete() // open/refresh the "/" or "@" popup
-		// Plan 20: composer text changed → re-render footer.
-		m = m.rerenderFull()
+		// Plan 20: composer text changed → footer only. A full body rebuild
+		// here made multi-backspace feel lagged on long sessions.
+		m = m.rerenderFooter()
 		return m, tea.Batch(cmd, acCmd)
 
 	case sessionOpenedMsg:
@@ -1243,6 +1352,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.store.sessions = upsertSession(m.store.sessions, msg.session)
 		m.store.version++
+		if m.nativeMode {
+			m.modal = modalNone
+			next, cmd := m.openSession(msg.session.ID)
+			return next.rerenderFull(), cmd
+		}
 		m.cfg.SessionID, m.screen, m.modal = msg.session.ID, ScreenSession, modalNone
 		// Reset animation frame so the sweep starts from the left in the new session.
 		m.animFrame = 0
@@ -1270,18 +1384,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.cfg.SessionID == msg.id { // the open session was deleted
 			if ss := m.orderedSessions(); len(ss) > 0 {
+				if m.nativeMode {
+					next, cmd := m.openSession(ss[0].ID)
+					delete(next.nativeDrafts, next.nativeDraftKey(msg.id))
+					return next.rerenderFull(), cmd
+				}
 				m.cfg.SessionID = ss[0].ID
 				// Plan 20: session switched → re-render body + footer + sidebar.
 				m = m.rerenderFull()
-				return m, loadMessagesCmd(m.ctx, m.client, m.cfg.SessionID)
+				return m, m.readSessionHistory(m.cfg.SessionID)
+			}
+			var detach tea.Cmd
+			if m.nativeMode {
+				detach = m.detachPersistentPTYForSession("")
+				delete(m.nativeDrafts, m.nativeDraftKey(msg.id))
+				m.nativeHistoryCursor = ""
+				m.nativeHistoryEpoch++
 			}
 			m.cfg.SessionID, m.screen = "", ScreenSplash
+			if m.nativeMode {
+				m = m.restoreNativeDraft("")
+			}
 			// Re-entering the splash — kick the logo shimmer tick (plan 08c M10)
 			// and re-enable the bg-pulse (plan 08e §B2).
 			m.view.bgPulse = true
 			// Plan 20: screen changed → re-render chrome (no body on splash).
 			m = m.rerenderChrome()
-			return m, m.maybeKickAnim()
+			return m, tea.Batch(detach, m.maybeKickAnim())
 		}
 		// Plan 20: store changed → re-render all.
 		m = m.rerenderFull()
@@ -1306,6 +1435,32 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if next, cmd, ok := m.maybeSubmitStartupPrompt(); ok {
 			return next, cmd
+		}
+		return m, nil
+
+	case nativeModelsMsg:
+		if msg.client != m.native || msg.location != m.promptDirectory() {
+			return m, nil
+		}
+		if !m.model.ok() && msg.fallback != nil {
+			m.model = promptModel{Provider: msg.fallback.ProviderID, Model: msg.fallback.ID}
+		}
+		return m.Update(providersLoadedMsg{choices: nativeModelChoices(msg.models), err: msg.err})
+
+	case nativeAgentsMsg:
+		if msg.client != m.native || msg.location != m.promptDirectory() {
+			return m, nil
+		}
+		return m.Update(agentsLoadedMsg{items: nativeAgentChoices(msg.agents), err: msg.err})
+
+	case nativeCommandsMsg:
+		if msg.client == m.native && msg.location == m.promptDirectory() {
+			m.commands = nil
+			for _, item := range msg.commands {
+				if item.Name != "" {
+					m.commands = append(m.commands, slashItem{name: "/" + item.Name, desc: item.Description, kind: slashDaemon})
+				}
+			}
 		}
 		return m, nil
 
@@ -1411,12 +1566,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m = m.rerenderChrome()
 		if m.cfg.SessionID != "" {
-			return m, loadMessagesCmd(m.ctx, m.client, m.cfg.SessionID)
+			return m, m.readSessionHistory(m.cfg.SessionID)
 		}
 		return m, nil
 
 	case renamedMsg:
 		if msg.err != nil {
+			if m.nativeMode {
+				return m.showNativeError("rename failed: " + msg.err.Error())
+			}
 			m.status = "rename failed: " + msg.err.Error()
 			// Plan 20: status changed → re-render footer.
 			m = m.rerenderChrome()
@@ -1444,7 +1602,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.shared {
 			if sh := msg.session.Share; sh != nil && sh.URL != "" {
-				m.status = "shared · " + sh.URL + " (copied)"
+				m.status = "shared · " + sh.URL
 				// Plan 20: store + status changed → re-render all.
 				m = m.rerenderFull()
 				return m, copyClipboardCmd(sh.URL, m.osc52Enabled)
@@ -1499,6 +1657,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.store.sessions = upsertSession(m.store.sessions, msg.session)
 		m.store.version++
+		if m.nativeMode {
+			next, cmd := m.openSession(msg.session.ID)
+			next.status = "forked"
+			if msg.prompt != "" {
+				next.input.SetValue(msg.prompt)
+				next.input.CursorEnd()
+				next = next.resizeComposer()
+			}
+			return next.rerenderFull(), cmd
+		}
 		m.cfg.SessionID, m.screen = msg.session.ID, ScreenSession
 		m.view.bgPulse = false // session screen — no bg-pulse (plan 08e §B2)
 		m.status = "forked"
@@ -1511,9 +1679,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Plan 20: session switch → re-render body + footer + sidebar.
 		m = m.rerenderFull()
 		if next, cmd, ok := m.maybeSubmitStartupPrompt(); ok {
-			return next, tea.Batch(loadMessagesCmd(m.ctx, m.client, m.cfg.SessionID), cmd)
+			return next, tea.Batch(m.readSessionHistory(m.cfg.SessionID), cmd)
 		}
-		return m, loadMessagesCmd(m.ctx, m.client, m.cfg.SessionID)
+		return m, m.readSessionHistory(m.cfg.SessionID)
 
 	case mcpLoadedMsg:
 		if msg.err != nil {
@@ -1562,14 +1730,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.skills = msg.items
 		return m, nil
 
-	case clipboardCopiedMsg:
-		// Show a success toast for every clipboard copy (plan 08c M11 source #1).
-		// The inline m.status text is already set by the caller (e.g. "copied turn"
-		// or "copied last response") — the toast augments rather than replaces it.
-		cmd := m.pushToast(toastSuccess, "copied to clipboard")
-		// Plan 20: a toast was pushed → re-render chrome (toast layer).
-		m = m.rerenderChrome()
-		return m, cmd
+	case clipboardWriteMsg:
+		kind, text := msg.feedback()
+		cmd := m.pushToast(kind, text)
+		return m.rerenderChrome(), cmd
+
+	case nativeFormClipboardMsg:
+		return m.nativeFormClipboardResult(msg), nil
 
 	case openURLDoneMsg:
 		// docs.open / /docs (plan 08f H8). Status reflects success or failure.
@@ -1588,7 +1755,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case editorDoneMsg:
 		if msg.path != "" {
 			if b, err := os.ReadFile(msg.path); err == nil {
+				previous := m.input.Value()
 				m.input.SetValue(strings.TrimRight(string(b), "\n"))
+				m.nativeMentions = editNativeMentions(m.nativeMentions, previous, m.input.Value())
 				m.input.CursorEnd()
 				m = m.resizeComposer()
 			}
@@ -1726,6 +1895,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case nativeFilesMsg:
+		if msg.client != m.native || msg.directory != m.promptDirectory() {
+			return m, nil
+		}
+		var files []string
+		for _, entry := range msg.matches {
+			if entry.Type == "file" {
+				files = append(files, entry.Path)
+			}
+		}
+		return m.Update(filesFoundMsg{query: msg.query, files: files})
+
+	case nativePeekMsg:
+		return m.nativePeekResult(msg), nil
+
 	case filesFoundMsg:
 		// Apply only if it still matches the active mention query (drop stale
 		// results); open only when there's something to show.
@@ -1762,7 +1946,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// subsequent messagesLoadedMsg will trigger another re-render once
 			// the stream is loaded).
 			m = m.rerenderFull()
-			cmds := []tea.Cmd{loadMessagesCmd(m.ctx, m.client, m.cfg.SessionID)}
+			cmds := []tea.Cmd{m.readSessionHistory(m.cfg.SessionID)}
 			if next, cmd, ok := m.maybeSubmitStartupPrompt(); ok {
 				cmds = append(cmds, cmd)
 				return next, tea.Batch(cmds...)
@@ -1801,6 +1985,85 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// (recompute childStatuses covers the new messages).
 		m = m.rerenderFull()
 		return m, tea.Batch(cmds...)
+
+	case nativeLocationMsg:
+		if msg.client == m.native && msg.directory == m.promptDirectory() {
+			return m.Update(msg.inner)
+		}
+		return m, nil
+
+	case nativeRouteMsg:
+		if msg.client == m.native && msg.epoch == m.nativeHistoryEpoch && msg.directory == m.cfg.Directory {
+			return m.Update(msg.inner)
+		}
+		return m, nil
+
+	case nativeRevertMsg:
+		return m.nativeRevertResult(msg)
+
+	case nativeCommandMsg:
+		return m.nativeCommandResult(msg)
+
+	case nativeStartupMsg:
+		return m.nativeStartupResult(msg)
+
+	case nativeHistoryMsg:
+		return m.nativeHistoryResult(msg)
+
+	case nativeSessionInfoMsg:
+		return m.nativeSessionInfoResult(msg)
+
+	case nativeChildrenMsg:
+		return m.nativeChildrenResult(msg)
+
+	case nativeSessionsMsg:
+		return m.nativeSessionsResult(msg)
+
+	case nativeProjectsMsg:
+		return m.nativeProjectsResult(msg)
+
+	case nativeWorktreesMsg:
+		return m.nativeWorktreesResult(msg)
+
+	case nativeWorkspaceMsg:
+		return m.nativeWorkspaceResult(msg)
+
+	case nativeInboxMsg:
+		return m.nativeInboxResult(msg)
+
+	case nativeStreamMsg:
+		return m.nativeStreamResult(msg)
+
+	case nativeReconnectMsg:
+		if m.native == nil || msg.client != m.native || m.conn != Reconnecting || m.nativeStream != nil {
+			return m, nil
+		}
+		return m, openNativeStreamCmd(m.ctx, m.native)
+
+	case nativeActiveMsg:
+		if msg.client == m.native && msg.revision == m.nativeActiveRevision && msg.err == nil {
+			m.nativeActive = msg.active
+			return m.rerenderChrome(), nil
+		}
+		return m, nil
+
+	case nativeFrameMsg:
+		return m.nativeFrameResult(msg)
+
+	case nativePermissionsMsg:
+		return m.nativePermissionsResult(msg)
+
+	case nativeFormsMsg:
+		return m.nativeFormsResult(msg)
+
+	case nativeFormSettledMsg:
+		return m.nativeFormSettled(msg)
+
+	case nativePermissionRepliedMsg:
+		return m.nativePermissionReplied(msg)
+
+	case nativePromptMsg:
+		return m.nativePromptResult(msg)
 
 	case connErrMsg:
 		m.conn, m.err = ConnError, msg.err
@@ -1916,6 +2179,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		return m, nil
 
+	case nativePTYOpenedMsg:
+		return m.nativePTYOpened(msg)
+
+	case nativePersistentPTYMessage:
+		return msg.applyNativePersistentPTY(m)
+
+	case nativePTYFrameMsg:
+		return m.nativePTYFrame(msg)
+
+	case nativePTYRetryMsg:
+		if m.native != nil && m.pty.id != "" && m.pty.gen == msg.gen {
+			return m, m.reconnectNativePTY()
+		}
+		return m, nil
+
+	case nativePTYWriteMsg:
+		if m.pty.gen != msg.gen || m.pty.nativeConn != msg.conn || len(m.pty.writes) == 0 {
+			return m, nil
+		}
+		m.pty.writes, m.pty.writing = m.pty.writes[1:], false
+		if msg.err != nil {
+			m.pty.writes = nil
+			return m, nil
+		}
+		command := m.flushNativePTYInput()
+		return m, command
+
 	case ptyConnectedMsg:
 		if msg.gen != m.pty.gen { // a dial from a prior (closed) pane — discard
 			msg.conn.Close()
@@ -1933,11 +2223,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Plan 20: PTY connected → re-render footer (PTY pane now visible).
 		m = m.rerenderChrome()
 		// Reconcile the size: the layout may have changed while dialing (when
-		// id was empty, resizePTY couldn't push it to the daemon yet).
-		return m, tea.Batch(
-			ptyReadCmd(msg.conn, m.pty.gen),
-			resizePTYCmd(m.ctx, m.client, msg.id, m.pty.cols, m.pty.rows),
-		)
+		// id was empty, there was no remote PTY to resize yet).
+		m.pendingPTYRemote = true
+		remote := m.flushPTYResize()
+		return m, tea.Batch(ptyReadCmd(msg.conn, m.pty.gen), remote)
+
+	case ptyResizedMsg:
+		if msg.gen != m.pty.gen {
+			return m, nil
+		}
+		m.pty.resizing = false
+		remote := m.flushPTYResize()
+		return m, remote
 
 	case ptyOutputMsg:
 		if msg.gen != m.pty.gen { // bytes from a stale connection — drop
@@ -2026,11 +2323,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case exitTickMsg:
 		// The two-press exit/delete guards timed out (opencode footer.ts:954-961):
-		// cancel the armed exit so the status bar drops the EXIT chip; same for
-		// the ctrl+d delete-session guard (08f H1a).
+		// cancel the armed exit; same for the ctrl+d delete-session guard (08f H1a).
 		m.exiting = false
 		m.deleting = false
-		// Plan 20: exit guard cleared → re-render footer (EXIT chip gone).
+		// Plan 20: exit guard cleared → re-render footer.
 		m = m.rerenderChrome()
 		return m, nil
 
@@ -2046,7 +2342,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmds []tea.Cmd
 		if msg.first != nil {
 			m.discoveredServers = append(m.discoveredServers, *msg.first)
-			cmds = append(cmds, probeServerCmd(connectProbeKey(*msg.first), "http://"+msg.first.Host+":"+strconv.Itoa(msg.first.Port)))
+			cmds = append(cmds, m.probeServerCmd(connectProbeKey(*msg.first), "http://"+msg.first.Host+":"+strconv.Itoa(msg.first.Port)))
 		}
 		cmds = append(cmds, discoverNextCmd(m.discoverCtx, m.discoverOut))
 		return m, tea.Batch(cmds...)
@@ -2068,7 +2364,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.discoveredServers = append(m.discoveredServers, msg.service)
 		probeURL := "http://" + msg.service.Host + ":" + strconv.Itoa(msg.service.Port)
 		return m, tea.Batch(
-			probeServerCmd(connectProbeKey(msg.service), probeURL),
+			m.probeServerCmd(connectProbeKey(msg.service), probeURL),
 			discoverNextCmd(m.discoverCtx, m.discoverOut),
 		)
 
@@ -2086,6 +2382,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // handleModalKey routes keys while a command overlay is open.
 func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.modal == modalNativeAuth {
+		return m.handleNativeAuthKey(msg)
+	}
+	if m.nativeMode && m.modal == modalPalette {
+		if filtered, ok := m.editPaletteQuery(msg); ok {
+			return filtered, nil
+		}
+	}
 	// The rename overlay is a text input: enter submits, esc cancels, everything
 	// else edits the field.
 	if m.modal == modalRename {
@@ -2159,7 +2463,7 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "j", "ctrl+n":
 		if m.modal == modalSessions && msg.String() == "ctrl+n" {
 			m.modal = modalNone
-			return m, newSessionCmd(m.ctx, m.client)
+			return m, m.createSession()
 		}
 		if m.modalSel < m.modalCount()-1 {
 			m.modalSel++
@@ -2188,7 +2492,7 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+d":
 		if m.modal == modalSessions {
 			if id := m.sessionIDAtModalSel(); id != "" {
-				return m, deleteSessionCmd(m.ctx, m.client, id)
+				return m, m.deleteSession(id)
 			}
 		}
 		if m.modal == modalStash && m.modalSel < len(m.stash) {
@@ -2203,9 +2507,6 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if items := m.timelineItems(); m.modalSel < len(items) {
 				if txt := m.messageText(items[m.modalSel].messageID); txt != "" {
 					m.modal, m.modalSel = modalNone, 0
-					m.status = "copied turn"
-					// Plan 20: status changed → re-render footer.
-					m = m.rerenderChrome()
 					return m, copyClipboardCmd(txt, m.osc52Enabled)
 				}
 			}
@@ -2314,15 +2615,18 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "l":
 		m = m.openModal(modalSessions, 0)
+		if m.nativeMode {
+			return m, m.refreshNativeSessions()
+		}
 		return m, loadSessionsCmd(m.ctx, m.client)
 	case "n":
-		return m, newSessionCmd(m.ctx, m.client)
+		return m, m.createSession()
 	case "m":
 		m = m.openModal(modalModels, m.modelSelIndex())
-		return m, loadProvidersCmd(m.ctx, m.client)
+		return m, m.requestModels()
 	case "a":
 		m = m.openModal(modalAgents, m.agentSelIndex())
-		return m, loadAgentsCmd(m.ctx, m.client)
+		return m, m.requestAgents()
 	case "g":
 		m = m.openModal(modalTimeline, 0)
 		return m, nil
@@ -2357,6 +2661,9 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m = m.rerenderFull()
 		return m, nil
 	case "t":
+		if m.nativeMode {
+			return m.openNativeInbox()
+		}
 		m.tasksOpen = !m.tasksOpen
 		if m.tasksOpen {
 			// Plan 20: tasks dock opened → re-render footer (dock shows).
@@ -2379,9 +2686,6 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "y":
 		if txt := m.lastAssistantText(); txt != "" {
-			m.status = "copied last response"
-			// Plan 20: status changed → re-render footer.
-			m = m.rerenderChrome()
 			return m, copyClipboardCmd(txt, m.osc52Enabled)
 		}
 		m.status = "nothing to copy"
@@ -2469,6 +2773,8 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Plan 20: composer cleared → re-render footer.
 		m = m.rerenderChrome()
 		return m, nil
+	case "W":
+		return m.openNativeWorkspacePicker()
 	case "j":
 		// Plan 08i: toggle peek pane (palette keeps ctrl+x p).
 		if !m.peek.open {
@@ -2524,6 +2830,9 @@ func (m Model) handleLeaderKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // then prompts. In shell mode it runs the text as a shell command instead.
 // Requires a resolved model.
 func (m Model) submit() (tea.Model, tea.Cmd) {
+	if m.nativeMode {
+		return m.submitNative()
+	}
 	text := m.composeSubmitText()
 	if text == "" && len(m.pendingFiles) == 0 {
 		return m, nil
@@ -2720,7 +3029,8 @@ func (m Model) insertComposerText(s string) (Model, tea.Cmd) {
 	m.input, cmd = m.input.Update(tea.PasteMsg{Content: s})
 	m = m.resizeComposer()
 	m, acCmd = m.refreshAutocomplete()
-	m = m.rerenderFull()
+	// Plan 20: paste only affects the composer/footer — skip body rebuild.
+	m = m.rerenderFooter()
 	return m, tea.Batch(cmd, acCmd)
 }
 

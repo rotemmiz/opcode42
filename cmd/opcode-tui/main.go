@@ -23,7 +23,7 @@ import (
 func main() {
 	cwd, _ := os.Getwd()
 	url := flag.String("url", "", "daemon base URL (empty = KV-pinned server_url or first-run connect overlay)")
-	dir := flag.String("dir", cwd, "project directory (x-opencode-directory routing)")
+	dir := flag.String("dir", cwd, "workspace directory on the V2 server")
 	session := flag.String("session", "", "session id to open on start")
 	cont := flag.Bool("continue", false, "continue the most-recent parent session")
 	fork := flag.Bool("fork", false, "fork the --session/--continue target before opening")
@@ -34,7 +34,7 @@ func main() {
 	skipPerms := flag.Bool("dangerously-skip-permissions", false, "alias for --auto")
 	username := flag.String("username", "", "Basic auth username")
 	password := flag.String("password", "", "Basic auth password")
-	provider := flag.String("provider", "", "prompt model provider id (else resolved from /config)")
+	provider := flag.String("provider", "", "prompt model provider id (defaults to the V2 catalog selection)")
 	modelID := flag.String("model", "", "prompt model id")
 	themeFlag := flag.String("theme", "", "theme name override (e.g. opcode42-dark, opcode42-light, monochrome); empty = auto-pick or KV-pinned")
 	noDiscover := flag.Bool("no-discover", false, "disable mDNS browsing in the connect overlay (plan 08e §D3)")
@@ -52,8 +52,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	if *username != "" && *username != "opencode" {
+		fmt.Fprintln(os.Stderr, "opcode-tui: OpenCode V2 uses the Basic auth username opencode")
+		os.Exit(1)
+	}
+	if *password == "" {
+		*password = os.Getenv("OPENCODE_PASSWORD")
+	}
 	urlVal := *url
-	model := tui.New(tui.Config{
+	model := tui.NewV2(tui.Config{
 		URL: urlVal, Directory: *dir, SessionID: *session,
 		Continue: *cont, Fork: *fork, Prompt: *prompt, Agent: *agent,
 		AutoPermissions: *auto || *yolo || *skipPerms,
@@ -67,7 +74,11 @@ func main() {
 		TUIConfigPath: os.Getenv("OPENCODE_TUI_CONFIG"),
 	}).Restore()
 
-	if _, err := tea.NewProgram(model).Run(); err != nil {
+	final, err := tea.NewProgram(model).Run()
+	if attached, ok := final.(tui.Model); ok {
+		attached.Close()
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "opcode-tui:", err)
 		os.Exit(1)
 	}
