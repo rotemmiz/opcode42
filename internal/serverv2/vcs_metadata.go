@@ -124,6 +124,7 @@ func vcsGitWorktree(ctx context.Context, directory string) string {
 func runVCSGit(ctx context.Context, directory string, args ...string) (string, error) {
 	return runLocationGit(ctx, directory, append([]string{
 		"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", "-c", "core.quotepath=false",
+		"-c", "log.showSignature=false",
 	}, args...)...)
 }
 
