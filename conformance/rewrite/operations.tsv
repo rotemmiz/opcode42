@@ -104,8 +104,8 @@ v2.4.5	experimental.voice.models	GET	/api/experimental/voice/models	Providers	ex
 v2.4.5	experimental.voice.session	POST	/api/experimental/voice/session	Providers	experimental	200,400,401,404,503				v2-listener-pending
 v2.4.5	form.list	GET	/api/form	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
 v2.4.5	fs.find	GET	/api/fs/find	Workspace	standard	200,400,401,404,503				v2-listener-pending
-v2.4.5	fs.list	GET	/api/fs/list	Workspace	standard	200,400,401,404,503				v2-listener-pending
-v2.4.5	fs.read	GET	/api/fs/read/*	Workspace	standard	200,400,401,404,503				v2-listener-pending
+v2.4.5	fs.list	GET	/api/fs/list	Workspace	standard	200,400,401,404,503			v2_filesystem_reads_fixture.py	v2-native-opt-in
+v2.4.5	fs.read	GET	/api/fs/read/*	Workspace	standard	200,400,401,404,503			v2_filesystem_reads_fixture.py	v2-native-opt-in
 v2.4.5	server.info	GET	/api/info	Core	standard	200,400,401		fixtures/v2-crash-restart-v2.4.5.json,fixtures/v2-persistent-restart-v2.4.5.json,fixtures/v2.4.5.json	v2_bootstrap_fixture.py	v2-native-opt-in
 v2.4.5	integration.list	GET	/api/integration	Providers	standard	200,400,401,404				v2-listener-pending
 v2.4.5	integration.get	GET	/api/integration/{integrationID}	Providers	standard	200,400,401,404				v2-listener-pending
