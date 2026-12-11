@@ -87,6 +87,7 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 	}
 	return map[string]*jsonschema.Schema{
 		"create":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/create"),
+		"fork":                  compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/fork"),
 		"import":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/import"),
 		"selectAgent":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/selectAgent"),
 		"selectModel":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/selectModel"),
@@ -395,7 +396,7 @@ func writeSchemaExpectation(schema *jsonschema.Schema) string {
 		return schema.Title
 	}
 	if _, name, ok := strings.Cut(schema.Location, "#/$defs/"); ok &&
-		!strings.Contains(name, "/") && name != "create" && name != "import" && name != "update" {
+		!strings.Contains(name, "/") && name != "create" && name != "import" && name != "update" && name != "fork" {
 		return name
 	}
 	if schema.Enum != nil {

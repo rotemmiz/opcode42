@@ -1935,6 +1935,23 @@
       "additionalProperties": false,
       "$comment": "title,metadata,permissions,archived"
     },
+    "fork": {
+      "type": "object",
+      "properties": {
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Session.Message.ID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "before"
+    },
     "selectAgent": {
       "type": "object",
       "properties": {

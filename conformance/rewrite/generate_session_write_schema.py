@@ -71,6 +71,7 @@ def generate():
     include("create", create)
     include("import", imported)
     include("update", request("/api/session/{sessionID}", "patch"))
+    include("fork", request("/api/session/{sessionID}/fork"))
     include("selectAgent", request("/api/session/{sessionID}/agent"))
     include("selectModel", request("/api/session/{sessionID}/model"))
     include("viewSession", request("/api/session/{sessionID}/view"))

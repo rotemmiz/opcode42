@@ -30,6 +30,7 @@ type NativeFields struct {
 	Variant      *string
 	Metadata     json.RawMessage
 	Permissions  json.RawMessage
+	Fork         *V2Fork
 	Revert       json.RawMessage
 	Outcome      *string
 	Created      *float64
@@ -66,8 +67,9 @@ const selectV2Columns = `SELECT id, project_id, slug, directory, path, parent_id
 	session.time_created, time_updated, session.time_archived, agent, model_id, provider_id,
 	native.title_present, native.model_variant, native.metadata, native.permissions,
 	native.outcome, native.time_created, native.time_busy, native.time_idle, native.time_viewed, native.time_archived,
-	staged.revert
+	lineage.fork, staged.revert
 	FROM session LEFT JOIN session_v2_fields AS native ON native.session_id = session.id
+	LEFT JOIN session_v2_fork AS lineage ON lineage.session_id = session.id
 	LEFT JOIN session_v2_revert AS staged ON staged.session_id = session.id`
 
 // GetV2 returns the persisted session by ID, or ErrNotFound.
@@ -164,7 +166,7 @@ func scanV2(s scanner) (ReadRow, error) {
 	var row ReadRow
 	var path, parent, agent, model, provider sql.NullString
 	var present sql.NullBool
-	var metadata, permissions, revert []byte
+	var metadata, permissions, fork, revert []byte
 	var native NativeFields
 	err := s.Scan(
 		&row.ID, &row.ProjectID, &row.Slug, &row.Directory, &path, &parent,
@@ -173,7 +175,7 @@ func scanV2(s scanner) (ReadRow, error) {
 		&row.Tokens.Cache.Read, &row.Tokens.Cache.Write,
 		&row.Time.Created, &row.Time.Updated, &row.Time.Archived, &agent, &model, &provider,
 		&present, &native.Variant, &metadata, &permissions, &native.Outcome,
-		&native.Created, &native.Busy, &native.Idle, &native.Viewed, &native.Archived, &revert,
+		&native.Created, &native.Busy, &native.Idle, &native.Viewed, &native.Archived, &fork, &revert,
 	)
 	if err != nil {
 		return ReadRow{}, err
@@ -181,10 +183,15 @@ func scanV2(s scanner) (ReadRow, error) {
 	row.Path, row.ParentID, row.Agent = path.String, parent.String, agent.String
 	row.ModelID, row.ProviderID = model.String, provider.String
 	row.HasAgent, row.HasModel = agent.Valid, model.Valid && provider.Valid
-	if present.Valid || revert != nil {
+	if present.Valid || fork != nil || revert != nil {
 		native.TitlePresent = !present.Valid || present.Bool
 		native.Metadata, native.Permissions, native.Revert = metadata, permissions, revert
 		row.Native = &native
+	}
+	if fork != nil {
+		if err := json.Unmarshal(fork, &native.Fork); err != nil {
+			return ReadRow{}, err
+		}
 	}
 	return row, nil
 }

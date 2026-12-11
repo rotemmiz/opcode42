@@ -156,11 +156,22 @@ func (s *Store) saveV2(ctx context.Context, tx *sql.Tx, row ReadRow, records []j
 	if err != nil {
 		return ReadRow{}, false, fmt.Errorf("insert V2 session fields: %w", err)
 	}
-	if err := transcript.AppendNativeBatch(ctx, tx, row.ID, records); err != nil {
-		if errors.Is(err, transcript.ErrNativeRecordExists) {
-			return ReadRow{}, false, nativeMessageConflict(row.ID)
+	if native.Fork != nil {
+		fork, err := json.Marshal(native.Fork)
+		if err != nil {
+			return ReadRow{}, false, err
 		}
-		return ReadRow{}, false, err
+		if _, err := tx.ExecContext(ctx, "INSERT INTO session_v2_fork (session_id, fork) VALUES (?, ?)", row.ID, string(fork)); err != nil {
+			return ReadRow{}, false, fmt.Errorf("insert V2 fork lineage: %w", err)
+		}
+	}
+	for index, record := range records {
+		if err := transcript.AppendNativeEvent(ctx, tx, row.ID, record, int64(index)+1); err != nil {
+			if errors.Is(err, transcript.ErrNativeRecordExists) {
+				return ReadRow{}, false, nativeMessageConflict(row.ID)
+			}
+			return ReadRow{}, false, err
+		}
 	}
 	if len(records) > 0 {
 		if err := recordV2Sequence(ctx, tx, row.ID, int64(len(records))); err != nil {

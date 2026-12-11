@@ -21,6 +21,7 @@ const invalidSessionID = `Expected a string starting with "ses"`
 type sessionReadInfo struct {
 	ID          string          `json:"id"`
 	ParentID    string          `json:"parentID,omitempty"`
+	Fork        *session.V2Fork `json:"fork,omitempty"`
 	ProjectID   string          `json:"projectID"`
 	Agent       *string         `json:"agent,omitempty"`
 	Model       *sessionModel   `json:"model,omitempty"`
@@ -80,7 +81,7 @@ func nativeSession(row session.ReadRow) sessionReadInfo {
 			info.Model.Variant = *fields.Variant
 		}
 		info.Metadata, info.Permissions, info.Outcome = fields.Metadata, fields.Permissions, fields.Outcome
-		info.Revert = fields.Revert
+		info.Fork, info.Revert = fields.Fork, fields.Revert
 		info.Time.Busy, info.Time.Idle, info.Time.Viewed = fields.Busy, fields.Idle, fields.Viewed
 		// Keep millisecond integers in decimal form for clients with Long fields.
 		if fields.Created != nil {

@@ -159,7 +159,7 @@ v2.4.5	session.compact	POST	/api/session/{sessionID}/compact	Sessions	standard	2
 v2.4.5	session.context	GET	/api/session/{sessionID}/context	Sessions	standard	200,400,401,404,500				v2-listener-pending
 v2.4.5	session.diff	GET	/api/session/{sessionID}/diff	Sessions	standard	200,400,401,404,500			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	session.environment	PUT	/api/session/{sessionID}/environment	Sessions	standard	204,400,401,404				v2-listener-pending
-v2.4.5	session.fork	POST	/api/session/{sessionID}/fork	Sessions	standard	200,400,401,404				v2-listener-pending
+v2.4.5	session.fork	POST	/api/session/{sessionID}/fork	Sessions	standard	200,400,401,404			v2_session_write_fixture.py	v2-native-opt-in
 v2.4.5	session.form.list	GET	/api/session/{sessionID}/form	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
 v2.4.5	session.form.create	POST	/api/session/{sessionID}/form	Sessions	standard	200,400,401,404,409		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
 v2.4.5	session.form.cancel	DELETE	/api/session/{sessionID}/form/{formID}	Sessions	standard	204,400,401,404,409		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in

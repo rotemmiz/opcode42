@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare native V2 session creation and transcript import with pinned OpenCode."""
+"""Compare native V2 session creation, import, and fork with pinned OpenCode."""
 
 import argparse
 from contextlib import closing
@@ -251,9 +251,9 @@ def collect(daemon, state):
                 row["id"] = GENERATED
             times = row.get("time")
             if isinstance(times, dict):
-                if path == SESSION:
+                if path == SESSION or path.endswith("/fork"):
                     check(times.get("created") == times.get("updated"), label,
-                          "create did not set created and updated to the same timestamp")
+                          "write did not set created and updated to the same timestamp")
                 for field, value in expected["time"].items():
                     if value == CLOCK:
                         timestamp = times.get(field)
@@ -282,6 +282,50 @@ def collect(daemon, state):
     def messages(label, port, session_id, rows, *, order="asc"):
         path = query(f"{SESSION}/{session_id}/message", [("order", order)])
         record(label, request(port, path, BASIC), response(page_body(rows, order)))
+
+    def fork_history(label, port, session_id, expected):
+        actual = request(port, f"{SESSION}/{session_id}/message?order=asc", BASIC)
+        entries = payload_data(actual)
+        if isinstance(entries, list):
+            ids = [entry.get("id") for entry in entries]
+            valid_ids = all(isinstance(value, str) and re.fullmatch(r"msg_[A-Za-z0-9]+_[0-9]+", value)
+                            for value in ids)
+            check(valid_ids and len(set(ids)) == len(ids), label,
+                  "fork history does not have distinct generated message IDs")
+            if valid_ids:
+                check(not set(ids) & {entry["id"] for entry in expected}, label, "fork reused a source message ID")
+            check(actual["body"] == page_body(entries, "asc"), label, "fork history cursors do not use its copied IDs")
+            actual["body"] = {"data": [{key: value for key, value in entry.items() if key != "id"} for entry in entries]}
+        record(label, actual, data([{key: value for key, value in entry.items() if key != "id"} for entry in expected]))
+
+    def fork_notice(label, port, session_id):
+        actual = request(port, f"{SESSION}/{session_id}/inbox", BASIC)
+        entries = payload_data(actual)
+        if isinstance(entries, list) and len(entries) == 1:
+            item = entries[0]
+            check(item.get("id") == f"msg_fork_notice_{session_id}" and item.get("sessionID") == session_id,
+                  label, "notice does not belong to the fork")
+            check(type(item.get("time", {}).get("created")) is int, label, "notice lacks a creation timestamp")
+            check(bool(item.get("payload", {}).get("text")), label, "notice lacks text")
+            item["id"], item["sessionID"], item["time"]["created"] = "msg_fork_notice_<child>", GENERATED, CLOCK
+            item["payload"]["text"] = "<notice-text>"
+        record(label, actual, data([{
+            "id": "msg_fork_notice_<child>", "sessionID": GENERATED, "type": "synthetic", "delivery": "steer",
+            "time": {"created": CLOCK}, "payload": {"text": "<notice-text>", "description": "Fork notice"},
+        }]))
+
+    forks = []
+
+    def fork(port, label, payload, boundary, forked_rows):
+        expected = created(project, workspace, title=source["title"] + " (fork #1)", model=MODEL,
+                           agent=source["agent"], metadata=METADATA, permissions=PERMISSIONS,
+                           fork={"sessionID": IMPORT_ID, "boundary": boundary})
+        actual = write(f"fork-{label}", port, f"{SESSION}/{IMPORT_ID}/fork", payload, expected)
+        child = payload_data(actual) or {}
+        if session_id := child.get("id"):
+            fork_history(f"fork-{label}-history", port, session_id, forked_rows)
+            fork_notice(f"fork-{label}-notice", port, session_id)
+            forks.append((label, session_id, expected, forked_rows))
 
     def catalog(label, port):
         actual = request(port, "/api/project", BASIC)
@@ -419,6 +463,31 @@ def collect(daemon, state):
         import_result = write("import-recomputes-default-target", port, IMPORT, payload, primary_import)
         messages("import-ascending-payload-order", port, IMPORT_ID, rows)
         messages("import-descending-payload-order", port, IMPORT_ID, rows[::-1], order="desc")
+
+        fork_path = f"{SESSION}/{IMPORT_ID}/fork"
+        for label, path, request_body, expected in (
+            ("missing-body", fork_path, None, invalid("Expected object")),
+            ("array-body", fork_path, [], invalid("Expected object")),
+            ("null-body", fork_path, b"null", invalid("Expected object")),
+            ("bad-before", fork_path, {"before": "invalid"},
+             invalid('Expected a string starting with "msg_"', "before")),
+            ("missing-source", f"{SESSION}/{MISSING_ID}/fork", {}, missing(MISSING_ID)),
+            ("empty-source", f"{SESSION}/ses/fork", {}, response({
+                "_tag": "InvalidRequestError", "message": "Cannot fork empty session: ses", "kind": "empty_session",
+            }, 400)),
+            ("missing-cutoff", fork_path, {"before": "msg_write_missing_fork"}, response({
+                "_tag": "MessageNotFoundError", "sessionID": IMPORT_ID,
+                "messageID": "msg_write_missing_fork", "message": "Message not found: msg_write_missing_fork",
+            }, 404)),
+        ):
+            record(f"fork-{label}", post(port, path, request_body), expected)
+        fork(port, "before-first", {"before": rows[0]["id"]},
+             {"type": "before", "messageID": rows[0]["id"]}, [])
+        fork(port, "before-assistant", {"before": rows[3]["id"]},
+             {"type": "before", "messageID": rows[3]["id"]}, rows[:3])
+        fork(port, "through-last", {"before": None},
+             {"type": "through", "messageID": rows[-1]["id"]}, rows)
+        messages("fork-keeps-source-history", port, IMPORT_ID, rows)
         for label, duplicate, session_id in (
             ("retry", payload, IMPORT_ID),
             ("retry-alternate-target", transfer(source, rows, destination), IMPORT_ID),
@@ -602,6 +671,17 @@ def collect(daemon, state):
                fractional_result)
         messages("restart-clipped-native-dates", port, fractional_info["id"], clipped_rows)
         messages("restart-import-history", port, IMPORT_ID, rows)
+        for label, session_id, expected, forked_rows in forks:
+            actual = request(port, f"{SESSION}/{session_id}", BASIC)
+            if row := payload_data(actual):
+                if row.get("id") == session_id:
+                    row["id"] = GENERATED
+                for key in ("created", "updated"):
+                    if key in row["time"]:
+                        row["time"][key] = CLOCK
+            record(f"restart-fork-{label}-detail", actual, data(expected))
+            fork_history(f"restart-fork-{label}-history", port, session_id, forked_rows)
+            fork_notice(f"restart-fork-{label}-notice", port, session_id)
         messages("restart-upgraded-history", port, legacy_info["id"], current_rows)
         catalog("restart-catalog-excludes-rejected-target", port)
         record("restart-duplicate-import-remains-conflict", post(port, IMPORT, payload), conflict(IMPORT_ID))

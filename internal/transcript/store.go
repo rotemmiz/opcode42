@@ -80,23 +80,65 @@ func (s *Store) AppendNative(ctx context.Context, sessionID string, record json.
 	return tx.Commit()
 }
 
-// AppendNativeBatch inserts records in the given order in the caller's
-// transaction. The caller must roll back if any record cannot be inserted.
+// AppendNativeBatch inserts unnumbered records in order in the caller's transaction.
 func AppendNativeBatch(ctx context.Context, tx *sql.Tx, sessionID string, records []json.RawMessage) error {
 	for _, record := range records {
-		entry, err := decodeNativeRecord(record)
-		if err != nil {
+		if _, err := appendNativeRecord(ctx, tx, sessionID, record); err != nil {
 			return err
-		}
-		inserted, err := insertNativeRecord(ctx, tx, sessionID, entry)
-		if err != nil {
-			return err
-		}
-		if !inserted {
-			return fmt.Errorf("%w: %q", ErrNativeRecordExists, entry.ID)
 		}
 	}
 	return nil
+}
+
+// AppendNativeEvent stores a record and its aggregate sequence in the caller's transaction.
+func AppendNativeEvent(ctx context.Context, tx *sql.Tx, sessionID string, record json.RawMessage, sequence int64) error {
+	messageID, err := appendNativeRecord(ctx, tx, sessionID, record)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO session_transcript_event_sequence (message_id, event_sequence)
+		VALUES (?, ?)`, messageID, sequence); err != nil {
+		return fmt.Errorf("persist transcript event sequence for %q: %w", messageID, err)
+	}
+	return nil
+}
+
+func appendNativeRecord(ctx context.Context, tx *sql.Tx, sessionID string, record json.RawMessage) (string, error) {
+	entry, err := decodeNativeRecord(record)
+	if err != nil {
+		return "", err
+	}
+	inserted, err := insertNativeRecord(ctx, tx, sessionID, entry)
+	if err != nil {
+		return "", err
+	}
+	if !inserted {
+		return "", fmt.Errorf("%w: %q", ErrNativeRecordExists, entry.ID)
+	}
+	return entry.ID, nil
+}
+
+// EventSequencesInTx returns the saved aggregate sequence of each numbered message.
+// Legacy and older native messages may have no recorded event sequence.
+func EventSequencesInTx(ctx context.Context, tx *sql.Tx, sessionID string) (map[string]int64, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT entry.id, numbered.event_sequence
+		FROM session_transcript AS entry JOIN session_transcript_event_sequence AS numbered ON numbered.message_id = entry.id
+		WHERE entry.session_id = ?`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	sequences := make(map[string]int64)
+	for rows.Next() {
+		var id string
+		var sequence int64
+		if err := rows.Scan(&id, &sequence); err != nil {
+			return nil, err
+		}
+		sequences[id] = sequence
+	}
+	return sequences, rows.Err()
 }
 
 // CheckNativeBatch checks IDs in the caller's transaction against the ledger
@@ -183,7 +225,15 @@ func (s *Store) List(ctx context.Context, sessionID string, filter Filter) ([]En
 	if !exists {
 		return nil, ErrSessionNotFound
 	}
+	entries, err := ListInTx(ctx, tx, sessionID, filter)
+	if err != nil {
+		return nil, err
+	}
+	return entries, tx.Commit()
+}
 
+// ListInTx reads the transcript and legacy parts for a known session in the caller's transaction.
+func ListInTx(ctx context.Context, tx *sql.Tx, sessionID string, filter Filter) ([]Entry, error) {
 	previous := filter.Anchor != nil && filter.Anchor.Direction == "previous"
 	order, comparison := "DESC", "<"
 	if (filter.Order == "asc") != previous {
@@ -246,7 +296,7 @@ func (s *Store) List(ctx context.Context, sessionID string, filter Filter) ([]En
 	if previous {
 		slices.Reverse(entries)
 	}
-	return entries, tx.Commit()
+	return entries, nil
 }
 
 func decodeLegacy(entry *Entry, data, parts string) error {

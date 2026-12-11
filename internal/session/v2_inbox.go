@@ -293,7 +293,7 @@ func (s *Store) finishInboxV2(ctx context.Context, sessionID, inboxID string, re
 		if itemType != recordType {
 			return false, 0, ErrInboxIDConflict
 		}
-		if err := transcript.AppendNativeBatch(ctx, tx, sessionID, []json.RawMessage{record}); err != nil {
+		if err := transcript.AppendNativeEvent(ctx, tx, sessionID, record, seq+1); err != nil {
 			if errors.Is(err, transcript.ErrNativeRecordExists) {
 				return false, 0, ErrInboxIDConflict
 			}

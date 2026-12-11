@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 
@@ -39,13 +40,14 @@ func (s *Store) CommitV2TurnEvent(ctx context.Context, sessionID string, change 
 	if err != nil {
 		return 0, err
 	}
+	seq++
 
 	if len(change.Update) > 0 {
 		if err := transcript.UpdateNative(ctx, tx, sessionID, change.Update); err != nil {
 			return 0, err
 		}
 	}
-	if err := transcript.AppendNativeBatch(ctx, tx, sessionID, change.Append); err != nil {
+	if err := appendV2Projection(ctx, tx, sessionID, change.Append, seq); err != nil {
 		return 0, err
 	}
 
@@ -85,7 +87,6 @@ func (s *Store) CommitV2TurnEvent(ctx context.Context, sessionID string, change 
 			return 0, fmt.Errorf("update V2 session activity: %w", err)
 		}
 	}
-	seq++
 	if err := recordV2Sequence(ctx, tx, sessionID, seq); err != nil {
 		return 0, err
 	}
@@ -93,6 +94,14 @@ func (s *Store) CommitV2TurnEvent(ctx context.Context, sessionID string, change 
 		return 0, err
 	}
 	return seq, nil
+}
+
+func appendV2Projection(ctx context.Context, tx *sql.Tx, sessionID string, records []json.RawMessage, seq int64) error {
+	if len(records) == 1 {
+		return transcript.AppendNativeEvent(ctx, tx, sessionID, records[0], seq)
+	}
+	// Older callers may append a batch for one event without individual slots.
+	return transcript.AppendNativeBatch(ctx, tx, sessionID, records)
 }
 
 // V2MessageIDReserved reports whether the inbox or transcript owns a V2

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/id"
-	"github.com/rotemmiz/opcode42/internal/transcript"
 )
 
 // SelectV2Model updates the model, transcript and event sequence together.
@@ -150,10 +149,10 @@ func recordV2Projection(ctx context.Context, tx *sql.Tx, event V2MutationEvent, 
 	if err != nil {
 		return nil, err
 	}
-	if err := transcript.AppendNativeBatch(ctx, tx, sessionID, records); err != nil {
+	event.Sequence = seq + 1
+	if err := appendV2Projection(ctx, tx, sessionID, records, event.Sequence); err != nil {
 		return nil, err
 	}
-	event.Sequence = seq + 1
 	if err := recordV2Sequence(ctx, tx, sessionID, event.Sequence); err != nil {
 		return nil, err
 	}

@@ -279,6 +279,7 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/session/active", sessionActiveHandler(opts.Runs, prompts))
 	mux.Get("/api/session/{sessionID}", sessionGetHandler(opts.Sessions))
 	mux.Patch("/api/session/{sessionID}", writer.update)
+	mux.Post("/api/session/{sessionID}/fork", writer.fork)
 	mux.Post("/api/session/{sessionID}/agent", writer.selectAgent)
 	mux.Post("/api/session/{sessionID}/model", writer.selectModel)
 	mux.Post("/api/session/{sessionID}/view", writer.view)
