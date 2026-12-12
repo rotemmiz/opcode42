@@ -91,12 +91,26 @@ def collect(daemon, state, report):
         # The MCP entry is checked independently through the MCP inventory route.
         check(label + "-global-document", {key: value for key, value in actual.items() if key != "mcp"}, expected)
 
+    pending_scope_events = {}
+
     def mark(label, directory, expected):
+        scope = str(directory)
         marker = "ses_config_fixture_" + label.replace("-", "_")
         created = post(port, "/api/session", {"id": marker, "title": marker, "location": {"directory": str(directory)}})
         if created.get("status") != 200:
             raise ValueError(f"{label}: could not send event marker: {created!r}")
         seen = []
+
+        def append_event(event):
+            check(f"{label}-envelope-{len(seen)}", (
+                set(event) == {"id", "created", "type", "location", "data"}
+                and EVENT_ID.fullmatch(event.get("id", "")) is not None
+                and type(event.get("created")) is int
+            ), True)
+            seen.append((event["type"], event.get("data")))
+
+        for event in pending_scope_events.pop(scope, []):
+            append_event(event)
         deadline = time.monotonic() + 8
         for _ in range(80):
             if (event := stream.frame(deadline)) is None:
@@ -106,14 +120,12 @@ def collect(daemon, state, report):
                     check(label + "-selected-events", seen, expected)
                     return
                 continue
-            if event.get("location") != {"directory": str(directory)}:
+            owner = (event.get("location") or {}).get("directory")
+            if owner != scope:
+                if owner in (str(workspace), str(other)):
+                    pending_scope_events.setdefault(owner, []).append(event)
                 continue
-            check(f"{label}-envelope-{len(seen)}", (
-                set(event) == {"id", "created", "type", "location", "data"}
-                and EVENT_ID.fullmatch(event.get("id", "")) is not None
-                and type(event.get("created")) is int
-            ), True)
-            seen.append((event["type"], event.get("data")))
+            append_event(event)
         raise ValueError(f"{label}: no event marker")
 
     def inventory(label, directory, expected):
@@ -170,7 +182,8 @@ def collect(daemon, state, report):
         check("repeat-selected", patch("repeat-selected", change, other), EMPTY)
         check("repeat-selected-bytes", target.read_bytes() == previous, True)
         mark("repeat-selected", other, [])
-        # The default scope still has its own cached document when the other scope writes.
+        # A watcher may refresh this scope before the explicit patch below.
+        # Collect the update from either path once and require identical disk bytes.
         check("refresh-stale-scope", patch("refresh-stale-scope", change), EMPTY)
         document("refreshed-stale-scope", workspace, shell="/bin/bash", model=new_model)
         check("refresh-stale-bytes", target.read_bytes() == previous, True)
