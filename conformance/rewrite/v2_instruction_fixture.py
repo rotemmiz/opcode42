@@ -74,6 +74,19 @@ def provider(held, release):
                     return self.reply(b"Compaction fixture timed out", "text/plain", 500)
             if "<template>" in prompt:
                 text = "Summary without a heading."
+                history = "\n".join(message_text(item) for item in value["messages"][:-1])
+                if "Sized compaction " in history:
+                    image = any(part.get("type") == "image_url" for item in value["messages"]
+                                if isinstance(item.get("content"), list) for part in item["content"])
+                    if "Sized compaction payload" in history and image:
+                        body = {"error": {"message": "Payload too large", "type": "invalid_request_error"}}
+                        return self.reply(json.dumps(body).encode(), "application/json", 413)
+                    if ("Sized compaction impossible" in history or
+                            "Sized compaction overflow" in history and "[User]: Sized compaction overflow" not in history):
+                        body = {"error": {"code": "context_length_exceeded", "message": "Maximum context length exceeded",
+                                          "type": "invalid_request_error"}}
+                        return self.reply(json.dumps(body).encode(), "application/json", 400)
+                    text = COMPACTION_SUMMARY
             elif len(value["messages"]) > 1 and "<template>" in message_text(value["messages"][-2]):
                 text = COMPACTION_SUMMARY
             common = {"id": "chatcmpl-fixture", "created": 1, "model": value["model"], "object": "chat.completion.chunk"}
@@ -130,6 +143,9 @@ def provider(held, release):
             models = config["providers"]["fixture"]["models"]
             models["alternate"] = {**models["scripted"], "name": "Alternate",
                                    "cost": {"input": 2, "output": 4, "cache": {"read": 1, "write": 2}}}
+            models["sized"] = {**models["scripted"], "name": "Sized",
+                               "capabilities": {"input": ["text", "image"], "output": ["text"]}}
+            models["sized-tight"] = {**models["sized"], "name": "Tight window", "limit": {"context": 8192, "output": 2048}}
             config["providers"]["fixture-anthropic"] = {
                 "package": "@opencode/ai/providers/anthropic",
                 "settings": config["providers"]["fixture"]["settings"],
@@ -146,7 +162,7 @@ def message_text(message):
     content = message.get("content", "")
     if isinstance(content, list):
         return "".join(part.get("text", "") for part in content if part.get("type") == "text")
-    return content
+    return content or ""
 
 
 def instruction_blocks(messages):
@@ -394,6 +410,14 @@ def capture(daemon, state, report):
             entry("size-over-" + label, "PUT", "large", {"value": value}, expect=(413, oversized))
         entry("size-ignores-whitespace", "PUT", "large", wire='{"value":' + " " * LIMIT + "0}", expect=(204, None))
 
+    def import_history(label, sid, title, model, directory, messages):
+        info = {"id": sid, "title": title, "location": {"directory": str(directory)}, "model": model,
+                "projectID": "fixture", "cost": 0, "tokens": {"input": 0, "output": 0, "reasoning": 0,
+                                                               "cache": {"read": 0, "write": 0}},
+                "time": {"created": 1_730_000_000_000, "updated": 1_730_000_000_000}}
+        call("create-" + label, "POST", "/api/experimental/session/import", {"info": info, "messages": messages,
+                                                                           "location": info["location"]}, expect=200)
+
     def replay_checkpoint():
         sid = "ses_replay_checkpoint"
         path = SESSION.format(sid)
@@ -416,12 +440,7 @@ def capture(daemon, state, report):
                     row("superseded", "system", text="Expired setup note.", description="Old setup"), native,
                     row("tail", "user", text="Newer retained input."),
                     row("current", "system", text="Current setup note.", description="Current setup")]
-        info = {"id": sid, "title": "Checkpoint replay", "location": {"directory": str(workspace)}, "model": model,
-                "projectID": "fixture", "cost": 0, "tokens": {"input": 0, "output": 0, "reasoning": 0,
-                                                               "cache": {"read": 0, "write": 0}},
-                "time": {"created": 1_730_000_000_000, "updated": 1_730_000_000_000}}
-        call("create-checkpoint-replay", "POST", "/api/experimental/session/import", {"info": info, "messages": messages,
-                                                                                      "location": info["location"]}, expect=200)
+        import_history("checkpoint-replay", sid, "Checkpoint replay", model, workspace, messages)
         expected = (
             "<summary>\nExisting summary.\n</summary>",
             "<recent-context>\n[User]: Keep this question.\n\n[Assistant]: Keep this answer.\n</recent-context>",
@@ -530,6 +549,78 @@ def capture(daemon, state, report):
                 if not result:
                     failures.append(f"{label}: {name} did not match")
 
+    def sized_compactions():
+        png = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
+               "/x8AAwMCAO+aYZ0AAAAASUVORK5CYII=")
+        for case in ("overflow", "payload", "planned", "impossible"):
+            sid = "ses_compaction_sized_" + case
+            message_id = "msg_compaction_sized_" + case
+            path = SESSION.format(sid)
+            model = {"providerID": "fixture", "id": "sized-tight" if case in ("planned", "impossible") else "sized"}
+            marker = "Sized compaction " + case
+
+            def row(label, kind, **fields):
+                return {"id": message_id + "_" + label, "type": kind, "time": {"created": 1_730_000_000_000}, **fields}
+
+            previous = "Earlier checkpoint." + (" x" * 20000 if case == "impossible" else "")
+            if case == "planned":
+                previous += "\n" + marker
+            checkpoint = row("previous", "compaction", status="completed", reason="manual", summary=previous)
+            latest = row("latest", "user", text=marker)
+            if case == "payload":
+                latest["files"] = [{"data": png, "name": "pixel.png", "mime": "image/png", "source": {"type": "inline"}}]
+            if case == "overflow":
+                latest["text"] += ". Keep the start. " + "x" * 12000 + " Keep the end."
+            old = row("older", "user", text="Keep the start. " + "x" * 35000 + " Keep the end.")
+            messages = [checkpoint, old, latest] if case == "planned" else [checkpoint, latest]
+            if case == "payload":
+                tool = {"type": "tool", "id": "call_sized", "name": "read", "time": latest["time"],
+                        "state": {"status": "completed", "input": {"filePath": "result.png"}, "content": [
+                            {"type": "file", "uri": "data:image/png;base64," + png, "mime": "image/png", "name": "result.png"},
+                            {"type": "text", "text": "Result text must survive."},
+                        ]}}
+                answer = row("tool-result", "assistant", agent="build", model=model, content=[tool])
+                answer["time"]["completed"] = answer["time"]["created"] + 1
+                messages.append(answer)
+            import_history("compaction-sized-" + case, sid, sid, model, workspace, messages)
+            offset = len(model_requests)
+            call(case + "-compact-receipt", "POST", path + "/compact", {"id": message_id}, expect=200)
+            call(case + "-compact-wait", "POST", f"/api/experimental/session/{sid}/wait", expect=(204, None))
+            history = data(call(case + "-compact-history", "GET", path + "/message?order=asc", expect=200))
+            result = next(item for item in history if item["id"] == message_id)
+            attempts = model_requests[offset:]
+            model_input = ["\n".join(message_text(item) for item in request["messages"][:-1]) for request in attempts]
+            proof = checks["compaction-sized-" + case] = {
+                "preserved-checkpoint": all("<summary>\nEarlier checkpoint." in text for text in model_input),
+            }
+            if case != "planned":
+                proof["preserved-latest-exchange"] = all(marker in text for text in model_input)
+            if case == "impossible":
+                context = data(call(case + "-compact-context-history", "GET", path + "/context", expect=200))
+                proof.update(attempts=1 <= len(attempts) <= 2, failed=result["status"] == "failed" and
+                             result["error"]["type"] == "compaction.failed",
+                             previous=context[0]["id"] == checkpoint["id"] and context[0]["summary"] == previous)
+            else:
+                proof.update(attempts=len(attempts) == (1 if case == "planned" else 2), completed=result["status"] == "completed" and
+                             result["summary"] == COMPACTION_SUMMARY and result["tokens"]["input"] == 100)
+                if case == "overflow" and model_input:
+                    proof["flattened-retry"] = "[User]: " + marker in model_input[-1] and "Keep the start." in model_input[-1] and "Keep the end." in model_input[-1]
+                if case == "planned" and model_input:
+                    proof["clipped-transcript"] = ("Keep the start." in model_input[-1] and "Keep the end." in model_input[-1]
+                                                   and "characters omitted" in model_input[-1])
+                    context = data(call(case + "-compact-context-history", "GET", path + "/context", expect=200))
+                    proof["preserved-latest-exchange"] = context[0]["metadata"] == {
+                        "keepID": latest["id"], "recent": "[User]: " + marker,
+                    }
+                if case == "payload" and attempts:
+                    proof["omitted-image"] = ("image_url" in json.dumps(attempts[0]["messages"])
+                                              and "[image/png omitted]" in model_input[-1] and
+                                              "image_url" not in json.dumps(attempts[-1]["messages"]) and png not in model_input[-1]
+                                              and "[Attached image/png: result.png]" in model_input[-1]
+                                              and "Result text must survive." in model_input[-1])
+            if not all(proof.values()):
+                failures.append(f"compaction-sized-{case}: {proof!r}")
+
     held, release = Event(), Event()
     with provider(held, release) as (config, model_requests):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
@@ -607,6 +698,7 @@ def capture(daemon, state, report):
             generate_cases(stream)
             replay_checkpoint()
             compact_cases(stream)
+            sized_compactions()
     report["provider_requests"] = model_requests
 
 
