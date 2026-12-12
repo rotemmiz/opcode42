@@ -20,6 +20,7 @@ from v2_daemon import select_daemon
 from v2_mcp_fixture import scoped
 from v2_session_reads_fixture import AUTH_REQUIRED, BASIC, difference, response
 from v2_session_write_fixture import post
+from v2_skill_mcp_fixture import check_mcp_skills
 from v2_skill_remote_fixture import check_remote_skills
 
 
@@ -179,7 +180,7 @@ def check_skills(port, directory, check):
     override = skill("opencode", override_path, "Local OpenCode instructions\n")
     wait_for_catalog("skill-local-overrides-builtin", [override, *defaults, alternate])
     check_file("skill-overridden-manifest", "opencode", "SKILL.md", file_body(override["content"]))
-    Path(override_path).unlink()
+    Path(override_path).parent.rename(directory / "removed skill")
     wait_for_catalog("skill-local-override-removed", [*defaults, alternate])
     check("skill-builtin-restored", listed, response(builtin_ids),
           actual=response([row["id"] for row in builtin_rows()]))
@@ -349,6 +350,9 @@ def collect(daemon, state, report):
         remote_directory = state / "remote skill λ"
         initialize_repository(remote_directory, env)
         check_remote_skills(port, remote_directory, env["XDG_CACHE_HOME"], check)
+        mcp_directory = state / "MCP skill fixture λ"
+        initialize_repository(mcp_directory, env)
+        check_mcp_skills(port, mcp_directory, check)
 
 
 def main():
