@@ -40,6 +40,7 @@ ANTHROPIC_RESULT = {"text": "Anthropic fixture response.", "cost": 53e-6,
 COMPACTION_SUMMARY = "## Objective\n- Resume the manual compaction fixture."
 COMPACTION_TOOL_PROMPT = "Automatic compaction seed tool continuation."
 COMPACTION_TOOL_RESULT = "Tool result before automatic compaction."
+MODEL_RESOLVE_TOOL = "Use the model routing fixture tool."
 OVERFLOW_PROMPT = "Primary overflow input "
 NATIVE_TOOL_PROMPT = "Run the native Responses tool fixture."
 NATIVE_REPLY = "Fixture Responses reply."
@@ -134,7 +135,7 @@ def provider(held, release, summary_started, summary_release):
                 history = "\n".join(message_text(item) for item in value["messages"][:-2])
                 text = "Summary without a heading." if "Automatic compaction seed rejected" in history else COMPACTION_SUMMARY
             common = {"id": "chatcmpl-fixture", "created": 1, "model": value["model"], "object": "chat.completion.chunk"}
-            tool_call = prompt == COMPACTION_TOOL_PROMPT
+            tool_call = prompt in (COMPACTION_TOOL_PROMPT, MODEL_RESOLVE_TOOL)
             delta = {"role": "assistant", "content": text}
             finish = "stop"
             if tool_call:
@@ -152,8 +153,8 @@ def provider(held, release, summary_started, summary_release):
                 "prompt_tokens": 12, "completion_tokens": 9, "total_tokens": 21,
                 "prompt_tokens_details": {"cached_tokens": 3},
                 "completion_tokens_details": {"reasoning_tokens": 2},
-            } if generated else {"prompt_tokens": 22000 if tool_call or prompt == BACKGROUND_SEED else 100, "completion_tokens": 4,
-                                 "total_tokens": 22004 if tool_call or prompt == BACKGROUND_SEED else 104})
+            } if generated else {"prompt_tokens": 22000 if prompt in (COMPACTION_TOOL_PROMPT, BACKGROUND_SEED) else 100,
+                                 "completion_tokens": 4, "total_tokens": 22004 if prompt in (COMPACTION_TOOL_PROMPT, BACKGROUND_SEED) else 104})
             body = ("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames) + "data: [DONE]\n\n").encode()
             self.reply(body, "text/event-stream")
 
@@ -258,6 +259,8 @@ def provider(held, release, summary_started, summary_release):
             models = config["providers"]["fixture"]["models"]
             models["alternate"] = {**models["scripted"], "name": "Alternate",
                                    "cost": {"input": 2, "output": 4, "cache": {"read": 1, "write": 2}}}
+            models["hidden-route"] = {**models["alternate"], "name": "Plugin route", "modelID": "routed-wire-model", "disabled": True,
+                                      "variants": [{"id": "fast", "headers": {"x-fixture-variant": "fast"}}]}
             models["sized"] = {**models["scripted"], "name": "Sized",
                                "capabilities": {"input": ["text", "image"], "output": ["text"]}}
             models["sized-tight"] = {**models["sized"], "name": "Tight window", "limit": {"context": 8192, "output": 2048}}
@@ -1267,6 +1270,71 @@ def capture(daemon, state, report):
             if not all(proof.values()):
                 failures.append(f"model-request-{case}: {proof!r}")
 
+    def model_resolve_cases(location):
+        sid = "ses_model_resolve_main"
+        path = SESSION.format(sid)
+        waiting = f"/api/experimental/session/{sid}/wait"
+        model = {"providerID": "fixture", "id": "scripted", "variant": "default"}
+        routed = {"providerID": "fixture", "id": "hidden-route", "variant": "fast"}
+        alternate = {"providerID": "fixture", "id": "alternate", "variant": "default"}
+
+        def compact(sid, label):
+            path = SESSION.format(sid)
+            mid = "msg_model_route_" + label
+            call(label + "-model-route-compact-receipt", "POST", path + "/compact", {"id": mid}, expect=200)
+            call(label + "-model-route-compact-wait", "POST", f"/api/experimental/session/{sid}/wait", expect=(204, None))
+            history = data(call(label + "-model-route-compact-history", "GET", path + "/message?order=asc", expect=200))
+            return next(row for row in history if row["id"] == mid)
+
+        import_history("model-route-main", sid, sid, model, location, [])
+        offset, trace_offset = len(model_requests), len(hook_requests)
+        call("model-route-tool-prompt", "POST", path + "/prompt", {"id": "msg_model_route_tool", "text": MODEL_RESOLVE_TOOL}, expect=200)
+        call("model-route-tool-wait", "POST", waiting, expect=(204, None))
+        history = data(call("model-route-primary-history", "GET", path + "/message?order=asc", expect=200))
+        detail = data(call("model-route-session-detail", "GET", path, expect=200))
+        scope = urlencode({"location[directory]": str(location)})
+        picker = data(call("model-route-picker-detail", "GET", "/api/model?" + scope, expect=200))
+        visible = {row["id"] for row in picker if row["providerID"] == "fixture"}
+        trace = hook_requests[trace_offset:]
+        proof = checks["model-resolve"] = {
+            "request-models": [request["model"] for request in model_requests[offset:]] == ["routed-wire-model", "alternate"],
+            "recorded-models": [row["model"] for row in history if row["type"] == "assistant"] == [routed, alternate],
+            "saved-model": detail["model"] == model,
+            "hidden-from-picker": "scripted" in visible and "hidden-route" not in visible,
+            "variant-overlay": [row["headers"].get("x-fixture-variant") for row in trace] == ["fast", None] and
+                               [row["headers"]["x-fixture-model"] for row in trace] == ["fixture/hidden-route", "fixture/alternate"],
+        }
+        generated = data(call("model-route-generate", "POST", path + "/generate", {"prompt": "Generate on the routed model."}, expect=200))
+        proof["generate"] = abs(generated["cost"] - 216e-6) < 1e-10 and model_requests[-1]["model"] == "routed-wire-model" and (
+            hook_requests[-1]["headers"].get("x-fixture-variant") == "fast")
+        checkpoint = compact(sid, "manual")
+        proof["compaction"] = checkpoint["status"] == "completed" and checkpoint["model"] == routed and model_requests[-1]["model"] == "routed-wire-model"
+
+        separate = location / "Dedicated compaction model"
+        separate.mkdir()
+        (separate / "opencode.json").write_text(json.dumps({
+            "agents": {"compaction": {"model": {"providerID": "fixture", "model": "alternate", "variant": "default"}}},
+        }))
+        agent_sid = "ses_model_resolve_agent"
+        user = {"id": "msg_model_route_agent_seed", "type": "user", "text": "Choose the compaction agent's model.",
+                "time": {"created": 1_730_000_000_000}}
+        import_history("model-route-agent", agent_sid, agent_sid, model, separate, [user])
+        alternate_checkpoint = compact(agent_sid, "alternate-agent")
+        proof["compaction-agent"] = alternate_checkpoint["status"] == "completed" and alternate_checkpoint["model"] == routed
+
+        offset = len(model_requests)
+        for case, message in (("cross", "Model unavailable: fixture-anthropic/fixture-messages"),
+                              ("unknown", "Model unavailable: fixture/missing-route"),
+                              ("variant", "Variant unavailable for fixture/scripted: missing-variant")):
+            invalid = "ses_model_resolve_" + case
+            import_history("model-route-" + case, invalid, invalid, model, location, [])
+            error = {"_tag": "ServiceUnavailableError", "message": message, "service": "session generation"}
+            call(case + "-model-route-unavailable", "POST", SESSION.format(invalid) + "/generate",
+                 {"prompt": "Reject the plugin's invalid choice."}, expect=(503, error))
+        proof["rejected-before-provider"] = len(model_requests) == offset
+        if not all(proof.values()):
+            failures.append(f"model-resolve: {proof!r}")
+
     held, release, summary_started, summary_release = Event(), Event(), Event(), Event()
     with provider(held, release, summary_started, summary_release) as (config, model_requests, hook_requests):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
@@ -1353,7 +1421,9 @@ def capture(daemon, state, report):
             native_checkpoint_cases(stream)
             endpoint_ciphertext = endpoint_compaction_cases()
             background_compaction_cases(stream)
-            model_request_cases(plugin_compaction_cases(stream))
+            plugin_location = plugin_compaction_cases(stream)
+            model_request_cases(plugin_location)
+            model_resolve_cases(plugin_location)
         with server(daemon, state, workspace, env) as (port, _pid, _ready):
             call("endpoint-restart-generate", "POST", SESSION.format(ENDPOINT_SESSION) + "/generate",
                  {"prompt": "Continue from the stored endpoint checkpoint."}, expect=200)

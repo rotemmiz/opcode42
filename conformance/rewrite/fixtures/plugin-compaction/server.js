@@ -2,7 +2,25 @@ export default {
   id: "opcode42-compaction-fixture",
   async setup(ctx) {
     let requests = 0;
-    const modelRequest = (event) => event.headers["x-session-affinity"].startsWith("ses_model_request_");
+    let primarySelections = 0;
+    const modelRequest = (event) => /^ses_model_(request|resolve)_/.test(event.headers["x-session-affinity"]);
+    await ctx.session.hook("experimental.model.resolve", (event) => {
+      if (!event.sessionID.startsWith("ses_model_resolve_")) return;
+      const { sessionID, kind, agent, model } = event;
+      if (sessionID.endsWith("_cross")) {
+        event.model = { providerID: "fixture-anthropic", id: "fixture-messages" };
+      } else if (sessionID.endsWith("_unknown")) {
+        event.model = { ...model, id: "missing-route" };
+      } else if (sessionID.endsWith("_variant")) {
+        event.model = { ...model, variant: "missing-variant" };
+      } else if (sessionID.endsWith("_agent") && agent !== "compaction") {
+        return;
+      } else if (kind === "primary" && ++primarySelections > 1) {
+        event.model = { providerID: model.providerID, id: "alternate", variant: "default" };
+      } else {
+        event.model = { ...model, id: "hidden-route", variant: "fast" };
+      }
+    }, { providerID: "fixture" });
     await ctx.session.hook("model.request", (event) => {
       if (!modelRequest(event)) return;
       const { headers, agent, model, kind } = event;
@@ -19,7 +37,7 @@ export default {
     }, { providerID: "fixture" });
     await ctx.session.hook("compaction", (event) => {
       const { sessionID, messages, model, system, options, tools } = event;
-      if (sessionID.startsWith("ses_model_request_")) return;
+      if (/^ses_model_(request|resolve)_/.test(sessionID)) return;
       if (sessionID.endsWith("_shape")) {
         const seed = messages.find(({ id }) => id === "msg_plugin_compaction_seed_shape");
         if (seed?.metadata?.fixture !== "shape" || model.id !== "alternate" || !event.agent) {
