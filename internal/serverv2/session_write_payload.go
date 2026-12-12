@@ -164,7 +164,12 @@ func readSessionWritePayload(r *http.Request, operation string) (map[string]any,
 	} else if err != nil {
 		return nil, invalidSessionPayload("", "Expected a valid JSON body")
 	}
-	value, err := jsonschema.UnmarshalJSON(reader)
+	var importWire bytes.Buffer
+	var input io.Reader = reader
+	if operation == "import" {
+		input = io.TeeReader(input, &importWire)
+	}
+	value, err := jsonschema.UnmarshalJSON(input)
 	if err != nil {
 		return nil, invalidSessionPayload("", "Expected a valid JSON body")
 	}
@@ -182,6 +187,11 @@ func readSessionWritePayload(r *http.Request, operation string) (map[string]any,
 		return nil, err
 	}
 	result := projected.(map[string]any)
+	if operation == "import" {
+		if err := retainImportedToolInput(result, importWire.Bytes()); err != nil {
+			return nil, err
+		}
+	}
 	if operation == "persistentPTYUpdate" {
 		// A present null title clears the override; omission leaves it alone.
 		if title, present := value.(map[string]any)["title"]; present && title == nil {

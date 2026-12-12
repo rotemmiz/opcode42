@@ -1,5 +1,46 @@
 package serverv2
 
+import "encoding/json"
+
+// Keep the order of validated tool arguments. A compacted context includes a
+// textual rendering of the stored arguments, where their order is visible.
+func retainImportedToolInput(projected map[string]any, wire []byte) error {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &request); err != nil {
+		return err
+	}
+	var messages []json.RawMessage
+	if err := json.Unmarshal(request["messages"], &messages); err != nil {
+		return err
+	}
+	for i, raw := range projected["messages"].([]any) {
+		message := raw.(map[string]any)
+		if message["type"] != "assistant" {
+			continue
+		}
+		var original map[string]json.RawMessage
+		if err := json.Unmarshal(messages[i], &original); err != nil {
+			return err
+		}
+		var parts []map[string]json.RawMessage
+		if err := json.Unmarshal(original["content"], &parts); err != nil {
+			return err
+		}
+		for j, raw := range message["content"].([]any) {
+			part := raw.(map[string]any)
+			if part["type"] != "tool" {
+				continue
+			}
+			var state map[string]json.RawMessage
+			if err := json.Unmarshal(parts[j]["state"], &state); err != nil {
+				return err
+			}
+			part["state"].(map[string]any)["input"] = state["input"]
+		}
+	}
+	return nil
+}
+
 // normalizeImportedMessage mirrors packages/schema/src/session-legacy.ts at the
 // pinned v2.4.5 revision. Transcripts written before v2.1 carry older names for native data.
 func normalizeImportedMessage(value any) {
