@@ -32,9 +32,10 @@ type ContextWindow struct {
 
 // ContextBoundary selects which completed checkpoints can bound a read.
 type ContextBoundary struct {
-	local    bool
-	provider string
-	model    string
+	local          bool
+	provider       string
+	model          string
+	encryptedState bool
 }
 
 var (
@@ -44,9 +45,9 @@ var (
 	LocalContext = ContextBoundary{local: true}
 )
 
-// ModelContext replays only native checkpoints written by the selected model.
-func ModelContext(providerID, modelID string) ContextBoundary {
-	return ContextBoundary{local: true, provider: providerID, model: modelID}
+// ModelContext replays replacement windows written by the selected model.
+func ModelContext(providerID, modelID string, encryptedState bool) ContextBoundary {
+	return ContextBoundary{local: true, provider: providerID, model: modelID, encryptedState: encryptedState}
 }
 
 const providerCheckpoint = `(json_type(native, '$.native.messages') IS NOT NULL OR json_type(native, '$.providerContext') IS 'object')`
@@ -77,6 +78,10 @@ func ContextInTx(ctx context.Context, tx *sql.Tx, sessionID string, boundary Con
 	var keepID string
 	var replay []llm.ModelMessage
 	var before int64
+	var checkpointProvider string
+	if boundary.encryptedState {
+		checkpointProvider = boundary.provider
+	}
 	for {
 		var native sql.NullString
 		err := tx.QueryRowContext(ctx, `WITH latest AS (
@@ -105,7 +110,7 @@ func ContextInTx(ctx context.Context, tx *sql.Tx, sessionID string, boundary Con
 		if !native.Valid {
 			break
 		}
-		replay, err = decodeNativeWindow([]byte(native.String), boundary.provider)
+		replay, err = DecodeModelMessages([]byte(native.String), checkpointProvider)
 		if err == nil {
 			break
 		}

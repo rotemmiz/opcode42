@@ -16,10 +16,8 @@ import (
 )
 
 func modelContextBoundary(selected v2provider.Selection) transcript.ContextBoundary {
-	if _, ok := selected.Provider.(llm.NativeCompactor); ok {
-		return transcript.ModelContext(selected.ProviderID, selected.ModelID)
-	}
-	return transcript.LocalContext
+	_, native := selected.Provider.(llm.NativeCompactor)
+	return transcript.ModelContext(selected.ProviderID, selected.ModelID, native)
 }
 
 func (turn promptExecution) writeNativeCheckpoint(ctx context.Context, work *compactionRecord, selected v2provider.Selection,
