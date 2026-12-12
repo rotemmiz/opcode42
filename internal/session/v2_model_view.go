@@ -95,6 +95,16 @@ func selectV2Agent(ctx context.Context, tx *sql.Tx, sessionID, agent string) ([]
 
 func recordV2Selection(ctx context.Context, tx *sql.Tx, kind, messageType string, created int64, data V2MutationData) ([]V2MutationEvent, error) {
 	eventID := id.Ascending(id.Event)
+	message, err := v2MutationMessage(eventID, messageType, created, data)
+	if err != nil {
+		return nil, err
+	}
+	return recordV2Projection(ctx, tx, V2MutationEvent{
+		ID: eventID, Type: kind, Created: created, Version: 1, Data: data,
+	}, message)
+}
+
+func v2MutationMessage(eventID, messageType string, created int64, data V2MutationData) (json.RawMessage, error) {
 	record := struct {
 		ID   string           `json:"id"`
 		Type string           `json:"type"`
@@ -102,13 +112,7 @@ func recordV2Selection(ctx context.Context, tx *sql.Tx, kind, messageType string
 		V2MutationData
 	}{"msg_" + eventID[len("evt_"):], messageType, map[string]int64{"created": created}, data}
 	record.SessionID = ""
-	message, err := json.Marshal(record)
-	if err != nil {
-		return nil, err
-	}
-	return recordV2Projection(ctx, tx, V2MutationEvent{
-		ID: eventID, Type: kind, Created: created, Version: 1, Data: data,
-	}, message)
+	return json.Marshal(record)
 }
 
 // ViewV2 advances the viewed marker for an already observed idle timestamp.

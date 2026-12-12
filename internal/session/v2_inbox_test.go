@@ -149,6 +149,12 @@ func TestV2IdleMoveSupersedesOnlyMoveControls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i := range events {
+		if events[i].ID == "" {
+			t.Fatalf("move event missing ID: %+v", events[i])
+		}
+		events[i].ID = ""
+	}
 	assertV2MutationEvents(t, events, []V2MutationEvent{
 		{Type: "session.inbox.cancelled", Sequence: 4, Version: 1, Data: V2MutationData{SessionID: row.ID, InboxID: "msg_move_first"}},
 		{Type: "session.inbox.cancelled", Sequence: 5, Version: 1, Data: V2MutationData{SessionID: row.ID, InboxID: "msg_move_second"}},

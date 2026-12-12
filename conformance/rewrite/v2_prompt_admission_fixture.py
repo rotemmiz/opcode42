@@ -737,7 +737,7 @@ def exercise_moves(daemon, state, report):
             controls = [row for row in request("active-inbox", "GET", path(active, "inbox")) if row["type"] == "move"]
             require([(row["delivery"], row["payload"]) for row in controls] == [("queue", target(queued)), ("steer", target(steered))],
                     f"Wrong pending move controls {controls}")
-            expect_location("still-at-source", active, workspace)
+            source = expect_location("still-at-source", active, workspace)
             model.release(complete=True)
 
             trace = report["move_events"] = []
@@ -780,6 +780,15 @@ def exercise_moves(daemon, state, report):
             require([row["id"] for row in history if row["type"] == "user"] == prompt_ids and
                     sum(row["type"] == "assistant" for row in history) == 4 and
                     not any(row["type"] == "move" for row in history), "Move did not preserve the transcript across restart")
+            expected_history = []
+            previous = {"location": source["location"], "projectID": source["projectID"], "subpath": source.get("subpath", "")}
+            for moved in moves[-2:]:
+                result = {key: value for key, value in moved["data"].items() if key != "sessionID"}
+                expected_history.append({"type": "location-switched", "id": "msg_" + moved["id"].removeprefix("evt_"),
+                                         "time": {"created": moved["created"]}, "previous": previous, **result})
+                previous = result
+            require([row for row in history if row["type"] == "location-switched"] == expected_history,
+                    "Durable move events did not project their source and destination into history")
 
 
 def wait_checks(request, model):

@@ -441,6 +441,7 @@ func modelMessages(history []transcript.Entry, batchSize int, settledOnly bool) 
 			Content  []assistantSpan `json:"content"`
 			Error    *promptFault    `json:"error"`
 			Metadata json.RawMessage `json:"metadata"`
+			Location sessionLocation `json:"location"`
 			Time     struct {
 				Completed json.RawMessage `json:"completed"`
 			} `json:"time"`
@@ -454,7 +455,7 @@ func modelMessages(history []transcript.Entry, batchSize int, settledOnly bool) 
 			} `json:"skills"`
 		}
 		switch entry.Type {
-		case "user", "assistant", "synthetic", "system", "skill":
+		case "user", "assistant", "synthetic", "system", "skill", "location-switched":
 		default:
 			continue
 		}
@@ -474,6 +475,9 @@ func modelMessages(history []transcript.Entry, batchSize int, settledOnly bool) 
 		}
 		msg := llm.ModelMessage{Role: llm.RoleUser}
 		switch entry.Type {
+		case "location-switched":
+			msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText,
+				Text: "The working directory has been changed to " + record.Location.Directory + "."})
 		case "system":
 			var metadata struct {
 				Notice string `json:"notice"`
@@ -512,7 +516,7 @@ func modelMessages(history []transcript.Entry, batchSize int, settledOnly bool) 
 			continue
 		}
 		if len(msg.Content) > 0 {
-			if entry.Type != "system" {
+			if entry.Type != "system" && entry.Type != "location-switched" {
 				lastInput = len(messages)
 			}
 			messages = append(messages, msg)

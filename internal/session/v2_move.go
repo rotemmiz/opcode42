@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/rotemmiz/opcode42/internal/id"
+	"github.com/rotemmiz/opcode42/internal/transcript"
 )
 
 // V2Location identifies a local session directory on the native wire.
@@ -31,11 +34,16 @@ func (s *Store) ApplyV2Move(ctx context.Context, sessionID string, move V2Move, 
 	if err != nil {
 		return nil, err
 	}
+	var previous V2Move
+	if err := tx.QueryRowContext(ctx, `SELECT directory, project_id, COALESCE(path, '') FROM session WHERE id = ?`, sessionID).
+		Scan(&previous.Location.Directory, &previous.ProjectID, &previous.Subpath); err != nil {
+		return nil, err
+	}
 	now := time.Now().UnixMilli()
 	var events []V2MutationEvent
 	add := func(kind, itemID string, target *V2Move) {
 		seq++
-		events = append(events, V2MutationEvent{Type: kind, Created: now, Sequence: seq, Version: 1, Directory: source,
+		events = append(events, V2MutationEvent{ID: id.Ascending(id.Event), Type: kind, Created: now, Sequence: seq, Version: 1, Directory: source,
 			Data: V2MutationData{SessionID: sessionID, InboxID: itemID, V2Move: target}})
 	}
 	if inboxID != "" {
@@ -64,6 +72,16 @@ func (s *Store) ApplyV2Move(ctx context.Context, sessionID string, move V2Move, 
 		}
 	}
 	add("session.moved", "", &move)
+	moved := events[len(events)-1]
+	data := moved.Data
+	data.Previous = previous
+	message, err := v2MutationMessage(moved.ID, "location-switched", now, data)
+	if err != nil {
+		return nil, err
+	}
+	if err := transcript.AppendNativeEvent(ctx, tx, sessionID, message, seq); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE session SET directory = ?, project_id = ?, path = ?, time_updated = ?
 		WHERE id = ?`, move.Location.Directory, move.ProjectID, move.Subpath, now, sessionID); err != nil {
 		return nil, err
