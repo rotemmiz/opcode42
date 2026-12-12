@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare three native V2 catalog detail routes with OpenCode 2.4.5."""
+"""Compare native V2 catalog details and local skills with OpenCode 2.4.5."""
 
 import argparse
 import http.client
@@ -26,6 +26,8 @@ PACKAGE = "@opencode/ai/providers/openai-compatible"
 SETTINGS = {"baseURL": "http://127.0.0.1:1/v1", "apiKey": "dummy-local-key", "timeout": 1250}
 AGENT_REQUEST = {"headers": {"x-agent": "fixture"}, "body": {"configured": True}}
 EMPTY_REQUEST = {"settings": {}, "headers": {}, "body": {}}
+SKILL = "/api/skill"
+SKILL_FILE = "/api/experimental/skill"
 
 
 def rule(action, resource, effect):
@@ -57,6 +59,90 @@ def unix_shells(search_path):
         rows.append({"path": file, "name": name if shutil.which(name, path=search_path) else file,
                      "acceptable": name not in ("fish", "nu")})
     return rows
+
+
+def check_local_skills(port, directory, check):
+    def write(path, content):
+        file = directory / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content)
+        return str(file)
+
+    def skill(ident, path, content, **fields):
+        return {"id": ident, "name": ident, "path": str(path), "content": content, **fields}
+
+    def json_catalog(rows):
+        return response({"location": {"directory": str(directory)}, "data": rows})
+
+    def local_catalog(reply):
+        if reply.get("status") != 200:
+            return reply
+        body = reply["body"]
+        rows = [row for row in body["data"] if not row["path"].startswith("skill://")]
+        return {**reply, "body": {**body, "data": rows}}
+
+    def wait_for_catalog(label, rows):
+        expected = json_catalog(rows)
+        deadline = time.monotonic() + 8
+        while True:
+            reply = local_catalog(request(port, listed, BASIC))
+            if difference(reply, expected) is None or time.monotonic() >= deadline:
+                check(label, listed, expected, actual=reply)
+                return
+            time.sleep(0.08)
+
+    def check_file(label, skill_id, file, expected):
+        check(label, scoped(f"{SKILL_FILE}/{quote(skill_id, safe='')}/file/{file}", directory), expected)
+
+    def file_body(content):
+        return {"status": 200, "media_type": "application/octet-stream", "body": content}
+
+    manifest = ".opencode/skills/demo/SKILL.md"
+    content = "\n  Default plural\n"
+    write(".claude/skills/demo/SKILL.md", "Legacy duplicate ID\n")
+    demo = skill("demo", write(manifest, "---\nname: Duplicate\nmetadata: {opencode/autoinvoke: off}\n---\n" + content),
+                 content, name="Duplicate", autoinvoke=False)
+    write(".opencode/skills/demo/nested/SKILL.md", "Ignored under a manifest\n")
+    write(".opencode/skills/demo/extra.txt", "Local ancillary file\n")
+    write(".opencode/skills/.hidden/SKILL.md", "Ignored dot directory\n")
+    soft = skill("soft", write(".opencode/skill/soft/SKILL.md", "---\nname: Duplicate\n---\nSingular\n"),
+                 "Singular\n", name="Duplicate")
+    loose = skill("single λ", write(".opencode/skills/single λ.md", "Standalone\n"), "Standalone\n")
+    manual = skill("manual", write("extras/manual.md", "---\ndisable-model-invocation: true\n---\nManual\n"),
+                   "Manual\n", autoinvoke=False)
+    alternate = skill("alternate", write("second/alternate.md", "Second source\n"), "Second source\n")
+    listed = scoped(SKILL, directory)
+    defaults = [demo, soft, loose]
+
+    check("skill-auth-first", listed, AUTH_REQUIRED, None)
+    check("skill-scalar-location", SKILL + "?location=invalid", response({
+        "_tag": "InvalidRequestError", "message": 'Expected object\n  at ["location"]', "kind": "Query",
+    }, 400))
+    check("skill-cold", listed, json_catalog([]))
+    wait_for_catalog("skill-defaults", defaults)
+    write("opencode.json", json.dumps({"skills": ["extras"]}))
+    wait_for_catalog("skill-source-added", [*defaults, manual])
+
+    check_file("skill-manifest", "demo", "SKILL.md", file_body(content))
+    check_file("skill-standalone-manifest", "single λ", "SKILL.md", file_body("Standalone\n"))
+    check_file("skill-missing", "missing", "SKILL.md", response({
+        "_tag": "SkillNotFoundError", "skill": "missing", "message": "Skill not found: missing",
+    }, 404))
+    for label, file in (("skill-unregistered-file", "extra.txt"), ("skill-empty-file", "")):
+        check_file(label, "demo", file, response({
+            "_tag": "FileNotFoundError", "path": file, "message": "File not found: " + file,
+        }, 404))
+
+    edited = skill("demo", write(manifest, "Edited\n"), "Edited\n")
+    defaults[0] = edited
+    wait_for_catalog("skill-edited", [*defaults, manual])
+    check_file("skill-edited-manifest", "demo", "SKILL.md", file_body("Edited\n"))
+    write("opencode.json", json.dumps({"skills": ["second"]}))
+    wait_for_catalog("skill-source-replaced", [*defaults, alternate])
+    evicted = request(port, scoped("/api/debug/location", directory), BASIC, method="DELETE")
+    check("skill-evicted", "/api/debug/location", {"status": 204, "media_type": None}, actual=evicted)
+    check("skill-cold-after-eviction", listed, json_catalog([]))
+    wait_for_catalog("skill-rewarmed", [*defaults, alternate])
 
 
 def collect(daemon, state, report):
@@ -107,8 +193,9 @@ def collect(daemon, state, report):
     checked, observed, failures = {}, {}, []
     report.update(checked=checked, http=observed, expectation_failures=failures)
 
-    def check(label, path, expected, auth=BASIC):
-        actual = request(port, path, auth)
+    def check(label, path, expected, auth=BASIC, *, actual=None):
+        if actual is None:
+            actual = request(port, path, auth)
         observed[label] = {"path": path, **actual}
         checked[label] = actual
         if (problem := difference(actual, expected)) is not None:
@@ -215,6 +302,9 @@ def collect(daemon, state, report):
         checked["direct-shell-exit"] = info.get("exit")
         if info.get("exit") != 91:
             failures.append("configured shell did not return its fixture exit code")
+        skill_directory = state / "skill fixture λ"
+        initialize_repository(skill_directory, env)
+        check_local_skills(port, skill_directory, check)
 
 
 def main():
