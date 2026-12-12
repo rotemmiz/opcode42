@@ -21,6 +21,7 @@ from v2_event_bootstrap_fixture import EVENT_ID, Stream
 from v2_mcp_fixture import ECHO, MCP, RESOURCES, STATUS, scoped
 from v2_session_reads_fixture import AUTH_REQUIRED, BASIC, difference, response
 from v2_session_write_fixture import post
+from v2_skill_mcp_fixture import retained_mcp_skills
 
 
 EXPERIMENTAL = "/api/experimental/mcp/"
@@ -79,6 +80,10 @@ def collect(daemon, state, report):
         checked[label] = actual
         if (problem := difference(actual, expected)) is not None:
             failures.append(f"{label}: {problem}")
+
+    retained = state / "MCP retained skill λ"
+    initialize_repository(retained, env)
+    skill_outage, skill_restart = retained_mcp_skills(retained, check)
 
     def call(label, method, name, body=None, *, path=None, auth=BASIC):
         route = path or scoped(EXPERIMENTAL + name, target)
@@ -213,11 +218,13 @@ def collect(daemon, state, report):
         events("delete", "configured", RESOURCES, STATUS)
         check("delete-again", call("delete-again", "DELETE", "configured"), missing("configured"))
         check("file-before-restart", config_file.read_text(), original)
+        skill_outage(port)
 
     with server(daemon, state, workspace, env) as (port, _, _):
         inventory("after-restart", configured="connected")
         children("after-restart", configured=2, replacement=1, dynamic=3)
         check("file-after-restart", config_file.read_text(), original)
+        skill_restart(port)
 
 
 def main():

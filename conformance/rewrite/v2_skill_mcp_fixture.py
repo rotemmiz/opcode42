@@ -12,13 +12,14 @@ from urllib.parse import quote
 from v2_bootstrap_fixture import HOST, request
 from v2_mcp_fixture import scoped
 from v2_session_reads_fixture import BASIC, difference, response
+from v2_session_write_fixture import post
 
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "mcp-skills.py"
 EXTENSION = "io.modelcontextprotocol/skills"
 
 
-def check_mcp_skills(port, directory, check):
+def skill_fixture(directory):
     behavior, trace = directory / "skill-behavior.json", directory / "skill-requests.jsonl"
     behavior.write_text("{}")
     settings = {
@@ -28,30 +29,50 @@ def check_mcp_skills(port, directory, check):
     }
     config = directory / "opencode.json"
     config.write_text(json.dumps(settings))
-    listed = scoped("/api/skill", directory)
+    return behavior, trace, config, settings
 
-    def skill(ident, content=""):
-        return {"id": ident, "name": ident, "description": "Preview deployment",
-                "path": f"skill://{ident}/SKILL.md", "content": content}
+
+def skill(ident, content=""):
+    return {"id": ident, "name": ident, "description": "Preview deployment",
+            "path": f"skill://{ident}/SKILL.md", "content": content}
+
+
+def skill_file(directory, name, ident="team:deploy"):
+    return scoped(f"/api/experimental/skill/{quote(ident, safe='')}/file/{name}", directory)
+
+
+def mcp_catalog(port, directory):
+    actual = request(port, scoped("/api/skill", directory), BASIC)
+    if actual["status"] == 200:
+        body = actual["body"]
+        actual["body"] = {**body, "data": [row for row in body["data"] if row["id"].startswith("team:")]}
+    return actual
+
+
+def until(read, done):
+    deadline = time.monotonic() + 8
+    while True:
+        value = read()
+        if done(value) or time.monotonic() >= deadline:
+            return value
+        time.sleep(0.08)
+
+
+def octets(text):
+    return {"status": 200, "media_type": "application/octet-stream", "body": text}
+
+
+def check_mcp_skills(port, directory, check):
+    behavior, trace, config, settings = skill_fixture(directory)
+    listed = scoped("/api/skill", directory)
 
     def catalog(label, rows):
         expected = response({"location": {"directory": str(directory)}, "data": rows})
-        deadline = time.monotonic() + 8
-        while True:
-            actual = request(port, listed, BASIC)
-            if actual["status"] == 200:
-                body = actual["body"]
-                actual["body"] = {**body, "data": [row for row in body["data"] if row["id"].startswith("team:")]}
-            if difference(actual, expected) is None or time.monotonic() >= deadline:
-                check("mcp-skill-" + label, listed, expected, actual=actual)
-                return
-            time.sleep(0.08)
+        actual = until(lambda: mcp_catalog(port, directory), lambda reply: difference(reply, expected) is None)
+        check("mcp-skill-" + label, listed, expected, actual=actual)
 
     def file(name, ident="team:deploy"):
-        return scoped(f"/api/experimental/skill/{quote(ident, safe='')}/file/{name}", directory)
-
-    def octets(text):
-        return {"status": 200, "media_type": "application/octet-stream", "body": text}
+        return skill_file(directory, name, ident)
 
     def calls(method):
         return [row for line in trace.read_text().splitlines() if (row := json.loads(line))["method"] == method]
@@ -120,3 +141,80 @@ def check_mcp_skills(port, directory, check):
     latest = calls("initialize")[-1]["params"]["capabilities"].get("extensions", {})
     observed("disabled-extension", str(trace), False, EXTENSION in latest)
     catalog("disabled-catalog", [])
+
+
+def retained_mcp_skills(directory, check):
+    behavior, trace, config, settings = skill_fixture(directory)
+    server = settings["mcp"]["servers"]["team"]
+    server["timeout"] = {"startup": 2000, "execution": 3000}
+    config.write_text(json.dumps(settings))
+    connect = scoped("/api/experimental/mcp/team/connect", directory)
+    listing = scoped("/api/mcp", directory)
+    manifest = skill_file(directory, "SKILL.md")
+    notes = skill_file(directory, "notes.txt")
+    ok = {"status": 204, "media_type": None}
+
+    def catalog(port, label, rows):
+        expected = response({"location": {"directory": str(directory)}, "data": rows})
+        actual = until(lambda: mcp_catalog(port, directory), lambda reply: difference(reply, expected) is None)
+        check("retained-skill-" + label, actual, expected)
+
+    def status(port, label, expected):
+        def current():
+            return [row["status"]["status"] for row in request(port, listing, BASIC)["body"]["data"]
+                    if row["name"] == "team"]
+
+        check("retained-skill-" + label + "-status", until(current, lambda value: value == [expected]), [expected])
+
+    def cold_file(name):
+        return response({
+            "_tag": "SkillLoadError", "skill": "team:deploy",
+            "message": f'Failed to load {name} of skill team:deploy: MCP server "team" lost its connection: '
+                       "Fixture skill server is offline. It reconnects on the next call; try again shortly.",
+        }, 502)
+
+    def pids(method):
+        return [row["pid"] for line in trace.read_text().splitlines() if (row := json.loads(line))["method"] == method]
+
+    def outage(port):
+        catalog(port, "initial", [skill("team:deploy")])
+        check("retained-skill-read-initial", request(port, manifest, BASIC), octets("# Deploy\n"))
+        behavior.write_text('{"offline":true}')
+        check("retained-skill-reconnect-offline", post(port, connect, None, BASIC), ok)
+        status(port, "offline", "failed")
+        catalog(port, "offline", [skill("team:deploy", "# Deploy\n")])
+        check("retained-skill-cached-file", request(port, manifest, BASIC), octets("# Deploy\n"))
+        check("retained-skill-unread-file", request(port, notes, BASIC), cold_file("notes.txt"))
+
+    def reopen(port):
+        status(port, "restart", "failed")
+        catalog(port, "restart", [skill("team:deploy")])
+        check("retained-skill-restart-unread", request(port, manifest, BASIC), cold_file("SKILL.md"))
+        behavior.write_text("{}")
+        recovered = until(lambda: request(port, manifest, BASIC), lambda reply: reply["status"] == 200)
+        check("retained-skill-resume-on-read", recovered, octets("# Deploy\n"))
+        status(port, "recovered", "connected")
+        previous = pids("initialize")[-1]
+        behavior.write_text(json.dumps({"terminate": previous}))
+        check("retained-skill-process-exit", previous in until(lambda: pids("fixture/exit"), bool), True)
+        recovered = until(lambda: request(port, notes, BASIC), lambda reply: reply["status"] == 200)
+        check("retained-skill-resume-after-exit", recovered, octets("Deployment notes\n"))
+        check("retained-skill-replacement-process", pids("initialize")[-1] != previous, True)
+        behavior.write_text('{"catalog":"duplicates"}')
+        check("retained-skill-reconnect-with-new-list", post(port, connect, None, BASIC), ok)
+        catalog(port, "replacement", [skill("team:billing.deploy"), skill("team:support.deploy")])
+
+        debug = scoped("/api/debug/location", directory)
+        check("retained-skill-evict", request(port, debug, BASIC, method="DELETE"), ok)
+        behavior.write_text('{"offline":true}')
+        server["environment"] = {"CATALOG_PROFILE": "alternate"}
+        config.write_text(json.dumps(settings))
+        status(port, "changed-config", "failed")
+        catalog(port, "changed-config", [])
+        check("retained-skill-changed-config-file", request(
+            port, skill_file(directory, "SKILL.md", "team:billing.deploy"), BASIC,
+        ), response({
+            "_tag": "SkillNotFoundError", "skill": "team:billing.deploy", "message": "Skill not found: team:billing.deploy",
+        }, 404))
+
+    return outage, reopen

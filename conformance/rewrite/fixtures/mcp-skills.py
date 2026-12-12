@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -21,6 +22,11 @@ def send(message):
         print(json.dumps(message), flush=True)
 
 
+def record(method, params=None):
+    with output, trace.open("a") as log:
+        log.write(json.dumps({"method": method, "params": params or {}, "pid": os.getpid()}) + "\n")
+
+
 def resources(directory):
     return [{"uri": directory + name, "size": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
             for name, data in files.items()]
@@ -30,7 +36,11 @@ def changed():
     seen = 0
     while True:
         try:
-            stamp = json.loads(state.read_text()).get("publish", 0)
+            settings = json.loads(state.read_text())
+            stamp = settings.get("publish", 0)
+            if settings.get("terminate") == os.getpid():
+                record("fixture/exit")
+                os._exit(19)
         except (OSError, ValueError):
             stamp = seen
         if stamp != seen:
@@ -41,6 +51,8 @@ def changed():
 
 def result(method, params):
     if method == "initialize":
+        if json.loads(state.read_text()).get("offline"):
+            raise RuntimeError("Fixture skill server is offline")
         return {
             "protocolVersion": "2025-11-25",
             "serverInfo": {"name": "skill-fixture", "version": "1.0", "title": "Skill fixture"},
@@ -81,8 +93,7 @@ for line in sys.stdin:
     request = json.loads(line)
     if "id" not in request:
         continue
-    with trace.open("a") as log:
-        log.write(json.dumps({"method": request["method"], "params": request.get("params", {})}) + "\n")
+    record(request["method"], request.get("params"))
     response = {"jsonrpc": "2.0", "id": request["id"]}
     try:
         response["result"] = result(request["method"], request.get("params", {}))

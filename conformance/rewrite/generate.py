@@ -63,13 +63,14 @@ CANDIDATE_FIXTURES = {
         "experimental.session.instructions.entry.list experimental.session.instructions.entry.put "
         "experimental.session.instructions.entry.remove"
     ),
-    "v2_plugin_fixture.py": "plugin.list rpc.call",
+    "v2_plugin_fixture.py": "plugin.list rpc.call skill.list experimental.skill.file",
     "v2_mcp_fixture.py": "mcp.list mcp.resource.catalog",
     "v2_mcp_lifecycle_fixture.py": (
-        "experimental.mcp.add experimental.mcp.remove experimental.mcp.connect experimental.mcp.disconnect"
+        "experimental.mcp.add experimental.mcp.remove experimental.mcp.connect experimental.mcp.disconnect "
+        "skill.list experimental.skill.file"
     ),
     "v2_config_fixture.py": "config.get experimental.config.update",
-    "v2_catalog_details_fixture.py": "config.shells agent.get provider.get",
+    "v2_catalog_details_fixture.py": "config.shells agent.get provider.get skill.list experimental.skill.file",
     "v2_location_lifecycle_fixture.py": "debug.location.list debug.location.evict location.reload",
     "v2_event_bootstrap_fixture.py": "event.subscribe session.update session.remove",
     "v2_prompt_admission_fixture.py": (

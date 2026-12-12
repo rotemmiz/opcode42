@@ -93,7 +93,7 @@ v2.4.5	experimental.persistentPty.list	GET	/api/experimental/session/{sessionID}
 v2.4.5	experimental.persistentPty.create	POST	/api/experimental/session/{sessionID}/terminal	Terminal	experimental	200,400,401,503		fixtures/v2-persistent-restart-v2.4.5.json	v2_persistent_pty_fixture.py	v2-native-opt-in
 v2.4.5	experimental.persistentPty.read	GET	/api/experimental/session/{sessionID}/terminal/read	Terminal	experimental	200,400,401,503			v2_persistent_pty_fixture.py	v2-native-opt-in
 v2.4.5	experimental.session.wait	POST	/api/experimental/session/{sessionID}/wait	Sessions	experimental	204,400,401,404,503			v2_prompt_admission_fixture.py	v2-native-opt-in
-v2.4.5	experimental.skill.file	GET	/api/experimental/skill/{skillID}/file/*	Tools	experimental	200,400,401,404,502				v2-listener-pending
+v2.4.5	experimental.skill.file	GET	/api/experimental/skill/{skillID}/file/*	Tools	experimental	200,400,401,404,502			v2_catalog_details_fixture.py,v2_mcp_lifecycle_fixture.py,v2_plugin_fixture.py	v2-native-opt-in
 v2.4.5	experimental.space.reset	POST	/api/experimental/space/reset	Extended services	experimental	204,400,401				v2-listener-pending
 v2.4.5	experimental.space.subscribe	POST	/api/experimental/space/subscribe	Extended services	experimental	204,400,401				v2-listener-pending
 v2.4.5	experimental.space.sync	POST	/api/experimental/space/sync	Extended services	experimental	200,400,401				v2-listener-pending
@@ -190,7 +190,7 @@ v2.4.5	shell.create	POST	/api/shell	Terminal	standard	200,400,401,404,503			v2_s
 v2.4.5	shell.remove	DELETE	/api/shell/{id}	Terminal	standard	204,400,401,404			v2_shell_fixture.py	v2-native-opt-in
 v2.4.5	shell.get	GET	/api/shell/{id}	Terminal	standard	200,400,401,404			v2_shell_fixture.py	v2-native-opt-in
 v2.4.5	shell.output	GET	/api/shell/{id}/output	Terminal	standard	200,400,401,404			v2_shell_fixture.py	v2-native-opt-in
-v2.4.5	skill.list	GET	/api/skill	Tools	standard	200,400,401,404				v2-listener-pending
+v2.4.5	skill.list	GET	/api/skill	Tools	standard	200,400,401,404			v2_catalog_details_fixture.py,v2_mcp_lifecycle_fixture.py,v2_plugin_fixture.py	v2-native-opt-in
 v2.4.5	vcs.get	GET	/api/vcs	Workspace	standard	200,400,401,404			v2_vcs_metadata_fixture.py	v2-native-opt-in
 v2.4.5	vcs.base	GET	/api/vcs/base	Workspace	standard	200,400,401,404,503			v2_vcs_metadata_fixture.py	v2-native-opt-in
 v2.4.5	vcs.branch.list	GET	/api/vcs/branch	Workspace	standard	200,400,401,404			v2_vcs_metadata_fixture.py	v2-native-opt-in

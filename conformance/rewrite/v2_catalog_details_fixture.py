@@ -74,6 +74,10 @@ def check_skills(port, directory, check):
     def skill(ident, path, content, **fields):
         return {"id": ident, "name": ident, "path": str(path), "content": content, **fields}
 
+    def configure_sources(sources):
+        staging = Path(write("opencode.next", json.dumps({"skills": sources})))
+        staging.replace(directory / "opencode.json")
+
     def json_catalog(rows):
         return response({"location": {"directory": str(directory)}, "data": rows})
 
@@ -118,13 +122,22 @@ def check_skills(port, directory, check):
     manual = skill("manual", write("extras/manual.md", "---\ndisable-model-invocation: true\n---\nManual\n"),
                    "Manual\n", autoinvoke=False)
     alternate = skill("alternate", write("second/alternate.md", "Second source\n"), "Second source\n")
+    configure_sources([])
     listed = scoped(SKILL, directory)
     defaults = [demo, soft, loose]
 
-    check("skill-auth-first", listed, AUTH_REQUIRED, None)
-    check("skill-scalar-location", SKILL + "?location=invalid", response({
+    invalid_location = response({
         "_tag": "InvalidRequestError", "message": 'Expected object\n  at ["location"]', "kind": "Query",
-    }, 400))
+    }, 400)
+    missing = directory / "missing skill location"
+    missing_location = response({
+        "_tag": "LocationNotFoundError", "location": {"directory": str(missing)},
+        "message": f"Location not found: {missing}",
+    }, 404)
+    for label, endpoint in (("skill", SKILL), ("skill-file", f"{SKILL_FILE}/demo/file/SKILL.md")):
+        check(label + "-auth-first", scoped(endpoint, missing), AUTH_REQUIRED, None)
+        check(label + "-scalar-location", endpoint + "?location=invalid", invalid_location)
+        check(label + "-missing-location", scoped(endpoint, missing), missing_location)
     check("skill-cold", listed, json_catalog([]))
     wait_for_catalog("skill-defaults", defaults)
     builtin_ids = ["opencode", "report", "browser"]
@@ -153,7 +166,7 @@ def check_skills(port, directory, check):
     check_file("skill-release-extra-file", "opencode", "api.md", response({
         "_tag": "FileNotFoundError", "path": "api.md", "message": "File not found: api.md",
     }, 404))
-    write("opencode.json", json.dumps({"skills": ["extras"]}))
+    configure_sources(["extras"])
     wait_for_catalog("skill-source-added", [*defaults, manual])
 
     check_file("skill-manifest", "demo", "SKILL.md", file_body(content))
@@ -170,7 +183,7 @@ def check_skills(port, directory, check):
     defaults[0] = edited
     wait_for_catalog("skill-edited", [*defaults, manual])
     check_file("skill-edited-manifest", "demo", "SKILL.md", file_body("Edited\n"))
-    write("opencode.json", json.dumps({"skills": ["second"]}))
+    configure_sources(["second"])
     wait_for_catalog("skill-source-replaced", [*defaults, alternate])
     evicted = request(port, scoped("/api/debug/location", directory), BASIC, method="DELETE")
     check("skill-evicted", "/api/debug/location", {"status": 204, "media_type": None}, actual=evicted)
