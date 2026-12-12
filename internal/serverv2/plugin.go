@@ -29,6 +29,7 @@ type pluginRoutes struct {
 	cwd    string
 	inbox  promptInbox
 	events *eventFeed
+	config *configRoutes
 	codecs sync.Map
 }
 
@@ -51,8 +52,19 @@ func (routes *pluginRoutes) location(w http.ResponseWriter, r *http.Request) (se
 	return nativeWorkspaceLocation(w, r, routes.cwd)
 }
 
-func (routes *pluginRoutes) changed(directory string) func() {
-	return func() { routes.events.publishVolatile("plugin.updated", directory, struct{}{}) }
+func (routes *pluginRoutes) callbacks(directory string) pluginbridge.V2PluginCallbacks {
+	return pluginbridge.V2PluginCallbacks{
+		Prompt: routes.inbox.pluginPrompt,
+		Ready: func() {
+			routes.events.publishVolatile("plugin.updated", directory, struct{}{})
+			routes.config.changed()
+		},
+		ReadSkills: func() (any, error) {
+			skills, err := routes.config.skills(directory)
+			return scopedCatalog{sessionLocation{Directory: directory}, skills}, err
+		},
+		SkillsChanged: func() { routes.config.pluginSkillsChanged(directory) },
+	}
 }
 
 func (routes *pluginRoutes) rpc(w http.ResponseWriter, r *http.Request) {

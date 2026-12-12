@@ -20,13 +20,13 @@ var reportSkill string
 //go:embed skills/browser.md
 var browserSkill string
 
-func builtinSkills(version string, entries []config.Entry) []resource.V2Skill {
+func builtinSkills(version string, entries []config.Entry) (core, browser []resource.V2Skill) {
 	builtin := func(id, name, description, content string) resource.V2Skill {
 		return resource.V2Skill{
 			ID: id, Name: name, Description: &description, Path: "skill://" + id + "/SKILL.md", Content: content,
 		}
 	}
-	return []resource.V2Skill{
+	core = []resource.V2Skill{
 		builtin("opencode", "OpenCode",
 			"Use this skill for any question about OpenCode itself, including how OpenCode works, using or configuring it, "+
 				"migrating from V1 to V2, troubleshooting it, developing plugins or integrations, using the OpenCode SDK, "+
@@ -38,11 +38,14 @@ func builtinSkills(version string, entries []config.Entry) []resource.V2Skill {
 			"Use when the user wants to report an opencode issue or bug. Collect standard diagnostics, "+
 				"add user-specific reproduction context, and publish the issue with GitHub CLI.",
 			reportSkill+reportSkillDiagnostics(version, entries)),
+	}
+	browser = []resource.V2Skill{
 		builtin("browser", "Browser",
 			"Use the in-app browser: open and read pages, click and fill forms, take screenshots, "+
 				"check console and network logs, and profile performance and memory. Load it before your first browser tool call.",
 			browserSkill),
 	}
+	return core, browser
 }
 
 func reportSkillDiagnostics(version string, entries []config.Entry) string {

@@ -18,6 +18,12 @@ type remoteSkillLocation struct {
 	roots  []string
 }
 
+type skillLayers struct {
+	core    []resource.V2Skill
+	browser []resource.V2Skill
+	local   []resource.V2Skill
+}
+
 func (routes *configRoutes) skills(directory string) ([]resource.V2Skill, error) {
 	scope, err := routes.location(directory)
 	if err != nil {
@@ -29,14 +35,19 @@ func (routes *configRoutes) skills(directory string) ([]resource.V2Skill, error)
 	}
 	empty := []resource.V2Skill{}
 	if scope.skills.CompareAndSwap(nil, &empty) {
+		if plugins := routes.plugins; plugins != nil && plugins.host != nil {
+			if err := plugins.host.Start(directory, plugins.callbacks(directory)); err != nil {
+				routes.changed()
+				return nil, err
+			}
+		}
 		routes.changed()
 	}
 	return empty, nil
 }
 
 func (routes *configRoutes) reloadSkills(directory string, scope *configLocation, entries []config.Entry) {
-	previous := scope.skills.Load()
-	if previous == nil {
+	if scope.skills.Load() == nil {
 		return
 	}
 	roots := routes.skillRoots(directory, scope, entries)
@@ -44,7 +55,7 @@ func (routes *configRoutes) reloadSkills(directory string, scope *configLocation
 		return
 	}
 	var watch configWatchSet
-	skills := resource.LoadV2Skills(roots, builtinSkills(routes.version, entries), func(path string) {
+	local := resource.LoadV2Skills(roots, func(path string) {
 		if routes.watcher == nil {
 			return
 		}
@@ -55,6 +66,42 @@ func (routes *configRoutes) reloadSkills(directory string, scope *configLocation
 	})
 	routes.releaseWatches(scope.skillWatch)
 	scope.skillWatch = watch
+	core, browser := builtinSkills(routes.version, entries)
+	scope.skillLayers = &skillLayers{core: core, browser: browser, local: local}
+	routes.publishSkills(directory, scope)
+}
+
+func (routes *configRoutes) pluginSkillsChanged(directory string) {
+	routes.mu.Lock()
+	scope := routes.scopes[directory]
+	routes.mu.Unlock()
+	if scope == nil {
+		return
+	}
+	scope.reload.Lock()
+	defer scope.reload.Unlock()
+	if scope.skillLayers != nil && scope.ctx.Err() == nil {
+		routes.publishSkills(directory, scope)
+	}
+}
+
+func (routes *configRoutes) publishSkills(directory string, scope *configLocation) {
+	layers := scope.skillLayers
+	// The pinned daemon installs the core skills before configured plugins,
+	// then adds the browser skill and discovers filesystem sources.
+	skills := layers.core
+	if plugins := routes.plugins; plugins != nil && plugins.host != nil {
+		for _, plugin := range plugins.host.Current(directory) {
+			updated, err := plugin.ApplySkills(scope.ctx, skills)
+			if err != nil {
+				slog.Warn("apply V2 plugin skills", "error", err)
+				continue
+			}
+			skills = updated
+		}
+	}
+	skills = resource.MergeV2Skills(skills, layers.browser, layers.local)
+	previous := scope.skills.Load()
 	if !reflect.DeepEqual(*previous, skills) {
 		scope.skills.Store(&skills)
 		routes.runtime.events.publishVolatile("skill.updated", directory, struct{}{})

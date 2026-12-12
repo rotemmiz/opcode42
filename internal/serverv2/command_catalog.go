@@ -36,7 +36,7 @@ func (routes catalogRoutes) commands(w http.ResponseWriter, r *http.Request) {
 		items = append(items, v2CommandInfo{command.Name, command.description})
 	}
 	if plugins := routes.plugins; plugins != nil && plugins.host != nil {
-		if err := plugins.host.Start(directory, plugins.inbox.pluginPrompt, plugins.changed(directory)); err != nil {
+		if err := plugins.host.Start(directory, plugins.callbacks(directory)); err != nil {
 			writeUnexpected(w, r, err)
 			return
 		}

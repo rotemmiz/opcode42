@@ -22,6 +22,7 @@ type configRoutes struct {
 	cwd     string
 	version string
 	runtime *nativeMCP
+	plugins *pluginRoutes
 	puller  *resource.V2SkillPuller
 	pulls   sync.WaitGroup
 
@@ -43,6 +44,7 @@ type configLocation struct {
 	cancel       context.CancelFunc
 	entries      atomic.Pointer[[]config.Entry]
 	skills       atomic.Pointer[[]resource.V2Skill]
+	skillLayers  *skillLayers
 	configWatch  configWatchSet
 	skillWatch   configWatchSet
 	skillSources []resource.V2SkillSource

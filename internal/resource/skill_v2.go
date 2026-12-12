@@ -29,20 +29,26 @@ type V2SkillSource struct {
 	Remote bool
 }
 
-// LoadV2Skills overlays the discovered folders on the built-in
-// catalog. Observing a directory before reading it covers concurrent edits.
-func LoadV2Skills(roots []string, builtins []V2Skill, observeDirectory func(string)) []V2Skill {
-	skills := append([]V2Skill{}, builtins...)
-	positions := make(map[string]int, len(builtins))
-	for i, skill := range skills {
-		positions[skill.ID] = i
-	}
+// LoadV2Skills reads the discovered folders in registration order.
+// Observing a directory before reading it covers concurrent edits.
+func LoadV2Skills(roots []string, observeDirectory func(string)) []V2Skill {
+	var skills []V2Skill
 	for _, root := range roots {
 		for _, path := range v2SkillFiles(root, observeDirectory) {
-			skill, ok := readV2Skill(root, path)
-			if !ok {
-				continue
+			if skill, ok := readV2Skill(root, path); ok {
+				skills = append(skills, skill)
 			}
+		}
+	}
+	return skills
+}
+
+// MergeV2Skills replaces repeated IDs while preserving their first position.
+func MergeV2Skills(layers ...[]V2Skill) []V2Skill {
+	skills := []V2Skill{}
+	positions := map[string]int{}
+	for _, layer := range layers {
+		for _, skill := range layer {
 			if i, ok := positions[skill.ID]; ok {
 				skills[i] = skill
 			} else {

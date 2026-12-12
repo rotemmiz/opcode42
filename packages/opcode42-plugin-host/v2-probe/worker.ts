@@ -13,6 +13,21 @@ const pending = new Map<number, { resolve: (value: any) => void; reject: (error:
 const worktreeCalls = new Map<number, AbortController>()
 const maxFrameBytes = 64 << 20
 const commandOwner = new AsyncLocalStorage<unknown>()
+type SkillInfo = {
+  id: string
+  name: string
+  description?: string
+  autoinvoke?: boolean
+  path: string
+  content: string
+}
+type SkillEditor = {
+  list: () => readonly SkillInfo[]
+  get: (id: string) => SkillInfo | undefined
+  add: (skill: SkillInfo) => void
+  update: (id: string, update: (skill: SkillInfo) => void) => void
+  remove: (id: string) => void
+}
 let nextID = 0
 let cleanup: (() => unknown) | undefined
 let pluginID: string | undefined
@@ -65,6 +80,27 @@ async function activate(params: { directory: string; name?: string; options: unk
     handlers.set(name, execute)
   }
   const operation = (name: string) => (...args: unknown[]) => callback(name, { pluginID: plugin.id, args })
+  const skillTransforms = new Set<{ apply: (editor: SkillEditor) => void }>()
+  const skillChanged = async () => {
+    if (pluginID) await callback("skill.changed", null)
+  }
+  handlers.set("skill.apply", (input: SkillInfo[]) => {
+    const skills = new Map(input.map((skill) => [skill.id, skill]))
+    const editor: SkillEditor = {
+      list: () => [...skills.values()],
+      get: (id) => skills.get(id),
+      add: (skill) => { skills.set(skill.id, { ...skill }) },
+      update: (id, update) => {
+        const skill = skills.get(id)
+        if (!skill) return
+        update(skill)
+        skill.id = id
+      },
+      remove: (id) => { skills.delete(id) },
+    }
+    for (const { apply } of skillTransforms) apply(editor)
+    return editor.list()
+  })
   try {
     cleanup = await plugin.setup({
       options: params.options,
@@ -99,6 +135,20 @@ async function activate(params: { directory: string; name?: string; options: unk
           },
         }),
       },
+      skill: {
+        list: () => callback("skill.list", null),
+        async transform(apply: (editor: SkillEditor) => void) {
+          const registration = { apply }
+          skillTransforms.add(registration)
+          await skillChanged()
+          return {
+            async dispose() {
+              if (skillTransforms.delete(registration)) await skillChanged()
+            },
+          }
+        },
+        reload: skillChanged,
+      },
       rpc: {
         async register(
           definition: { id: string; methods: Record<string, { input: unknown; output: unknown }> },
@@ -129,7 +179,7 @@ async function activate(params: { directory: string; name?: string; options: unk
       },
     })
     pluginID = plugin.id
-    return { pluginID, server, methods, worktrees, metrics: metrics() }
+    return { pluginID, server, methods, worktrees, skillTransforms: skillTransforms.size > 0, metrics: metrics() }
   } catch (error) {
     handlers.clear()
     throw error

@@ -275,7 +275,8 @@ func New(opts Options) (*Server, error) {
 			}
 		}
 	}
-	plugins := &pluginRoutes{host: opts.Plugins, cwd: opts.Cwd}
+	plugins := &pluginRoutes{host: opts.Plugins, cwd: opts.Cwd, config: configRoutes}
+	configRoutes.plugins = plugins
 	inbox := promptInbox{writer: writer, wake: prompts.wake, plugins: plugins}
 	plugins.inbox = inbox
 	plugins.events = events

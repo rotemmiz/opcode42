@@ -13,14 +13,24 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/config"
+	"github.com/rotemmiz/opcode42/internal/resource"
 	"github.com/rotemmiz/opcode42/internal/storage"
 )
 
 // V2PluginPrompt admits a plugin prompt in the location of its owning worker.
 type V2PluginPrompt func(context.Context, string, json.RawMessage, json.RawMessage) (any, error)
+
+// V2PluginCallbacks binds a worker to the services in its owning location.
+type V2PluginCallbacks struct {
+	Prompt        V2PluginPrompt
+	Ready         func()
+	ReadSkills    func() (any, error)
+	SkillsChanged func()
+}
 
 // V2Host owns the lazily started native plugin workers.
 type V2Host struct {
@@ -49,6 +59,7 @@ type V2Plugin struct {
 	problem   string
 	methods   map[string]json.RawMessage
 	worktrees []string
+	skills    atomic.Bool
 	peer      *conn
 	process   *os.Process
 	done      <-chan struct{}
@@ -100,14 +111,14 @@ func (host *V2Host) Current(directory string) []*V2Plugin {
 }
 
 // Start requests activation without waiting for plugin setup.
-func (host *V2Host) Start(directory string, prompt V2PluginPrompt, changed func()) error {
-	_, err := host.startScope(directory, prompt, changed)
+func (host *V2Host) Start(directory string, callbacks V2PluginCallbacks) error {
+	_, err := host.startScope(directory, callbacks)
 	return err
 }
 
 // Load waits for activation before dispatching a command in the location.
-func (host *V2Host) Load(ctx context.Context, directory string, prompt V2PluginPrompt, changed func()) ([]*V2Plugin, error) {
-	scope, err := host.startScope(directory, prompt, changed)
+func (host *V2Host) Load(ctx context.Context, directory string, callbacks V2PluginCallbacks) ([]*V2Plugin, error) {
+	scope, err := host.startScope(directory, callbacks)
 	if err != nil || scope == nil {
 		return nil, err
 	}
@@ -119,7 +130,7 @@ func (host *V2Host) Load(ctx context.Context, directory string, prompt V2PluginP
 	}
 }
 
-func (host *V2Host) startScope(directory string, prompt V2PluginPrompt, changed func()) (*v2PluginScope, error) {
+func (host *V2Host) startScope(directory string, callbacks V2PluginCallbacks) (*v2PluginScope, error) {
 	host.mu.Lock()
 	scope := host.scopes[directory]
 	closed := host.closed
@@ -146,7 +157,7 @@ func (host *V2Host) startScope(directory string, prompt V2PluginPrompt, changed 
 			ctx, cancel := context.WithCancel(host.ctx)
 			scope = &v2PluginScope{ctx: ctx, cancel: cancel, ready: make(chan struct{}), activated: make(chan struct{})}
 			host.scopes[directory] = scope
-			go host.activate(scope, directory, specs, prompt, changed)
+			go host.activate(scope, directory, specs, callbacks)
 		}
 		host.mu.Unlock()
 	}
@@ -193,7 +204,7 @@ func v2PluginSpecs(entries []config.Entry, directory string) []v2PluginSpec {
 	return specs
 }
 
-func (host *V2Host) activate(scope *v2PluginScope, directory string, specs []v2PluginSpec, prompt V2PluginPrompt, changed func()) {
+func (host *V2Host) activate(scope *v2PluginScope, directory string, specs []v2PluginSpec, callbacks V2PluginCallbacks) {
 	defer close(scope.activated)
 	for _, spec := range specs {
 		if scope.ctx.Err() != nil {
@@ -203,19 +214,19 @@ func (host *V2Host) activate(scope *v2PluginScope, directory string, specs []v2P
 		if !spec.local {
 			plugin.source = map[string]string{"type": "package", "target": spec.target}
 			plugin.problem = "Registry plugin resolution is unavailable"
-		} else if err := host.start(scope.ctx, plugin, directory, spec, prompt); err != nil {
+		} else if err := host.start(scope.ctx, plugin, directory, spec, callbacks); err != nil {
 			plugin.problem = err.Error()
 			slog.Warn("V2 plugin failed to activate", "source", spec.target, "error", err)
 		}
 		scope.plugins = append(scope.plugins, plugin)
 	}
 	close(scope.ready)
-	if changed != nil && scope.ctx.Err() == nil {
-		changed()
+	if callbacks.Ready != nil && scope.ctx.Err() == nil {
+		callbacks.Ready()
 	}
 }
 
-func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory string, spec v2PluginSpec, prompt V2PluginPrompt) error {
+func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory string, spec v2PluginSpec, callbacks V2PluginCallbacks) error {
 	if host.script == "" {
 		return errors.New("V2 plugin host is unavailable")
 	}
@@ -260,7 +271,19 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 	plugin.peer = newPeer(stream, nil, nil, func(method string, params json.RawMessage) (any, error) {
 		ctx, cancel := context.WithTimeout(peerContext, readyTimeout)
 		defer cancel()
-		return host.callback(ctx, directory, prompt, method, params)
+		switch method {
+		case "skill.list":
+			if callbacks.ReadSkills != nil {
+				return callbacks.ReadSkills()
+			}
+		case "skill.changed":
+			plugin.skills.Store(true)
+			if callbacks.SkillsChanged != nil {
+				callbacks.SkillsChanged()
+			}
+			return nil, nil
+		}
+		return host.callback(ctx, directory, callbacks.Prompt, method, params)
 	})
 	go func() {
 		_ = command.Wait()
@@ -282,9 +305,10 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 	activation, err := plugin.peer.call(ctx, "activate", map[string]any{"directory": spec.target, "options": spec.options})
 	if err == nil {
 		var result struct {
-			ID        string                     `json:"pluginID"`
-			Methods   map[string]json.RawMessage `json:"methods"`
-			Worktrees []string                   `json:"worktrees"`
+			ID              string                     `json:"pluginID"`
+			Methods         map[string]json.RawMessage `json:"methods"`
+			Worktrees       []string                   `json:"worktrees"`
+			SkillTransforms bool                       `json:"skillTransforms"`
 		}
 		err = json.Unmarshal(activation, &result)
 		if err == nil && result.ID == "" {
@@ -293,6 +317,9 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 		if err == nil {
 			plugin.id, plugin.methods = result.ID, result.Methods
 			plugin.worktrees = result.Worktrees
+			if result.SkillTransforms {
+				plugin.skills.Store(true)
+			}
 			return nil
 		}
 	}
@@ -355,6 +382,22 @@ func (plugin *V2Plugin) Worktrees() []string {
 		return nil
 	}
 	return plugin.worktrees
+}
+
+// ApplySkills replays the worker's transforms over the current catalog.
+func (plugin *V2Plugin) ApplySkills(ctx context.Context, skills []resource.V2Skill) ([]resource.V2Skill, error) {
+	if !plugin.skills.Load() || !plugin.running() {
+		return skills, nil
+	}
+	raw, err := plugin.Call(ctx, "skill.apply", skills)
+	if err != nil {
+		return nil, err
+	}
+	var result []resource.V2Skill
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // V2WorktreeFailure retains the worker's typed operation error and force hint.

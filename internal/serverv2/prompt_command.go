@@ -104,7 +104,7 @@ func (inbox promptInbox) pluginCommand(ctx context.Context, directory string, ro
 	if routes == nil || routes.host == nil {
 		return false, nil
 	}
-	plugins, err := routes.host.Load(ctx, directory, inbox.pluginPrompt, routes.changed(directory))
+	plugins, err := routes.host.Load(ctx, directory, routes.callbacks(directory))
 	if err != nil {
 		return false, err
 	}

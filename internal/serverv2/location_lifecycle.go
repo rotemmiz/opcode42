@@ -210,7 +210,7 @@ func (locations *locationLifecycle) rebuild(directory string, previous disposedS
 		_, err = locations.config.location(directory)
 	}
 	if previous.plugin {
-		_, pluginErr := locations.plugins.host.Load(locations.mcp.ctx, directory, locations.plugins.inbox.pluginPrompt, locations.plugins.changed(directory))
+		_, pluginErr := locations.plugins.host.Load(locations.mcp.ctx, directory, locations.plugins.callbacks(directory))
 		err = errors.Join(err, pluginErr)
 	}
 	return err
