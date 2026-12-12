@@ -41,6 +41,8 @@ COMPACTION_SUMMARY = "## Objective\n- Resume the manual compaction fixture."
 COMPACTION_TOOL_PROMPT = "Automatic compaction seed tool continuation."
 COMPACTION_TOOL_RESULT = "Tool result before automatic compaction."
 OVERFLOW_PROMPT = "Primary overflow input "
+NATIVE_TOOL_PROMPT = "Run the native Responses tool fixture."
+NATIVE_REPLY = "Fixture Responses reply."
 
 
 @contextmanager
@@ -54,11 +56,13 @@ def provider(held, release):
 
         def do_POST(self):
             nonlocal rate_limited
-            if self.path not in ("/v1/chat/completions", "/v1/messages"):
+            if self.path not in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                 self.send_error(404)
                 return
             value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(value)
+            if self.path == "/v1/responses":
+                return self.responses_stream(value)
             if self.path == "/v1/messages":
                 return self.anthropic_stream(value["model"])
             prompt = message_text(value["messages"][-1])
@@ -125,6 +129,42 @@ def provider(held, release):
             body = ("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames) + "data: [DONE]\n\n").encode()
             self.reply(body, "text/event-stream")
 
+        def responses_stream(self, value):
+            number = len(requests)
+            items = value["input"]
+            last = items[-1]
+            usage = {"input_tokens": 22, "output_tokens": 5, "total_tokens": 27, "input_tokens_details": {"cached_tokens": 2}}
+            response = {"id": f"resp_fixture_{number}", "status": "completed", "usage": usage}
+            frames = [{"type": "response.created", "response": {"id": response["id"], "status": "in_progress", "output": []}}]
+            duplicate = False
+            if last["type"] == "compaction_trigger":
+                last_user = next((message_text(item) for item in reversed(items) if item.get("role") == "user"), "")
+                if last_user == "Native compaction throttle.":
+                    error = {"error": {"message": "Fixture native rate limit", "type": "rate_limit_error"}}
+                    return self.reply(json.dumps(error).encode(), "application/json", 429, headers={"x-should-retry": "false"})
+                item = {"type": "compaction", "id": f"cmp_fixture_{number}", "encrypted_content": f"fixture-encrypted-{number}"}
+                duplicate = last_user == "Invalid native compaction output."
+            elif last.get("role") == "user" and message_text(last) == NATIVE_TOOL_PROMPT:
+                args = json.dumps({"command": "printf '%s' 'Native Responses tool result.'", "description": "Print a fixture marker"})
+                item = {"type": "function_call", "id": f"item_fixture_{number}", "call_id": "call_responses_fixture",
+                        "name": "shell", "arguments": args, "status": "completed"}
+                frames.extend([
+                    {"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": "", "status": "in_progress"}},
+                    {"type": "response.function_call_arguments.delta", "output_index": 0, "item_id": item["id"], "delta": args},
+                ])
+            else:
+                item = {"type": "message", "id": f"item_fixture_{number}", "role": "assistant", "status": "completed",
+                        "content": [{"type": "output_text", "text": NATIVE_REPLY, "annotations": []}]}
+                frames.extend([
+                    {"type": "response.output_item.added", "output_index": 0, "item": {**item, "content": [], "status": "in_progress"}},
+                    {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "item_id": item["id"], "delta": NATIVE_REPLY},
+                ])
+            frames.extend([
+                {"type": "response.output_item.done", "output_index": 0, "item": item},
+                {"type": "response.completed", "response": {**response, "output": [item, item] if duplicate else [item]}},
+            ])
+            self.reply("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames).encode(), "text/event-stream")
+
         def anthropic_stream(self, model):
             events = [
                 {"type": "message_start", "message": {"id": "msg_fixture", "type": "message", "role": "assistant",
@@ -142,10 +182,12 @@ def provider(held, release):
             body = "".join(f'event: {event["type"]}\ndata: {json.dumps(event)}\n\n' for event in events)
             self.reply(body.encode(), "text/event-stream")
 
-        def reply(self, body, content_type, status=200):
+        def reply(self, body, content_type, status=200, headers=None):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -172,6 +214,15 @@ def provider(held, release):
                 "settings": config["providers"]["fixture"]["settings"],
                 "models": {"fixture-messages": models["alternate"]},
             }
+            responses = {**models["scripted"], "name": "Responses fixture",
+                         "limit": {"context": 200000, "output": 4096},
+                         "capabilities": {"tools": True, "input": ["text", "image"], "output": ["text"]},
+                         "settings": {"compaction": {"type": "native"}}}
+            config["providers"]["fixture-responses"] = {
+                "package": "@opencode/ai/providers/openai",
+                "settings": {**config["providers"]["fixture"]["settings"], "transport": "http"},
+                "models": {"gpt-5.4-mini": responses, "other": {**responses, "modelID": "gpt-5.4-mini"}},
+            }
             yield config, requests
         finally:
             release.set()
@@ -182,7 +233,7 @@ def provider(held, release):
 def message_text(message):
     content = message.get("content", "")
     if isinstance(content, list):
-        return "".join(part.get("text", "") for part in content if part.get("type") == "text")
+        return "".join(part.get("text", "") for part in content if part.get("type") in ("text", "input_text", "output_text"))
     return content or ""
 
 
@@ -767,6 +818,104 @@ def capture(daemon, state, report):
             if not all(proof.values()):
                 failures.append(f"primary-overflow-{case}: {proof!r}, events={order!r}")
 
+    def native_checkpoint_cases(stream):
+        sid = "ses_native_responses_fixture"
+        path = SESSION.format(sid)
+        wait_path = f"/api/experimental/session/{sid}/wait"
+        model = {"providerID": "fixture-responses", "id": "gpt-5.4-mini", "variant": "default"}
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aYZ0AAAAASUVORK5CYII="
+
+        def row(label, kind, **fields):
+            return {"id": "msg_native_" + label, "type": kind, "time": {"created": 1_730_000_000_000}, **fields}
+
+        user = row("seed", "user", text="First real user.", files=[
+            {"data": png, "name": "pixel.png", "mime": "image/png", "source": {"type": "inline"}},
+        ])
+        synthetic = row("synthetic_seed", "synthetic", text="Synthetic input excluded from the retained window.")
+        import_history("native-responses", sid, sid, model, workspace, [user, synthetic])
+        offset = len(model_requests)
+        call("native-tool-prompt", "POST", path + "/prompt",
+             {"id": "msg_native_responses_prompt", "text": NATIVE_TOOL_PROMPT}, expect=200)
+        call("native-tool-wait", "POST", wait_path, expect=(204, None))
+        primary = model_requests[offset:]
+
+        def compact(label):
+            mid = "msg_native_" + label
+            call(label + "-native-receipt", "POST", path + "/compact", {"id": mid}, expect=200)
+            call(label + "-native-wait", "POST", wait_path, expect=(204, None))
+            history = data(call(label + "-native-history", "GET", path + "/message?order=asc", expect=200))
+            return next(item for item in history if item["id"] == mid)
+
+        first = compact("first")
+        window = first["native"]["messages"]
+        checkpoint = window[-1]["content"][0]
+        first_trigger = model_requests[-1]["input"]
+        before = len(model_requests)
+        empty = compact("empty")
+        no_provider = len(model_requests) == before
+        call("native-generate", "POST", path + "/generate", {"prompt": "Continue from native state."}, expect=200)
+        replay = model_requests[-1]["input"]
+        call("native-followup-prompt", "POST", path + "/prompt",
+             {"id": "msg_native_followup", "text": "Another native user."}, expect=200)
+        call("native-followup-wait", "POST", wait_path, expect=(204, None))
+        second = compact("second")
+        repeated = second["native"]["messages"]
+        call("native-throttle-prompt", "POST", path + "/prompt",
+             {"id": "msg_native_throttle", "text": "Native compaction throttle."}, expect=200)
+        call("native-throttle-wait", "POST", wait_path, expect=(204, None))
+        before = len(model_requests)
+        failed = compact("throttled")
+        prior = data(call("native-after-failure-history", "GET", path + "/context", expect=200))
+        failures_stay_local = len(model_requests) == before + 1 and prior[0]["id"] == second["id"]
+        call("native-invalid-output-prompt", "POST", path + "/prompt",
+             {"id": "msg_invalid_native_output", "text": "Invalid native compaction output."}, expect=200)
+        call("native-invalid-output-wait", "POST", wait_path, expect=(204, None))
+        invalid_output = compact("invalid_output")
+        after_invalid = data(call("native-after-invalid-history", "GET", path + "/context", expect=200))
+        call("native-model-switch", "POST", path + "/model", {"model": {**model, "id": "other"}}, expect=(204, None))
+        call("native-other-model-generate", "POST", path + "/generate", {"prompt": "Use the original history."}, expect=200)
+        reexpanded = model_requests[-1]["input"]
+        ended = [event for event in drain("native-checkpoint", stream) if event["type"] == "session.compaction.ended"
+                 and event["data"]["sessionID"] == sid]
+        checks["native-responses"] = {
+            "tool-round-trip": len(primary) == 2 and any(item["type"] == "function_call_output" and
+                               "Native Responses tool result." in item["output"] for item in primary[-1]["input"]),
+            "native-trigger": first_trigger[-1] == {"type": "compaction_trigger"} and
+                              "Synthetic input excluded" in json.dumps(first_trigger),
+            "checkpoint": first["summary"] == "" and first["model"] == model and first["tokens"] ==
+                          {"input": 20, "output": 5, "reasoning": 0, "cache": {"read": 2, "write": 0}} and
+                          [item.get("id") for item in window[:-1]] == [user["id"], "msg_native_responses_prompt"] and
+                          checkpoint["type"] == "compaction" and checkpoint["provider"] == model["providerID"] and
+                          png in json.dumps(window[:-1]) and "Synthetic input excluded" not in json.dumps(window),
+            "event": [event["data"]["native"] for event in ended] == [first["native"], second["native"]] and
+                     all(event["data"]["text"] == "" for event in ended),
+            "repeat": repeated[:-1] == window[:-1] + [
+                {"id": "msg_native_followup", "role": "user", "content": [{"type": "text", "text": "Another native user."}]},
+            ] and checkpoint["encrypted"] not in json.dumps(repeated),
+            "same-model-replay": any(item["type"] == "compaction" and item["id"] == checkpoint["id"] and
+                                     item["encrypted_content"] == checkpoint["encrypted"] for item in replay),
+            "other-model-replay": all(item["type"] != "compaction" for item in reexpanded) and
+                                  "First real user." in json.dumps(reexpanded) and "Synthetic input excluded" in json.dumps(reexpanded),
+            "empty": no_provider and empty["error"]["type"] == "compaction.unavailable",
+            "failed": failures_stay_local and failed["error"]["type"] == "provider.rate-limit",
+            "duplicate-checkpoint": after_invalid[0]["id"] == second["id"] and
+                                    invalid_output["error"]["type"] == "provider.invalid-output",
+        }
+
+        malformed = row("malformed", "compaction", status="completed", reason="manual", model=model, summary="",
+                        native={"messages": [{"role": "assistant", "content": [{"type": "bad-part"}]}]})
+        original = row("invalid_window_user", "user", text="Original input before malformed window.")
+        corrupt_id = "ses_native_window_malformed"
+        import_history("native-malformed", corrupt_id, corrupt_id, model, workspace, [original, malformed])
+        call("native-invalid-window-generate", "POST", SESSION.format(corrupt_id) + "/generate",
+             {"prompt": "Recover the original context."}, expect=200)
+        checks["native-responses"]["unreadable-checkpoint"] = (
+            "Original input before malformed window." in json.dumps(model_requests[-1]["input"]) and
+            all(item["type"] != "compaction" for item in model_requests[-1]["input"]))
+        for label, valid in checks["native-responses"].items():
+            if not valid:
+                failures.append(f"native-responses: {label} did not match")
+
     held, release = Event(), Event()
     with provider(held, release) as (config, model_requests):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
@@ -848,6 +997,7 @@ def capture(daemon, state, report):
             automatic_compactions(stream)
             compact_during_tool_turn(stream)
             primary_overflow_cases(stream)
+            native_checkpoint_cases(stream)
     report["provider_requests"] = model_requests
 
 
