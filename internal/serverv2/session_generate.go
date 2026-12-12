@@ -60,7 +60,8 @@ func (runtime *promptRuntime) generateText(ctx context.Context, row session.Read
 	if err != nil {
 		return generatedSessionText{}, err
 	}
-	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, row.ID, runtime.instructionEnvironment(ctx, row, directory))
+	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, row.ID, runtime.instructionEnvironment(ctx, row, directory),
+		modelContextBoundary(selected))
 	if err != nil {
 		return generatedSessionText{}, err
 	}
@@ -131,15 +132,21 @@ func (runtime *promptRuntime) recordGenerationUsage(ctx context.Context, origina
 }
 
 func generateWithRetry(ctx context.Context, provider llm.Provider, request *llm.Request, onDelta func(string) error) (llm.Completion, error) {
+	return retryProvider(ctx, func() (llm.Completion, error) {
+		return llm.CollectCompletion(ctx, provider, request, onDelta)
+	})
+}
+
+func retryProvider[T any](ctx context.Context, call func() (T, error)) (T, error) {
 	timeouts := 0
 	for attempt := 0; ; attempt++ {
-		result, err := llm.CollectCompletion(ctx, provider, request, onDelta)
+		result, err := call()
 		if err == nil || attempt == 10 {
 			return result, err
 		}
 		var failure llm.ProviderHTTPError
 		var network *net.OpError
-		retry := errors.As(err, &failure) && (failure.Status == http.StatusTooManyRequests || failure.Status >= 500)
+		retry := errors.As(err, &failure) && !failure.NoRetry && (failure.Status == http.StatusTooManyRequests || failure.Status >= 500)
 		if !retry && !errors.As(err, &network) {
 			return result, err
 		}
@@ -152,7 +159,8 @@ func generateWithRetry(ctx context.Context, provider llm.Provider, request *llm.
 		delay := max(min(2*time.Second<<attempt, 10*time.Second), failure.RetryAfter)
 		select {
 		case <-ctx.Done():
-			return llm.Completion{}, ctx.Err()
+			var zero T
+			return zero, ctx.Err()
 		case <-time.After(delay):
 		}
 	}

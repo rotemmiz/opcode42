@@ -35,13 +35,21 @@ func New(source catalog.Source, oauth credresolve.Accessor) *Resolver {
 type Selection struct {
 	Agent, ProviderID, ModelID, Variant string
 	// WireModelID is the provider-facing name when the model has a local alias.
-	WireModelID   string
-	Provider      llm.Provider
-	Model         catalog.Model
-	SystemPrompts []string
-	Temperature   *float64
-	TopP          *float64
-	Compaction    map[string]any
+	WireModelID      string
+	Provider         llm.Provider
+	Model            catalog.Model
+	SystemPrompts    []string
+	Temperature      *float64
+	TopP             *float64
+	Compaction       map[string]any
+	NativeCompaction bool
+}
+
+// UnsupportedCompactionError reports a native policy for a non-native route.
+type UnsupportedCompactionError struct{ ProviderID, ModelID, Route string }
+
+func (err UnsupportedCompactionError) Error() string {
+	return fmt.Sprintf("Provider compaction is not supported by %s/%s (%s)", err.ProviderID, err.ModelID, err.Route)
 }
 
 // Resolve prefers an explicitly chosen model, then the agent's model, then
@@ -118,15 +126,31 @@ func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, provider
 		system = append([]string{prompt}, system...)
 	}
 	body := map[string]any{}
+	var compaction string
 	for _, entry := range []map[string]any{entry, modelConfig, variantConfig, request} {
 		maps.Copy(body, object(entry["body"]))
+		compaction = firstNonempty(text(object(object(entry["settings"])["compaction"])["type"]), compaction)
+	}
+	if compaction == "native" {
+		if _, ok := client.(llm.NativeCompactor); !ok {
+			route := "chat"
+			pkg := languagePackage(entry, modelConfig, providerMeta)
+			switch {
+			case strings.HasSuffix(pkg, "responses"):
+				route = "responses"
+			case isAnthropic(canonical, pkg):
+				route = "messages"
+			}
+			return Selection{}, UnsupportedCompactionError{ProviderID: ref.provider, ModelID: ref.model, Route: route}
+		}
 	}
 	return Selection{
 		Agent: agent.Name, ProviderID: ref.provider, ModelID: ref.model, Variant: ref.variant,
 		WireModelID: wireModel, Provider: client, Model: modelMeta, SystemPrompts: system,
-		Temperature: firstNumber(body["temperature"], agentConfig["temperature"], agent.Temperature),
-		TopP:        firstNumber(body["top_p"], agentConfig["top_p"], agent.TopP),
-		Compaction:  object(cfg["compaction"]),
+		Temperature:      firstNumber(body["temperature"], agentConfig["temperature"], agent.Temperature),
+		TopP:             firstNumber(body["top_p"], agentConfig["top_p"], agent.TopP),
+		Compaction:       object(cfg["compaction"]),
+		NativeCompaction: compaction == "native",
 	}, nil
 }
 

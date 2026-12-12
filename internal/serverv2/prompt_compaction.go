@@ -72,8 +72,7 @@ func (turn promptExecution) executeCompaction(ctx context.Context, work compacti
 
 func (turn promptExecution) summarize(ctx context.Context, work *compactionRecord, selectModel promptModelSelector, overflowInput int) error {
 	runtime := turn.runtime
-	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, turn.row.ID,
-		runtime.instructionEnvironment(ctx, turn.row, turn.directory()))
+	selected, err := selectModel(ctx)
 	if err != nil {
 		return err
 	}
@@ -87,6 +86,22 @@ func (turn promptExecution) summarize(ctx context.Context, work *compactionRecor
 	if configured, ok := retention["tokens"].(float64); ok && configured >= 0 {
 		keep = int(configured)
 	}
+	useNative := selected.NativeCompaction
+	if !useNative {
+		agent := resource.Agent{Name: "compaction"}
+		if alternate := v2provider.AgentModel(agent, v2provider.AgentSettings(cfg, agent.Name)); alternate != nil {
+			override, err := runtime.resolver.Resolve(ctx, turn.directory(), selected.Agent,
+				alternate["providerID"], alternate["id"], alternate["variant"])
+			if err == nil {
+				selected = override
+			}
+		}
+	}
+	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, turn.row.ID,
+		runtime.instructionEnvironment(ctx, turn.row, turn.directory()), modelContextBoundary(selected))
+	if err != nil {
+		return err
+	}
 	previous, err := previousCompaction(preview.Window)
 	if err != nil {
 		return err
@@ -94,18 +109,6 @@ func (turn promptExecution) summarize(ctx context.Context, work *compactionRecor
 	keepID, err := compactionTail(preview.Window, previous, keep)
 	if err != nil {
 		return err
-	}
-	selected, err := selectModel(ctx)
-	if err != nil {
-		return err
-	}
-	agent := resource.Agent{Name: "compaction"}
-	if alternate := v2provider.AgentModel(agent, v2provider.AgentSettings(cfg, agent.Name)); alternate != nil {
-		override, err := runtime.resolver.Resolve(ctx, turn.directory(), selected.Agent,
-			alternate["providerID"], alternate["id"], alternate["variant"])
-		if err == nil {
-			selected = override
-		}
 	}
 	messages, err := modelMessages(preview.Window, 1, true)
 	if err != nil {
@@ -123,18 +126,25 @@ func (turn promptExecution) summarize(ctx context.Context, work *compactionRecor
 	if preview.Instructions != "" {
 		request.SystemPrompts = append(request.SystemPrompts, preview.Instructions)
 	}
-	text, err := turn.summarizeWindow(ctx, work, selected, request, preview.Window, keepID, prompt, settings["buffer"], overflowInput)
-	if err != nil {
-		return err
+	text := ""
+	if useNative {
+		if err := turn.writeNativeCheckpoint(ctx, work, selected, request, preview.Window, keep, settings["buffer"], overflowInput); err != nil {
+			return err
+		}
+	} else {
+		text, err = turn.summarizeWindow(ctx, work, selected, request, preview.Window, keepID, prompt, settings["buffer"], overflowInput)
+		if err != nil {
+			return err
+		}
+		if keepID != "" {
+			work.Metadata = map[string]any{"keepID": keepID}
+		}
 	}
 	work.Model = &writeModel{ID: selected.ModelID, ProviderID: selected.ProviderID}
 	if selected.Variant != "" {
 		work.Model.Variant = &selected.Variant
 	}
 	work.Summary = &text
-	if keepID != "" {
-		work.Metadata = map[string]any{"keepID": keepID}
-	}
 	return nil
 }
 
@@ -169,14 +179,9 @@ func (turn promptExecution) requestSummary(ctx context.Context, work *compaction
 			return "", err
 		}
 		if done.HasUsage {
-			result := bufferedResult(selected.Model, done)
-			commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			err := turn.runtime.recordGenerationUsage(commitCtx, turn.row, result)
-			cancel()
-			if err != nil {
+			if err := turn.recordCompactionUsage(ctx, work, selected, done.Usage); err != nil {
 				return "", err
 			}
-			work.addUsage(result)
 		}
 		switch done.Reason {
 		case "length":
@@ -197,6 +202,18 @@ func (turn promptExecution) requestSummary(ctx context.Context, work *compaction
 		}
 	}
 	return "", promptFault{Type: "compaction.failed", Message: "Compaction summary did not match the required template"}
+}
+
+func (turn promptExecution) recordCompactionUsage(ctx context.Context, work *compactionRecord,
+	selected v2provider.Selection, usage llm.TokenUsage) error {
+	result := bufferedResult(selected.Model, llm.Completion{Usage: usage})
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := turn.runtime.recordGenerationUsage(commitCtx, turn.row, result); err != nil {
+		return err
+	}
+	work.addUsage(result)
+	return nil
 }
 
 func (work *compactionRecord) addUsage(result generatedSessionText) {

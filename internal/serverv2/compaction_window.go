@@ -21,8 +21,23 @@ import (
 func (turn promptExecution) summarizeWindow(ctx context.Context, work *compactionRecord, selected v2provider.Selection,
 	request llm.Request, window transcript.ContextWindow, keepID, prompt string, buffer any, overflowInput int) (string, error) {
 	overhead := compactionTokens(prompt) + compactionTokens(compactionReminder)
+	var text string
+	err := deliverCompaction(selected, request, window, keepID, buffer, overhead, overflowInput,
+		func(request llm.Request, size int) error {
+			var err error
+			text, err = turn.requestSummary(ctx, work, selected, request, size, prompt)
+			return err
+		})
+	return text, err
+}
+
+func deliverCompaction(selected v2provider.Selection, request llm.Request, window transcript.ContextWindow,
+	keepID string, buffer any, overhead, overflowInput int, send func(llm.Request, int) error) error {
 	ceiling, summaryRoom := compactionBudget(selected.Model.Limit, buffer)
-	target, fit := ceiling-overhead, max(ceiling, summaryRoom)-overhead
+	target, fit := ceiling-overhead, ceiling-overhead
+	if overhead > 0 {
+		fit = max(ceiling, summaryRoom) - overhead
+	}
 	if overflowInput > 0 {
 		target = min(ceiling, overflowInput*85/100) - overhead
 		fit = target
@@ -39,13 +54,17 @@ func (turn promptExecution) summarizeWindow(ctx context.Context, work *compactio
 		system += compactionTokens(text)
 	}
 	prefixSize := system + compactionMessageTokens(prefix)
-	fullSize, hasMeasurement := measuredCompactionPrompt(window, selected, full)
+	var fullSize int
+	var hasMeasurement bool
+	if overhead > 0 && overflowInput == 0 {
+		fullSize, hasMeasurement = measuredCompactionPrompt(window, selected, full)
+	}
 	if !hasMeasurement {
 		fullSize = prefixSize + compactionMessageTokens(full[len(prefix):])
 	}
 	var transcriptText *summaryTranscript
 	var rejectedSize int
-	round, forceText := 0, overflowInput > 0
+	round, forceText := 0, overflowInput > 0 && overhead > 0
 	for {
 		size := fullSize
 		flat, atPrefix, usedMeasurement := false, len(prefix) == len(full), hasMeasurement && round == 0
@@ -59,7 +78,7 @@ func (turn promptExecution) summarizeWindow(ctx context.Context, work *compactio
 				var err error
 				transcriptText, err = prepareSummaryTranscript(window, prefix)
 				if err != nil {
-					return "", err
+					return err
 				}
 			}
 			request.Messages = transcriptText.fit(target - system)
@@ -75,14 +94,14 @@ func (turn promptExecution) summarizeWindow(ctx context.Context, work *compactio
 				}
 			}
 			if request.Messages == nil {
-				return "", promptFault{Type: "compaction.failed",
+				return promptFault{Type: "compaction.failed",
 					Message: "The compaction request cannot be reduced further without losing the latest exchange or checkpoint"}
 			}
 			size, atPrefix, usedMeasurement = system+compactionMessageTokens(request.Messages), !flat, false
 		}
-		text, err := turn.requestSummary(ctx, work, selected, request, size, prompt)
+		err := send(request, size)
 		if err == nil {
-			return text, nil
+			return nil
 		}
 		failure, overflow, oversized := compactionSizeError(err)
 		switch {
@@ -90,11 +109,11 @@ func (turn promptExecution) summarizeWindow(ctx context.Context, work *compactio
 			forceText = true
 			continue
 		case !oversized && !overflow:
-			return "", err
+			return err
 		}
 		scales := [...]int{85, 70, 50, 35}
 		if round >= len(scales) {
-			return "", promptFault{Type: "provider.invalid-request", Message: failure.Message, Status: failure.Status,
+			return promptFault{Type: "provider.invalid-request", Message: failure.Message, Status: failure.Status,
 				Response: &promptFaultResponse{Body: failure.Body}}
 		}
 		if round == 0 {
@@ -216,6 +235,11 @@ func compactionDue(window transcript.ContextWindow, selected v2provider.Selectio
 		return false
 	}
 	ceiling, _ := compactionBudget(limit, selected.Compaction["buffer"])
+	if window.Native != nil {
+		if measured, _ := measuredCompactionPrompt(window, selected, request.Messages); measured == 0 {
+			return false
+		}
+	}
 	return primaryPromptTokens(window, selected, request) >= ceiling
 }
 
@@ -282,7 +306,9 @@ type summaryTranscript struct {
 
 func prepareSummaryTranscript(window transcript.ContextWindow, messages []llm.ModelMessage) (*summaryTranscript, error) {
 	result := &summaryTranscript{}
-	if len(messages) > 0 && len(window.Entries) > 0 {
+	if len(window.Native) > 0 && len(messages) >= len(window.Native) {
+		result.lead, messages = messages[:len(window.Native)], messages[len(window.Native):]
+	} else if len(messages) > 0 && len(window.Entries) > 0 {
 		first := window.Entries[0]
 		if first.Type == "compaction" && first.ID == messages[0].SourceID {
 			previous, err := decodeModelCheckpoint(first.Native, window.Kept)

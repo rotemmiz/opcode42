@@ -18,11 +18,16 @@ type compactionRecord struct {
 	Reason   string            `json:"reason"`
 	Status   string            `json:"status"`
 	Summary  *string           `json:"summary,omitempty"`
+	Native   *nativeCompaction `json:"native,omitempty"`
 	Model    *writeModel       `json:"model,omitempty"`
 	Metadata map[string]any    `json:"metadata,omitempty"`
 	Tokens   *session.Tokens   `json:"tokens,omitempty"`
 	Cost     *float64          `json:"cost,omitempty"`
 	Error    *promptFault      `json:"error,omitempty"`
+}
+
+type nativeCompaction struct {
+	Messages json.RawMessage `json:"messages"`
 }
 
 func (runtime *promptRuntime) admitCompaction(w http.ResponseWriter, r *http.Request) {
@@ -118,6 +123,9 @@ func (turn promptExecution) completeCompaction(ctx context.Context, work compact
 	} else {
 		work.Status = "completed"
 		data["model"], data["text"] = work.Model, work.Summary
+		if work.Native != nil {
+			data["native"] = work.Native
+		}
 	}
 	if work.Tokens != nil {
 		data["tokens"], data["cost"] = work.Tokens, work.Cost

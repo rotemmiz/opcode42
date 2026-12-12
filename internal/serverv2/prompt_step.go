@@ -2,12 +2,10 @@ package serverv2
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
@@ -35,11 +33,14 @@ func (fault promptFault) Error() string { return fault.Message }
 func promptFailure(err error) promptFault {
 	var fault promptFault
 	var failure llm.ProviderHTTPError
+	var unsupported v2provider.UnsupportedCompactionError
 	switch {
 	case errors.As(err, &fault):
 		return fault
 	case errors.Is(err, context.Canceled):
 		return promptFault{Type: "aborted", Message: "Step interrupted"}
+	case errors.As(err, &unsupported):
+		return promptFault{Type: "provider.unsupported-operation", Message: unsupported.Error()}
 	case errors.As(err, &failure):
 		if _, overflow, _ := compactionSizeError(err); overflow {
 			return promptFault{Type: "provider.invalid-request", Message: failure.Message, Status: failure.Status,
@@ -199,7 +200,7 @@ func (step *promptStep) start(ctx context.Context) error {
 }
 
 func (step *promptStep) prepareRequest(ctx context.Context, selected v2provider.Selection, batchSize int) (transcript.ContextWindow, *llm.Request, error) {
-	window, err := step.turn.runtime.history.Context(ctx, step.turn.row.ID, transcript.LocalContext)
+	window, err := step.turn.runtime.history.Context(ctx, step.turn.row.ID, modelContextBoundary(selected))
 	if err != nil {
 		return window, nil, err
 	}
@@ -497,6 +498,10 @@ func modelMessages(history transcript.ContextWindow, batchSize int, settledOnly 
 	lastInput := -1
 	for index, entry := range history.Entries {
 		if entry.Type == "compaction" {
+			if index == 0 && history.Native != nil {
+				messages = append(messages, history.Native...)
+				continue
+			}
 			var kept []transcript.Entry
 			if index == 0 {
 				kept = history.Kept
@@ -520,11 +525,7 @@ func modelMessages(history transcript.ContextWindow, batchSize int, settledOnly 
 			Time     struct {
 				Completed json.RawMessage `json:"completed"`
 			} `json:"time"`
-			Files []struct {
-				Data string `json:"data"`
-				MIME string `json:"mime"`
-				Name string `json:"name"`
-			} `json:"files"`
+			Files  []promptFile `json:"files"`
 			Skills []struct {
 				Text string `json:"text"`
 			} `json:"skills"`
@@ -575,16 +576,11 @@ func modelMessages(history transcript.ContextWindow, batchSize int, settledOnly 
 			}
 			msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: record.Text})
 			for _, file := range record.Files {
-				if strings.HasPrefix(file.MIME, "text/") || file.MIME == "application/json" {
-					data, err := base64.StdEncoding.DecodeString(file.Data)
-					if err != nil {
-						return nil, fmt.Errorf("decode text attachment %q: %w", file.Name, err)
-					}
-					msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: string(data)})
-					continue
+				part, err := file.modelPart()
+				if err != nil {
+					return nil, err
 				}
-				msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentFile,
-					MediaType: file.MIME, URL: "data:" + file.MIME + ";base64," + file.Data, Filename: file.Name})
+				msg.Content = append(msg.Content, part)
 			}
 		case "assistant":
 			if record.Error == nil || record.Error.Type == "aborted" {

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/rotemmiz/opcode42/internal/engine/llm"
 )
 
 // DecodeError identifies a stored record that cannot be read.
@@ -25,17 +27,27 @@ func (err *DecodeError) Unwrap() error { return err.Err }
 type ContextWindow struct {
 	Entries []Entry
 	Kept    []Entry
+	Native  []llm.ModelMessage
 }
 
 // ContextBoundary selects which completed checkpoints can bound a read.
-type ContextBoundary uint8
+type ContextBoundary struct {
+	local    bool
+	provider string
+	model    string
+}
 
-const (
+var (
 	// LatestContext includes provider-native compactions for model-neutral readers.
-	LatestContext ContextBoundary = iota
+	LatestContext = ContextBoundary{}
 	// LocalContext skips provider-native checkpoints on transports that cannot replay them.
-	LocalContext
+	LocalContext = ContextBoundary{local: true}
 )
+
+// ModelContext replays only native checkpoints written by the selected model.
+func ModelContext(providerID, modelID string) ContextBoundary {
+	return ContextBoundary{local: true, provider: providerID, model: modelID}
+}
 
 const providerCheckpoint = `(json_type(native, '$.native.messages') IS NOT NULL OR json_type(native, '$.providerContext') IS 'object')`
 
@@ -63,29 +75,48 @@ func ContextInTx(ctx context.Context, tx *sql.Tx, sessionID string, boundary Con
 	var checkpoint int64
 	var latestProviderCheckpoint int64
 	var keepID string
-	err := tx.QueryRowContext(ctx, `WITH latest AS (
-		SELECT sequence, json_extract(native, '$.metadata.keepID') AS keep_id FROM session_transcript
-		WHERE session_id = ?1 AND type = 'compaction' AND json_extract(native, '$.status') = 'completed'
-		AND (NOT ?2 OR NOT `+providerCheckpoint+`)
-		ORDER BY sequence DESC LIMIT 1
-	) SELECT COALESCE(latest.sequence, 0), COALESCE(latest.keep_id, ''), COALESCE((
-		SELECT sequence FROM session_transcript WHERE ?2 AND session_id = ?1 AND type = 'compaction'
-		AND json_extract(native, '$.status') = 'completed' AND `+providerCheckpoint+`
-		ORDER BY sequence DESC LIMIT 1
-	), 0) FROM session LEFT JOIN latest ON TRUE WHERE session.id = ?1`, sessionID, boundary == LocalContext).
-		Scan(&checkpoint, &keepID, &latestProviderCheckpoint)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ContextWindow{}, ErrSessionNotFound
-	}
-	if err != nil {
-		return ContextWindow{}, err
+	var replay []llm.ModelMessage
+	var before int64
+	for {
+		var native sql.NullString
+		err := tx.QueryRowContext(ctx, `WITH latest AS (
+			SELECT sequence, json_extract(native, '$.metadata.keepID') AS keep_id,
+				CASE WHEN ?3 <> '' THEN json_extract(native, '$.native.messages') END AS native_window
+			FROM session_transcript
+			WHERE session_id = ?1 AND type = 'compaction' AND json_extract(native, '$.status') = 'completed'
+			AND (NOT ?2 OR NOT `+providerCheckpoint+` OR
+				(?3 <> '' AND json_extract(native, '$.model.providerID') = ?3 AND json_extract(native, '$.model.id') = ?4
+					AND json_type(native, '$.native.messages') = 'array'))
+			AND (?5 = 0 OR sequence < ?5)
+			ORDER BY sequence DESC LIMIT 1
+		) SELECT COALESCE(latest.sequence, 0), COALESCE(latest.keep_id, ''), COALESCE((
+			SELECT sequence FROM session_transcript WHERE ?2 AND session_id = ?1 AND type = 'compaction'
+			AND json_extract(native, '$.status') = 'completed' AND `+providerCheckpoint+`
+			ORDER BY sequence DESC LIMIT 1
+		), 0), latest.native_window FROM session LEFT JOIN latest ON TRUE WHERE session.id = ?1`,
+			sessionID, boundary.local, boundary.provider, boundary.model, before).
+			Scan(&checkpoint, &keepID, &latestProviderCheckpoint, &native)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ContextWindow{}, ErrSessionNotFound
+		}
+		if err != nil {
+			return ContextWindow{}, err
+		}
+		if !native.Valid {
+			break
+		}
+		replay, err = decodeNativeWindow([]byte(native.String), boundary.provider)
+		if err == nil {
+			break
+		}
+		before = checkpoint
 	}
 	entries, err := ListInTx(ctx, tx, sessionID, Filter{Order: "asc", fromSequence: checkpoint,
 		retireInstructions: true, minSystemPosition: latestProviderCheckpoint})
 	if err != nil {
 		return ContextWindow{}, err
 	}
-	window := ContextWindow{Entries: entries}
+	window := ContextWindow{Entries: entries, Native: replay}
 	if strings.HasPrefix(keepID, "msg_") {
 		var first int64
 		err := tx.QueryRowContext(ctx, `SELECT sequence FROM session_transcript WHERE session_id = ? AND id = ?`, sessionID, keepID).Scan(&first)
