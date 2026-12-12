@@ -10,6 +10,9 @@ import (
 
 // Compact requests provider-native replacement context.
 func (c *ResponsesClient) Compact(ctx context.Context, req *llm.Request) (llm.NativeCheckpoint, error) {
+	if c.endpointCompaction {
+		return c.compactEndpoint(ctx, req)
+	}
 	checkpoint, usage, err := c.compactTrigger(ctx, req)
 	if err != nil {
 		return llm.NativeCheckpoint{}, err
@@ -31,7 +34,7 @@ func (c *ResponsesClient) compactTrigger(ctx context.Context, req *llm.Request) 
 		return llm.CompactionPart{}, nil, err
 	}
 	body.Input = append(body.Input, map[string]any{"type": "compaction_trigger"})
-	resp, err := c.client.post(ctx, "/responses", req.Headers, body)
+	resp, err := c.client.post(ctx, "/responses", "text/event-stream", req.Headers, body)
 	if err != nil {
 		return llm.CompactionPart{}, nil, err
 	}

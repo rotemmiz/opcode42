@@ -76,6 +76,8 @@ func (r *Resolver) client(ctx context.Context, providerID, canonical, wireModel 
 	switch providerPackage {
 	case "@opencode/ai/providers/openai", "@opencode/ai/providers/openai/responses":
 		return openai.NewResponses(opts, providerID), nil
+	case "@opencode/ai/providers/xai":
+		return openai.NewEndpointResponses(opts, providerID), nil
 	}
 	return openai.New(opts), nil
 }
@@ -103,6 +105,8 @@ func builtinBaseURL(provider string) string {
 		return "https://generativelanguage.googleapis.com/v1beta/openai"
 	case "openai":
 		return "https://api.openai.com/v1"
+	case "xai":
+		return "https://api.x.ai/v1"
 	default:
 		return ""
 	}
@@ -116,6 +120,8 @@ func builtinEnv(provider string) []string {
 		return []string{"GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"}
 	case "openai":
 		return []string{"OPENAI_API_KEY"}
+	case "xai":
+		return []string{"XAI_API_KEY"}
 	default:
 		return nil
 	}

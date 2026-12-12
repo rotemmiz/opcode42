@@ -50,14 +50,14 @@ type usageChunk struct {
 // Stream opens a chat-completions stream and returns a channel of llm.Event.
 func (c *Client) Stream(ctx context.Context, req *llm.Request) (<-chan llm.Event, error) {
 	//nolint:bodyclose // openStream transfers the response body to consume or responseFailure.
-	resp, err := c.post(ctx, "/chat/completions", req.Headers, c.buildRequest(req))
+	resp, err := c.post(ctx, "/chat/completions", "text/event-stream", req.Headers, c.buildRequest(req))
 	if err != nil {
 		return nil, err
 	}
 	return openStream(ctx, resp, c.consume), nil
 }
 
-func (c *Client) post(ctx context.Context, route string, headers map[string]string, input any) (*http.Response, error) {
+func (c *Client) post(ctx context.Context, route, accept string, headers map[string]string, input any) (*http.Response, error) {
 	body, err := json.Marshal(input)
 	if err != nil {
 		return nil, err
@@ -67,7 +67,7 @@ func (c *Client) post(ctx context.Context, route string, headers map[string]stri
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
+	httpReq.Header.Set("Accept", accept)
 	if c.APIKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}

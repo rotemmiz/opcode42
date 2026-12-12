@@ -11,14 +11,22 @@ import (
 
 // ResponsesClient uses the stateless OpenAI Responses protocol.
 type ResponsesClient struct {
-	client     *Client
-	providerID string
+	client             *Client
+	providerID         string
+	endpointCompaction bool
 }
 
 // NewResponses builds a Responses client using the same authentication and
 // transport settings as the Chat Completions client.
 func NewResponses(opts Options, providerID string) *ResponsesClient {
 	return &ResponsesClient{client: New(opts), providerID: providerID}
+}
+
+// NewEndpointResponses uses the standalone compaction endpoint for this route.
+func NewEndpointResponses(opts Options, providerID string) *ResponsesClient {
+	client := NewResponses(opts, providerID)
+	client.endpointCompaction = true
+	return client
 }
 
 // Capability reports the model's configured input and tool capabilities.
@@ -31,30 +39,35 @@ func (c *ResponsesClient) Stream(ctx context.Context, req *llm.Request) (<-chan 
 		return nil, err
 	}
 	//nolint:bodyclose // openStream transfers the response body to consume or responseFailure.
-	resp, err := c.client.post(ctx, "/responses", req.Headers, body)
+	resp, err := c.client.post(ctx, "/responses", "text/event-stream", req.Headers, body)
 	if err != nil {
 		return nil, err
 	}
 	return openStream(ctx, resp, c.consume), nil
 }
 
+type responsesConversation struct {
+	Model   string           `json:"model"`
+	Input   []map[string]any `json:"input"`
+	Include []string         `json:"include"`
+	Tools   []map[string]any `json:"tools,omitempty"`
+}
+
 type responsesRequest struct {
-	Model       string           `json:"model"`
-	Input       []map[string]any `json:"input"`
-	Stream      bool             `json:"stream"`
-	Store       bool             `json:"store"`
-	Include     []string         `json:"include"`
-	Tools       []map[string]any `json:"tools,omitempty"`
-	ToolChoice  llm.ToolChoice   `json:"tool_choice,omitempty"`
-	MaxOutput   int              `json:"max_output_tokens,omitempty"`
-	Temperature *float64         `json:"temperature,omitempty"`
-	TopP        *float64         `json:"top_p,omitempty"`
+	responsesConversation
+	Stream      bool           `json:"stream"`
+	Store       bool           `json:"store"`
+	ToolChoice  llm.ToolChoice `json:"tool_choice,omitempty"`
+	MaxOutput   int            `json:"max_output_tokens,omitempty"`
+	Temperature *float64       `json:"temperature,omitempty"`
+	TopP        *float64       `json:"top_p,omitempty"`
 }
 
 func (c *ResponsesClient) build(req *llm.Request) (responsesRequest, error) {
 	out := responsesRequest{
-		Model: req.Model, Stream: true, Include: []string{"reasoning.encrypted_content"},
-		Input: make([]map[string]any, 0, len(req.Messages)+1), MaxOutput: req.MaxOutputTokens,
+		responsesConversation: responsesConversation{Model: req.Model, Include: []string{"reasoning.encrypted_content"},
+			Input: make([]map[string]any, 0, len(req.Messages)+1)},
+		Stream: true, MaxOutput: req.MaxOutputTokens,
 		Temperature: req.Temperature, TopP: req.TopP,
 	}
 	if out.Model == "" {
@@ -84,6 +97,8 @@ func developerMessage(text string) map[string]any {
 	return map[string]any{"type": "message", "role": "developer", "content": text}
 }
 
+const responsesMetadataKey = "openresponses"
+
 func (c *ResponsesClient) appendMessage(input []map[string]any, msg llm.ModelMessage) ([]map[string]any, error) {
 	if msg.Role == llm.RoleSystem {
 		var text []string
@@ -95,17 +110,27 @@ func (c *ResponsesClient) appendMessage(input []map[string]any, msg llm.ModelMes
 		return append(input, developerMessage(strings.Join(text, "\n\n"))), nil
 	}
 	var parts []map[string]any
+	metadata, _ := msg.ProviderMetadata[responsesMetadataKey].(map[string]any)
 	flush := func() {
 		if len(parts) == 0 {
 			return
 		}
 		message := map[string]any{"type": "message", "role": msg.Role, "content": parts}
+		if id, ok := metadata["itemId"].(string); ok {
+			message["id"] = id
+		}
 		if msg.Role == llm.RoleAssistant {
 			message["status"] = "completed"
+			if phase, ok := metadata["phase"]; ok {
+				message["phase"] = phase
+			}
+		} else if status, ok := metadata["status"].(string); ok {
+			message["status"] = status
 		}
 		input = append(input, message)
 		parts = nil
 	}
+	reasoning := make(map[string]map[string]any)
 	for _, part := range msg.Content {
 		switch part.Kind {
 		case llm.ContentText:
@@ -115,11 +140,31 @@ func (c *ResponsesClient) appendMessage(input []map[string]any, msg llm.ModelMes
 			}
 			parts = append(parts, map[string]any{"type": kind, "text": part.Text})
 		case llm.ContentFile:
-			switch {
-			case strings.HasPrefix(part.MediaType, "image/"):
-				parts = append(parts, map[string]any{"type": "input_image", "image_url": part.URL})
-			case part.MediaType == "application/pdf":
-				parts = append(parts, map[string]any{"type": "input_file", "file_data": part.URL, "filename": part.Filename})
+			item := responsesMedia(part)
+			if item != nil {
+				parts = append(parts, item)
+			}
+		case llm.ContentReasoning:
+			flush()
+			meta, _ := part.ProviderMetadata[responsesMetadataKey].(map[string]any)
+			encrypted, _ := meta["reasoningEncryptedContent"].(string)
+			if meta == nil || part.Text == "" && encrypted == "" {
+				continue
+			}
+			id, _ := meta["itemId"].(string)
+			item := reasoning[id]
+			if item == nil {
+				item = map[string]any{"type": "reasoning", "summary": []map[string]any{}}
+				if id != "" {
+					item["id"], reasoning[id] = id, item
+				}
+				input = append(input, item)
+			}
+			if part.Text != "" {
+				item["summary"] = append(item["summary"].([]map[string]any), map[string]any{"type": "summary_text", "text": part.Text})
+			}
+			if value, ok := meta["reasoningEncryptedContent"]; ok {
+				item["encrypted_content"] = value
 			}
 		case llm.ContentToolCall:
 			flush()
@@ -147,4 +192,37 @@ func (c *ResponsesClient) appendMessage(input []map[string]any, msg llm.ModelMes
 	}
 	flush()
 	return input, nil
+}
+
+func responsesMedia(part llm.ContentPart) map[string]any {
+	var item map[string]any
+	switch {
+	case strings.HasPrefix(part.MediaType, "image/"):
+		item = map[string]any{"type": "input_image", "image_url": part.URL}
+	case part.MediaType != "":
+		item = map[string]any{"type": "input_file"}
+		if strings.HasPrefix(part.URL, "data:") {
+			item["file_data"], item["filename"] = part.URL, firstFilename(part)
+		} else {
+			item["file_url"] = part.URL
+		}
+	default:
+		return nil
+	}
+	if meta, ok := part.ProviderMetadata[responsesMetadataKey].(map[string]any); ok {
+		if detail, ok := meta["detail"].(string); ok {
+			item["detail"] = detail
+		}
+	}
+	return item
+}
+
+func firstFilename(part llm.ContentPart) string {
+	if part.Filename != "" {
+		return part.Filename
+	}
+	if part.MediaType == "application/pdf" {
+		return "document.pdf"
+	}
+	return "file"
 }
