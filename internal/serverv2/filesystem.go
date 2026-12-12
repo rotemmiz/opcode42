@@ -28,22 +28,11 @@ type filesystemEntries struct {
 func nativeWorkspaceLocation(w http.ResponseWriter, r *http.Request, cwd string) (sessionLocation, string, bool) {
 	directory := normalizeRequestedDirectory(requestDirectory(r, cwd))
 	absolute := resolveLocationPath(cwd, directory)
-	info, err := os.Stat(absolute)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		writeJSON(w, http.StatusNotFound, locationNotFound{
-			Tag: "LocationNotFoundError", Location: map[string]string{"directory": directory},
-			Message: "Location not found: " + directory,
-		})
-	case err != nil:
-		writeUnexpected(w, r, err)
-	case !info.IsDir():
-		writeUnexpected(w, r, errors.New("location is not a directory"))
-	default:
-		holdLocation(r.Context(), absolute)
-		return sessionLocation{Directory: directory}, absolute, true
+	if !validateWorkspaceDirectory(w, r, directory, absolute) {
+		return sessionLocation{}, "", false
 	}
-	return sessionLocation{}, "", false
+	holdLocation(r.Context(), absolute)
+	return sessionLocation{Directory: directory}, absolute, true
 }
 
 func (routes filesystemRoutes) list(w http.ResponseWriter, r *http.Request) {

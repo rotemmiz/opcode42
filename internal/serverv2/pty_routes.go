@@ -114,22 +114,11 @@ func (routes *ptyRoutes) locationDirectory(r *http.Request) string {
 
 func (routes *ptyRoutes) location(w http.ResponseWriter, r *http.Request) (sessionLocation, bool) {
 	directory := routes.locationDirectory(r)
-	info, err := os.Stat(resolveLocationPath(routes.cwd, directory))
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		writeJSON(w, http.StatusNotFound, locationNotFound{
-			Tag: "LocationNotFoundError", Location: map[string]string{"directory": directory},
-			Message: "Location not found: " + directory,
-		})
-	case err != nil:
-		writeUnexpected(w, r, err)
-	case !info.IsDir():
-		writeUnexpected(w, r, errors.New("location is not a directory"))
-	default:
-		holdLocation(r.Context(), directory)
-		return sessionLocation{Directory: directory}, true
+	if !validateWorkspaceDirectory(w, r, directory, resolveLocationPath(routes.cwd, directory)) {
+		return sessionLocation{}, false
 	}
-	return sessionLocation{}, false
+	holdLocation(r.Context(), directory)
+	return sessionLocation{Directory: directory}, true
 }
 
 func (routes *ptyRoutes) target(w http.ResponseWriter, r *http.Request) (*pty.Manager, sessionLocation, string, bool) {

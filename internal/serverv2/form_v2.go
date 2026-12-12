@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -432,21 +431,12 @@ func (forms *v2Forms) checkOwner(ctx context.Context, scope formScope) error {
 }
 
 func (forms *v2Forms) checkLocation(w http.ResponseWriter, r *http.Request, directory string) bool {
-	info, err := os.Stat(resolveLocationPath(forms.writer.cwd, directory))
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		writeJSON(w, http.StatusNotFound, locationNotFound{
-			Tag: "LocationNotFoundError", Location: map[string]string{"directory": directory}, Message: "Location not found: " + directory,
-		})
-	case err != nil:
-		writeUnexpected(w, r, err)
-	case !info.IsDir():
-		writeUnexpected(w, r, errors.New("location is not a directory"))
-	default:
-		holdLocation(r.Context(), resolveLocationPath(forms.writer.cwd, directory))
-		return true
+	absolute := resolveLocationPath(forms.writer.cwd, directory)
+	if !validateWorkspaceDirectory(w, r, directory, absolute) {
+		return false
 	}
-	return false
+	holdLocation(r.Context(), absolute)
+	return true
 }
 
 func formNotFound(id string) error {

@@ -46,39 +46,28 @@ func locationHandler(cwd string, catalog *project.Catalog, events *eventFeed) ht
 	return func(w http.ResponseWriter, r *http.Request) {
 		directory := normalizeRequestedDirectory(requestDirectory(r, cwd))
 		localPath := resolveLocationPath(cwd, directory)
-		info, err := os.Stat(localPath)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			writeJSON(w, http.StatusNotFound, locationNotFound{
-				Tag:      "LocationNotFoundError",
-				Location: map[string]string{"directory": directory},
-				Message:  "Location not found: " + directory,
-			})
-		case err != nil:
-			writeUnexpected(w, r, err)
-		case !info.IsDir():
-			writeUnexpected(w, r, errors.New("location is not a directory"))
-		default:
-			dir, err := openLocationDirectory(localPath)
-			if err != nil {
-				writeUnexpected(w, r, err)
-				return
-			}
-			_ = dir.Close()
-			holdLocation(r.Context(), localPath)
-			found := resolveLocationProject(r.Context(), worktree.Resolve(localPath))
-			updated, err := catalog.Discover(r.Context(), project.Discovered{
-				ID: found.ID, Directory: found.Directory, Canonical: found.Canonical, VCS: found.VCS,
-			})
-			if err != nil {
-				writeUnexpected(w, r, err)
-				return
-			}
-			if updated != nil {
-				events.publishVolatile("project.updated", localPath, *updated)
-			}
-			writeJSON(w, http.StatusOK, locationInfo{Directory: directory, Project: found})
+		if !validateWorkspaceDirectory(w, r, directory, localPath) {
+			return
 		}
+		dir, err := openLocationDirectory(localPath)
+		if err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+		_ = dir.Close()
+		holdLocation(r.Context(), localPath)
+		found := resolveLocationProject(r.Context(), worktree.Resolve(localPath))
+		updated, err := catalog.Discover(r.Context(), project.Discovered{
+			ID: found.ID, Directory: found.Directory, Canonical: found.Canonical, VCS: found.VCS,
+		})
+		if err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+		if updated != nil {
+			events.publishVolatile("project.updated", localPath, *updated)
+		}
+		writeJSON(w, http.StatusOK, locationInfo{Directory: directory, Project: found})
 	}
 }
 
@@ -108,6 +97,24 @@ func validLocationQuery(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+func validateWorkspaceDirectory(w http.ResponseWriter, r *http.Request, directory, absolute string) bool {
+	info, err := os.Stat(absolute)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		writeJSON(w, http.StatusNotFound, locationNotFound{
+			Tag: "LocationNotFoundError", Location: map[string]string{"directory": directory},
+			Message: "Location not found: " + directory,
+		})
+	case err != nil:
+		writeUnexpected(w, r, err)
+	case !info.IsDir():
+		writeUnexpected(w, r, errors.New("location is not a directory"))
+	default:
+		return true
+	}
+	return false
 }
 
 func resolveLocationProject(ctx context.Context, directory string) locationProject {
