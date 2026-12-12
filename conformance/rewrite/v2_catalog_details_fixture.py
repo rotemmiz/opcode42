@@ -20,6 +20,7 @@ from v2_daemon import select_daemon
 from v2_mcp_fixture import scoped
 from v2_session_reads_fixture import AUTH_REQUIRED, BASIC, difference, response
 from v2_session_write_fixture import post
+from v2_skill_remote_fixture import check_remote_skills
 
 
 SHELL = "/api/config/shell"
@@ -345,6 +346,9 @@ def collect(daemon, state, report):
         skill_directory = state / "skill fixture λ"
         initialize_repository(skill_directory, env)
         report["builtin_skills"] = check_skills(port, skill_directory, check)
+        remote_directory = state / "remote skill λ"
+        initialize_repository(remote_directory, env)
+        check_remote_skills(port, remote_directory, env["XDG_CACHE_HOME"], check)
 
 
 def main():
