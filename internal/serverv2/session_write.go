@@ -188,6 +188,15 @@ func (writer sessionWriter) publishSessionCreated(row session.ReadRow) {
 	writer.events.publishSession("session.created", 0, 1, row.Directory, data, row.ID, row.Time.Updated)
 }
 
+func (writer sessionWriter) publishSessionUsage(ctx context.Context, sessionID string) {
+	row, err := writer.sessions.GetV2(ctx, sessionID)
+	if err == nil {
+		writer.events.publishVolatile("session.usage.updated", "", map[string]any{
+			"sessionID": row.ID, "cost": row.Cost, "tokens": row.Tokens,
+		})
+	}
+}
+
 func (writer sessionWriter) requestedDirectory(location *sessionLocation) string {
 	if location != nil {
 		return location.Directory

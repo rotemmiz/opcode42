@@ -297,6 +297,7 @@ func New(opts Options) (*Server, error) {
 	mux.Delete("/api/debug/location", locations.evict)
 	mux.Post("/api/location/reload", locations.reload)
 	mux.Post("/api/session/{sessionID}/prompt", inbox.admit)
+	mux.Post("/api/session/{sessionID}/generate", prompts.generate)
 	mux.Post("/api/session/{sessionID}/synthetic", inbox.admitSynthetic)
 	mux.Post("/api/session/{sessionID}/command", inbox.command)
 	mux.Get("/api/session/{sessionID}/inbox", inbox.list)

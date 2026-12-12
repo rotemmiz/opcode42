@@ -2148,6 +2148,19 @@
       "additionalProperties": false,
       "$comment": "id,text,files,agents,skills,metadata,delivery,resume"
     },
+    "generate": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "additionalProperties": false,
+      "$comment": "prompt"
+    },
     "synthetic": {
       "type": "object",
       "properties": {

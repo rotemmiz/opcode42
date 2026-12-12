@@ -165,7 +165,7 @@ v2.4.5	session.form.create	POST	/api/session/{sessionID}/form	Sessions	standard	
 v2.4.5	session.form.cancel	DELETE	/api/session/{sessionID}/form/{formID}	Sessions	standard	204,400,401,404,409		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
 v2.4.5	session.form.get	GET	/api/session/{sessionID}/form/{formID}	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
 v2.4.5	session.form.reply	POST	/api/session/{sessionID}/form/{formID}/reply	Sessions	standard	204,400,401,404,409		fixtures/android-interactions-v2.4.5.json	v2_decision_fixture.py	v2-native-opt-in
-v2.4.5	session.generate	POST	/api/session/{sessionID}/generate	Sessions	standard	200,400,401,404,503				v2-listener-pending
+v2.4.5	session.generate	POST	/api/session/{sessionID}/generate	Sessions	standard	200,400,401,404,503			v2_instruction_fixture.py	v2-native-opt-in
 v2.4.5	session.inbox.list	GET	/api/session/{sessionID}/inbox	Sessions	standard	200,400,401,404		fixtures/v2-crash-restart-v2.4.5.json	v2_prompt_admission_fixture.py	v2-native-opt-in
 v2.4.5	session.inbox.cancel	DELETE	/api/session/{sessionID}/inbox/{inboxID}	Sessions	standard	204,400,401,404			v2_prompt_admission_fixture.py	v2-native-opt-in
 v2.4.5	session.inbox.update	PATCH	/api/session/{sessionID}/inbox/{inboxID}	Sessions	standard	204,400,401,404,409		fixtures/v2-crash-restart-v2.4.5.json	v2_prompt_admission_fixture.py	v2-native-opt-in

@@ -333,12 +333,7 @@ func (step *promptStep) complete(ctx context.Context, selected v2provider.Select
 		return err
 	}
 	if usage != nil {
-		row, err := step.turn.runtime.writer.sessions.GetV2(ctx, step.turn.row.ID)
-		if err == nil {
-			step.turn.runtime.writer.events.publishVolatile("session.usage.updated", "", map[string]any{
-				"sessionID": row.ID, "cost": row.Cost, "tokens": row.Tokens,
-			})
-		}
+		step.turn.runtime.writer.publishSessionUsage(ctx, step.turn.row.ID)
 	}
 	return nil
 }
@@ -427,6 +422,10 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 	if err != nil {
 		return nil, err
 	}
+	return modelMessages(history, batchSize, false)
+}
+
+func modelMessages(history []transcript.Entry, batchSize int, settledOnly bool) ([]llm.ModelMessage, error) {
 	messages := make([]llm.ModelMessage, 0, len(history))
 	synthetic := make(map[int]bool)
 	lastInput := -1
@@ -436,7 +435,10 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 			Content  []assistantSpan `json:"content"`
 			Error    *promptFault    `json:"error"`
 			Metadata json.RawMessage `json:"metadata"`
-			Files    []struct {
+			Time     struct {
+				Completed json.RawMessage `json:"completed"`
+			} `json:"time"`
+			Files []struct {
 				Data string `json:"data"`
 				MIME string `json:"mime"`
 				Name string `json:"name"`
@@ -460,6 +462,9 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 		}
 		if err := json.Unmarshal(native, &record); err != nil {
 			return nil, fmt.Errorf("decode prompt history: %w", err)
+		}
+		if settledOnly && entry.Type == "assistant" && (len(record.Time.Completed) == 0 || string(record.Time.Completed) == "null") {
+			break
 		}
 		msg := llm.ModelMessage{Role: llm.RoleUser}
 		switch entry.Type {

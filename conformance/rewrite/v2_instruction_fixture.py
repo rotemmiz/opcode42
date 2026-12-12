@@ -25,6 +25,7 @@ from v2_session_reads_fixture import BASIC, difference
 
 SOURCE = "ses_instruction_fixture"
 HTTP = "ses_instruction_http"
+GENERATION = "ses_generation_fixture"
 MISSING = "ses_instruction_missing"
 ENTRIES = "/api/experimental/session/{}/instructions/entries"
 SESSION = "/api/session/{}"
@@ -32,32 +33,75 @@ LIMIT = 262_144
 UPDATED = "session.instructions.updated"
 FORKED = "session.forked"
 ORDER = ("session.execution.started", UPDATED, "session.inbox.delivered", "session.step.started")
+GENERATION_RESULT = {"text": "Buffered fixture response.", "cost": 57e-6,
+                     "tokens": {"input": 9, "output": 7, "reasoning": 2, "cache": {"read": 3, "write": 0}}}
+ANTHROPIC_RESULT = {"text": "Anthropic fixture response.", "cost": 53e-6,
+                    "tokens": {"input": 9, "output": 7, "reasoning": 0, "cache": {"read": 3, "write": 2}}}
 
 
 @contextmanager
 def provider():
     requests = []
+    rate_limited = False
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
 
         def do_POST(self):
-            if self.path != "/v1/chat/completions":
+            nonlocal rate_limited
+            if self.path not in ("/v1/chat/completions", "/v1/messages"):
                 self.send_error(404)
                 return
-            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            common = {"id": "chatcmpl-fixture", "created": 1, "model": "scripted", "object": "chat.completion.chunk"}
+            value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append(value)
+            if self.path == "/v1/messages":
+                return self.anthropic_stream(value["model"])
+            prompt = message_text(value["messages"][-1])
+            if prompt == "Reject this generation.":
+                body = {"error": {"message": "Fixture rejected", "type": "invalid_request_error"}}
+                return self.reply(json.dumps(body).encode(), "application/json", 400)
+            if prompt == "Retry this generation." and not rate_limited:
+                rate_limited = True
+                body = {"error": {"message": "Fixture rate limit", "type": "rate_limit_error"}}
+                return self.reply(json.dumps(body).encode(), "application/json", 429)
+            generated = prompt in ("Generate from initial instructions.", "Retry this generation.")
+            text = GENERATION_RESULT["text"] if generated else "Fixture response."
+            common = {"id": "chatcmpl-fixture", "created": 1, "model": value["model"], "object": "chat.completion.chunk"}
             chunks = [
-                [{"index": 0, "delta": {"role": "assistant", "content": "Fixture response."}, "finish_reason": None}],
+                [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}],
                 [{"index": 0, "delta": {}, "finish_reason": "stop"}],
                 [],
             ]
             frames = [{**common, "choices": choices} for choices in chunks]
-            frames[-1]["usage"] = {"prompt_tokens": 100, "completion_tokens": 4, "total_tokens": 104}
+            frames[-1]["usage"] = ({
+                "prompt_tokens": 12, "completion_tokens": 9, "total_tokens": 21,
+                "prompt_tokens_details": {"cached_tokens": 3},
+                "completion_tokens_details": {"reasoning_tokens": 2},
+            } if generated else {"prompt_tokens": 100, "completion_tokens": 4, "total_tokens": 104})
             body = ("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames) + "data: [DONE]\n\n").encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
+            self.reply(body, "text/event-stream")
+
+        def anthropic_stream(self, model):
+            events = [
+                {"type": "message_start", "message": {"id": "msg_fixture", "type": "message", "role": "assistant",
+                    "model": model, "content": [], "stop_reason": None, "stop_sequence": None,
+                    "usage": {"input_tokens": 9, "output_tokens": 0, "cache_read_input_tokens": 3,
+                              "cache_creation_input_tokens": 2}}},
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0,
+                 "delta": {"type": "text_delta", "text": ANTHROPIC_RESULT["text"]}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                 "usage": {"output_tokens": 7}},
+                {"type": "message_stop"},
+            ]
+            body = "".join(f'event: {event["type"]}\ndata: {json.dumps(event)}\n\n' for event in events)
+            self.reply(body.encode(), "text/event-stream")
+
+        def reply(self, body, content_type, status=200):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -74,18 +118,31 @@ def provider():
             }},
         }}}
         try:
+            models = config["providers"]["fixture"]["models"]
+            models["alternate"] = {**models["scripted"], "name": "Alternate",
+                                   "cost": {"input": 2, "output": 4, "cache": {"read": 1, "write": 2}}}
+            config["providers"]["fixture-anthropic"] = {
+                "package": "@opencode/ai/providers/anthropic",
+                "settings": config["providers"]["fixture"]["settings"],
+                "models": {"fixture-messages": models["alternate"]},
+            }
             yield config, requests
         finally:
             listener.shutdown()
             worker.join(timeout=5)
 
 
+def message_text(message):
+    content = message.get("content", "")
+    if isinstance(content, list):
+        return "".join(part.get("text", "") for part in content if part.get("type") == "text")
+    return content
+
+
 def instruction_blocks(messages):
     relevant = []
     for message in messages:
-        content = message.get("content", "")
-        if isinstance(content, list):
-            content = "".join(part.get("text", "") for part in content if part.get("type") == "text")
+        content = message_text(message)
         role = message["role"]
         if role == "system":
             relevant.extend((role, block) for block in re.findall(r'<context key="[a-z0-9._-]+">.*?</context>', content, re.S))
@@ -206,6 +263,88 @@ def capture(daemon, state, report):
                                     if row["type"] == "system" or row.get("text", "").startswith("Fixture turn ")]}
         return history
 
+    def generate_cases(stream):
+        create(GENERATION)
+        path = SESSION.format(GENERATION)
+        generate = path + "/generate"
+        call("generate-unauthorized", "POST", generate, {"prompt": "Example."}, auth=None, expect=401)
+        call("generate-invalid-id", "POST", SESSION.format("bad") + "/generate", {"prompt": "Example."},
+             expect=(400, {"_tag": "InvalidRequestError", "message": "Invalid session ID", "field": "sessionID"}))
+        call("generate-invalid-prompt", "POST", generate, {"prompt": 5},
+             expect=(400, invalid('Expected string\n  at ["prompt"]')))
+        call("generate-missing-session", "POST", SESSION.format(MISSING) + "/generate", {"prompt": "Example."},
+             expect=(404, {"_tag": "SessionNotFoundError", "sessionID": MISSING, "message": f"Session not found: {MISSING}"}))
+        removed = workspace / "Removed generation location"
+        removed.mkdir()
+        call("create-generate-removed-location", "POST", "/api/session", {
+            "id": "ses_generate_removed", "location": {"directory": str(removed)},
+        }, expect=200)
+        removed.rmdir()
+        call("generate-missing-location", "POST", SESSION.format("ses_generate_removed") + "/generate",
+             {"prompt": "Example."}, expect=(404, {"_tag": "LocationNotFoundError", "location": {"directory": str(removed)},
+                                                   "message": f"Location not found: {removed}"}))
+        call("generate-select-model", "POST", path + "/model", {"model": {"id": "alternate", "providerID": "fixture"}},
+             expect=(204, None))
+        put("generate-initial", "first", "Generation initial.", sid=GENERATION)
+
+        def buffered(label, prompt, instruction, history_input=None, requests=1):
+            drain(label + "-before", stream)
+            before_request = len(model_requests)
+            before = data(call(label + "-before-detail", "GET", path, expect=200))
+            before_history = data(call(label + "-before-history", "GET", path + "/message?order=asc", expect=200))
+            call(label, "POST", generate, {"prompt": prompt}, expect=(200, {"data": GENERATION_RESULT}))
+            after = data(call(label + "-after-detail", "GET", path, expect=200))
+            after_history = data(call(label + "-after-history", "GET", path + "/message?order=asc", expect=200))
+            call(label + "-empty-inbox", "GET", path + "/inbox", expect=(200, {"data": []}))
+            model = model_requests[-1]
+            messages = model["messages"]
+            relevant = [item for item in drain(label, stream) if item.get("data", {}).get("sessionID") == GENERATION]
+            expected_tokens = {key: before["tokens"][key] + GENERATION_RESULT["tokens"][key]
+                               for key in ("input", "output", "reasoning")}
+            expected_tokens["cache"] = {key: before["tokens"]["cache"][key] + GENERATION_RESULT["tokens"]["cache"][key]
+                                        for key in ("read", "write")}
+            checks[label] = {
+                "request-count": model.get("stream") is True and len(model_requests) == before_request + requests,
+                "model": model["model"] == "alternate",
+                "new-prompt": messages[-1]["role"] == "user" and message_text(messages[-1]) == prompt,
+                "instruction": any(instruction in message_text(item) for item in messages),
+                "history-in-model": history_input is None or all(
+                    (role, text) in [(item["role"], message_text(item)) for item in messages]
+                    for role, text in (("user", history_input), ("assistant", "Fixture response."))),
+                "read-only-history": before_history == after_history and before["time"] == after["time"],
+                "accounted": after["tokens"] == expected_tokens and abs(after["cost"] - before["cost"] - GENERATION_RESULT["cost"]) < 1e-12,
+                "events": [item["type"] for item in relevant] == ["session.usage.updated"]
+                          and relevant[0]["data"] == {"sessionID": GENERATION, "tokens": after["tokens"], "cost": after["cost"]},
+            }
+            if not all(checks[label].values()):
+                failures.append(f"{label}: {checks[label]!r}")
+
+        buffered("generate-initial-preview", "Generate from initial instructions.", "Generation initial.")
+        initial = turn("generate-history", stream, GENERATION)
+        put("generate-pending-edit", "first", "Generation pending edit.", sid=GENERATION)
+        buffered("generate-with-retry", "Retry this generation.", "Generation pending edit.",
+                 history_input=next(row["text"] for row in initial if row["type"] == "user"), requests=2)
+        before = data(call("generate-before-error-detail", "GET", path, expect=200))
+        call("generate-provider-error", "POST", generate, {"prompt": "Reject this generation."},
+             expect=(503, {"_tag": "ServiceUnavailableError", "service": "session generation", "message": "Fixture rejected"}))
+        after = data(call("generate-after-error-detail", "GET", path, expect=200))
+        checks["generate-failure-did-not-charge"] = before == after
+        if before != after:
+            failures.append("a rejected generation changed session state")
+        turn("generate-observe", stream, GENERATION)
+        updates = turns["generate-observe"]["updates"]
+        checks["generate-did-not-consume-instructions"] = len(updates) == 1 and "Generation pending edit." in updates[0]["text"]
+        if not checks["generate-did-not-consume-instructions"]:
+            failures.append(f"generation consumed a pending instruction update: {updates}")
+        call("generate-select-anthropic", "POST", path + "/model",
+             {"model": {"id": "fixture-messages", "providerID": "fixture-anthropic"}}, expect=(204, None))
+        call("generate-anthropic", "POST", generate, {"prompt": "Use the Anthropic fixture."},
+             expect=(200, {"data": ANTHROPIC_RESULT}))
+        last = model_requests[-1]
+        checks["generate-anthropic-selection"] = last["model"] == "fixture-messages" and last.get("stream") is True
+        if not checks["generate-anthropic-selection"]:
+            failures.append("generation did not use the selected Messages provider")
+
     def http_cases():
         entry("empty", "GET", expect=(200, {"data": []}))
         for method, key in (("GET", ""), ("PUT", "key"), ("DELETE", "key")):
@@ -316,6 +455,7 @@ def capture(daemon, state, report):
             }
             if not all(checks["rewind"].values()):
                 failures.append(f"rewind: epoch or history mismatch {checks['rewind']!r}")
+            generate_cases(stream)
     report["provider_requests"] = model_requests
 
 
@@ -324,7 +464,7 @@ def comparable(report):
     # clocks, complete model requests, and the native stream for audit.
     records = report["http"]
     http = {label: {key: value for key, value in result.items() if key != "request"}
-            for label, result in records.items() if label not in ("fork", "rewind-stage")
+            for label, result in records.items() if label not in ("fork", "rewind-stage", "generate-missing-location")
             and not label.startswith("create-") and not label.endswith(("-prompt", "-history", "-detail"))}
     return {"http": http, "turns": report["turns"], "checks": report["checks"]}
 

@@ -61,7 +61,7 @@ CANDIDATE_FIXTURES = {
     ),
     "v2_instruction_fixture.py": (
         "experimental.session.instructions.entry.list experimental.session.instructions.entry.put "
-        "experimental.session.instructions.entry.remove"
+        "experimental.session.instructions.entry.remove session.generate"
     ),
     "v2_plugin_fixture.py": "plugin.list rpc.call skill.list experimental.skill.file",
     "v2_mcp_fixture.py": "mcp.list mcp.resource.catalog",
