@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import hashlib
 import http.client
+import hashlib
 import json
 from pathlib import Path
 import secrets
@@ -745,7 +746,7 @@ def exercise_moves(daemon, state, report):
                 row = read_event(events)
                 session = row.get("data", {}).get("sessionID")
                 if row["type"] in ("session.moved", "project.updated") or (session == active and row["type"] in {
-                    ENQUEUED, DELIVERED, STARTED, "session.step.started", SUCCEEDED,
+                    ENQUEUED, DELIVERED, STARTED, "session.step.started", "session.instructions.updated", SUCCEEDED,
                 }):
                     trace.append(row)
                 if session == active and row["type"] == SUCCEEDED:
@@ -772,6 +773,8 @@ def exercise_moves(daemon, state, report):
                     list(map(location, (workspace, workspace, steered, queued))) and
                     sum(row["type"] == STARTED for row in trace) == 1 and model.calls() == texts,
                     f"Move changed step order, workspace, or provider inputs {model.calls()}")
+            moves_env = verify_move_environment(trace, model.requests(), Path(env["TMPDIR"]) / "opencode",
+                                                workspace, steered, queued, destination)
             expect_location("active-destination", active, queued, moved=True)
             require(request("settled-inbox", "GET", path(active, "inbox")) == [], "Move left pending work")
         with start("moved-restart.log"):
@@ -789,6 +792,45 @@ def exercise_moves(daemon, state, report):
                 previous = result
             require([row for row in history if row["type"] == "location-switched"] == expected_history,
                     "Durable move events did not project their source and destination into history")
+            for updated in moves_env:
+                notice_id = "msg_" + updated["id"].removeprefix("evt_")
+                notice, = [row for row in history if row["id"] == notice_id]
+                require(notice == {"id": notice_id, "type": "system", "time": {"created": updated["created"]},
+                                   "text": updated["data"]["text"], "description": "Instructions updated: core/environment",
+                                   "metadata": {"notice": "instructions", "instructionSources": ["core/environment"]}},
+                        f"Move environment update changed after restart: {notice}")
+
+
+def verify_move_environment(trace, requests, temporary, workspace, steered, queued, destination):
+    def environment(directory, root):
+        return (f"<env>\n  Working directory: {directory}\n  Workspace root folder: {root}\n"
+                f"  Is directory a git repo: yes\n  Platform: {sys.platform}\n"
+                f"  Prefer {temporary.resolve()} over generic system temporary directories such as /tmp; "
+                "it is pre-created and approved for external access.\n</env>")
+
+    def visible(request, role, text):
+        messages = [row["content"] for row in request["messages"] if row["role"] == role]
+        return json.dumps(text, ensure_ascii=False)[1:-1] in json.dumps(messages, ensure_ascii=False)
+
+    def digest(block):
+        return hashlib.sha256(json.dumps(block, ensure_ascii=False).encode()).hexdigest()
+
+    key = "core/environment"
+    updates = [row for row in trace if row["type"] == "session.instructions.updated" and key in row["data"]["delta"]]
+    require(len(updates) == 3, f"Expected an environment baseline and one update per active move: {updates}")
+    initial = environment(workspace, workspace)
+    require(updates[0]["metadata"] == {"instructions": {"initial": True}} and
+            updates[0]["data"]["delta"][key] == digest(initial) and "text" not in updates[0]["data"] and
+            visible(requests[0], "system", "Here is some useful information about the environment you are running in:\n" + initial),
+            "Initial model request had the wrong environment context")
+    for event, request, directory in zip(updates[1:], requests[2:], (steered, queued)):
+        block = environment(directory, destination)
+        text = "The environment you are running in is now:\n" + block
+        notice = "<system-update>\n" + text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "\n</system-update>"
+        require(event["location"] == {"directory": str(directory)} and event["durable"]["version"] == 2 and
+                event["data"]["delta"][key] == digest(block) and event["data"]["text"] == text and
+                visible(request, "user", notice), f"Moved model request had the wrong environment context: {event}")
+    return updates[1:]
 
 
 def wait_checks(request, model):

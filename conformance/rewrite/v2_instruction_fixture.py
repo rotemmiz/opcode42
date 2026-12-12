@@ -308,6 +308,8 @@ def capture(daemon, state, report):
                 "model": model["model"] == "alternate",
                 "new-prompt": messages[-1]["role"] == "user" and message_text(messages[-1]) == prompt,
                 "instruction": any(instruction in message_text(item) for item in messages),
+                "environment": any(item["role"] == "system" and f"Working directory: {workspace}\n" in message_text(item)
+                                   for item in messages),
                 "history-in-model": history_input is None or all(
                     (role, text) in [(item["role"], message_text(item)) for item in messages]
                     for role, text in (("user", history_input), ("assistant", "Fixture response."))),

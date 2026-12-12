@@ -2,9 +2,13 @@ package serverv2
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/rotemmiz/opcode42/internal/session"
+	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
 func (turn *promptExecution) observeContinuationInstructions(ctx context.Context) error {
@@ -19,7 +23,10 @@ func (turn *promptExecution) observeContinuationInstructions(ctx context.Context
 // publication order with inbox delivery and the next model step.
 func (turn *promptExecution) observeInstructions(ctx context.Context) error {
 	writer := turn.runtime.writer
-	baseline, update, err := writer.sessions.ObserveV2Instructions(ctx, turn.row.ID)
+	if turn.environment == "" {
+		turn.environment = turn.runtime.instructionEnvironment(ctx, turn.row, turn.directory())
+	}
+	baseline, update, err := writer.sessions.ObserveV2Instructions(ctx, turn.row.ID, turn.environment)
 	if err != nil {
 		return err
 	}
@@ -42,6 +49,43 @@ func (turn *promptExecution) observeInstructions(ctx context.Context) error {
 	}
 	writer.events.publish(event)
 	return nil
+}
+
+func (prompt *promptRuntime) instructionEnvironment(ctx context.Context, row session.ReadRow, directory string) string {
+	resolved := worktree.Resolve(directory)
+	root, knownCheckout := resolved, true
+	if row.Path != "" {
+		root, knownCheckout = strings.CutSuffix(resolved, string(filepath.Separator)+filepath.FromSlash(row.Path))
+		if root == filepath.VolumeName(resolved) {
+			root += string(filepath.Separator)
+		}
+	}
+	git := "no"
+	// The session subpath identifies its checkout root even when the project's
+	// canonical path is another clone. Reuse it to avoid Git subprocesses per turn.
+	if found, err := prompt.writer.projects.Get(ctx, row.ProjectID); err == nil && knownCheckout {
+		if found.VCS != nil && *found.VCS == "git" {
+			git = "yes"
+		}
+	} else {
+		// Existing sessions may predate V2 discovery or use an older subpath.
+		found := resolveLocationProject(ctx, resolved)
+		root = found.Directory
+		if found.VCS == "git" {
+			git = "yes"
+		}
+	}
+	platform := runtime.GOOS
+	if platform == "windows" {
+		platform = "win32"
+	}
+	return fmt.Sprintf(`<env>
+  Working directory: %s
+  Workspace root folder: %s
+  Is directory a git repo: %s
+  Platform: %s
+  Prefer %s over generic system temporary directories such as /tmp; it is pre-created and approved for external access.
+</env>`, directory, root, git, platform, prompt.temporaryDir)
 }
 
 var escapeInstructionUpdate = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")

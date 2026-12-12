@@ -23,12 +23,13 @@ type PromptResolver interface {
 }
 
 type promptRuntime struct {
-	writer      sessionWriter
-	history     *transcript.Store
-	resolver    PromptResolver
-	tools       *promptTools
-	snapshotDir string
-	parent      context.Context
+	writer       sessionWriter
+	history      *transcript.Store
+	resolver     PromptResolver
+	tools        *promptTools
+	snapshotDir  string
+	temporaryDir string
+	parent       context.Context
 
 	mu      sync.Mutex
 	runs    map[string]*promptRun
@@ -306,6 +307,7 @@ type promptExecution struct {
 	row                 session.ReadRow
 	runState            *promptRun
 	instructionBaseline session.V2InstructionBaseline
+	environment         string
 }
 
 func (turn promptExecution) directory() string {
@@ -432,6 +434,7 @@ func (turn *promptExecution) deliverMove(ctx context.Context, item session.Inbox
 	turn.row.Directory = move.Location.Directory
 	turn.row.ProjectID = move.ProjectID
 	turn.row.Path = move.Subpath
+	turn.environment = ""
 	return nil
 }
 

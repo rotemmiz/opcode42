@@ -224,6 +224,7 @@ func New(opts Options) (*Server, error) {
 	}
 	prompts := newPromptRuntime(opts.PromptContext, writer, opts.Transcript, opts.PromptResolver)
 	prompts.snapshotDir = opts.SnapshotDir
+	prompts.temporaryDir = realTmp
 	writer.removeRuns = prompts.removeSession
 	forms := newV2Forms(writer)
 	permissions := newPermissionRuntime(writer)

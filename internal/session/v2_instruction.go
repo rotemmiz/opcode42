@@ -119,7 +119,10 @@ func forkV2Instructions(ctx context.Context, tx *sql.Tx, sourceID, childID strin
 	}
 	hashes := make(map[string]string, len(current))
 	for key, value := range current {
-		hashes["api/"+key] = value.Hash
+		if key != v2EnvironmentSource {
+			key = "api/" + key
+		}
+		hashes[key] = value.Hash
 	}
 	baseline := V2InstructionBaseline{Text: baselineV2Instructions(current)}
 	return entries, hashes, writeV2InstructionState(ctx, tx, childID, baseline, current, 0)

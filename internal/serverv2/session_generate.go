@@ -60,7 +60,7 @@ func (runtime *promptRuntime) generateText(ctx context.Context, row session.Read
 	if err != nil {
 		return generatedSessionText{}, err
 	}
-	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, row.ID)
+	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, row.ID, runtime.instructionEnvironment(ctx, row, directory))
 	if err != nil {
 		return generatedSessionText{}, err
 	}

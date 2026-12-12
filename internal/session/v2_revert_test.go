@@ -185,7 +185,7 @@ func TestV2RevertAtUnnumberedMessageResetsInstructionBaseline(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, update, err := store.ObserveV2Instructions(ctx, target.ID); err != nil || update == nil || update.Sequence != 1 {
+	if _, update, err := store.ObserveV2Instructions(ctx, target.ID, ""); err != nil || update == nil || update.Sequence != 1 {
 		t.Fatalf("initial observation: %+v, %v", update, err)
 	}
 	if _, err := store.SetV2Revert(ctx, target.ID, json.RawMessage(`{"messageID":"msg_old"}`)); err != nil {
@@ -194,7 +194,7 @@ func TestV2RevertAtUnnumberedMessageResetsInstructionBaseline(t *testing.T) {
 	if _, err := store.CommitV2Revert(ctx, target.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, update, err := store.ObserveV2Instructions(ctx, target.ID); err != nil || update == nil || !update.Initial {
+	if _, update, err := store.ObserveV2Instructions(ctx, target.ID, ""); err != nil || update == nil || !update.Initial {
 		t.Fatalf("observation after revert: %+v, %v", update, err)
 	}
 }

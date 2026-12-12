@@ -50,25 +50,29 @@ class _RestartModel:
         self.blocked = threading.Event()
         self._released = threading.Event()
         self._lock = threading.Lock()
-        self._calls = []
+        self._requests = []
         self._blocked_prompt = blocked_prompt
         self._claimed = False
         self._complete = False
 
     def calls(self):
         """Snapshot the last user text of each request in observed order."""
+        return [_last_user_text(request) for request in self.requests()]
+
+    def requests(self):
+        """Snapshot the provider requests in observed order."""
         with self._lock:
-            return list(self._calls)
+            return list(self._requests)
 
     def release(self, *, complete=False):
         """Release the held response, optionally forwarding its remaining frames."""
         self._complete = complete
         self._released.set()
 
-    def _observe(self, prompt):
+    def _observe(self, request):
         with self._lock:
-            self._calls.append(prompt)
-            if prompt == self._blocked_prompt and not self._claimed:
+            self._requests.append(request)
+            if not self._claimed and _last_user_text(request) == self._blocked_prompt:
                 self._claimed = True
                 return True
             return False
@@ -113,7 +117,7 @@ def restart_model(state, log, blocked_prompt):
                     body = self.rfile.read(size)
                     if len(body) != size:
                         raise ValueError("Incomplete request body")
-                    hold = model._observe(_last_user_text(json.loads(body)))
+                    hold = model._observe(json.loads(body))
                 except (ValueError, AttributeError, TypeError):
                     self.send_error(400, "Invalid chat completion request")
                     return
