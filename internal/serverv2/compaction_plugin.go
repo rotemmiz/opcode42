@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"slices"
 
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
-	"github.com/rotemmiz/opcode42/internal/pluginbridge"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/transcript"
 	"github.com/rotemmiz/opcode42/internal/v2provider"
@@ -58,26 +55,15 @@ func (turn promptExecution) compactionTools(ctx context.Context, selected v2prov
 	return tools.definitions(ctx, scope), nil
 }
 
-func (turn promptExecution) applyCompactionHooks(ctx context.Context, selected v2provider.Selection,
+func (turn promptExecution) applyCompactionHooks(ctx context.Context, hooks sessionHooks, selected v2provider.Selection,
 	request *llm.Request, window transcript.ContextWindow, buffer any) (*compactionPluginResult, error) {
-	routes := turn.runtime.plugins
-	if routes == nil || routes.host == nil {
-		return nil, nil
-	}
-	plugins, err := routes.host.Load(ctx, turn.directory(), routes.callbacks(turn.directory()))
-	if err != nil {
-		return nil, err
-	}
 	const method = "session.hook.compaction"
-	hooks := slices.DeleteFunc(slices.Clone(plugins), func(plugin *pluginbridge.V2Plugin) bool {
-		_, found := plugin.Methods()[method]
-		return !found
-	})
-	if len(hooks) == 0 {
+	if !hooks.has(method) {
 		return nil, nil
 	}
 	tools := request.Tools
 	if tools == nil {
+		var err error
 		tools, err = turn.compactionTools(ctx, selected)
 		if err != nil {
 			return nil, err
@@ -101,7 +87,7 @@ func (turn promptExecution) applyCompactionHooks(ctx context.Context, selected v
 		return nil, err
 	}
 	event := compactionPluginEvent{
-		SessionID: turn.row.ID, Model: compactionModel(selected), Agent: selected.Agent,
+		SessionID: turn.row.ID, Model: selectionModelRef(selected), Agent: selected.Agent,
 		System: make([]compactionSystemPart, 0, len(request.SystemPrompts)), Messages: messages,
 		Options: options, Tools: make(map[string]compactionTool, len(tools)),
 	}
@@ -111,20 +97,8 @@ func (turn promptExecution) applyCompactionHooks(ctx context.Context, selected v
 	for _, tool := range tools {
 		event.Tools[tool.Name] = compactionTool{Description: tool.Description, Input: tool.InputSchema}
 	}
-	encoded, err := json.Marshal(event)
+	event, err = triggerSessionHook(ctx, hooks, method, event)
 	if err != nil {
-		return nil, err
-	}
-	wire := json.RawMessage(encoded)
-	for _, plugin := range hooks {
-		out, err := plugin.Call(ctx, method, wire)
-		if err != nil {
-			return nil, fmt.Errorf("compaction hook: %w", err)
-		}
-		wire = out
-	}
-	event = compactionPluginEvent{}
-	if err := json.Unmarshal(wire, &event); err != nil {
 		return nil, err
 	}
 	if event.Result != nil {

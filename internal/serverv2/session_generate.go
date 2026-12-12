@@ -89,6 +89,9 @@ func (runtime *promptRuntime) generateText(ctx context.Context, row session.Read
 		}
 		request.Tools = tools.definitions(ctx, scope)
 	}
+	if err := runtime.prepareModelRequest(ctx, row, directory, "generate", selected, request); err != nil {
+		return generatedSessionText{}, err
+	}
 	completion, err := generateWithRetry(ctx, selected.Provider, request, nil)
 	if err != nil {
 		return generatedSessionText{}, err

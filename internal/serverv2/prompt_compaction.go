@@ -173,12 +173,19 @@ func (turn promptExecution) compactWindow(ctx context.Context, work *compactionR
 			return err
 		}
 	}
-	result, err := turn.applyCompactionHooks(ctx, selected, &request, preview.Window, plan.buffer)
+	hooks, err := turn.runtime.plugins.sessionHooks(ctx, turn.directory())
 	if err != nil {
 		return err
 	}
+	result, err := turn.applyCompactionHooks(ctx, hooks, selected, &request, preview.Window, plan.buffer)
+	if err != nil {
+		return err
+	}
+	if err := turn.runtime.applyModelRequestHook(ctx, hooks, turn.row, "compaction", selected, &request); err != nil {
+		return err
+	}
 	if result != nil {
-		work.Model = compactionModel(selected)
+		work.Model = selectionModelRef(selected)
 		work.Summary, work.Native, work.Metadata = &result.Summary, result.Native, result.Metadata
 		if !plan.native && keepID != "" {
 			if work.Metadata == nil {
@@ -212,7 +219,7 @@ func (turn promptExecution) compactWindow(ctx context.Context, work *compactionR
 			work.Metadata = map[string]any{"keepID": keepID}
 		}
 	}
-	work.Model = compactionModel(selected)
+	work.Model = selectionModelRef(selected)
 	work.Summary = &text
 	return nil
 }
@@ -224,7 +231,7 @@ func summaryOutputLimit(output int) int {
 	return min(output, 256000)
 }
 
-func compactionModel(selected v2provider.Selection) *writeModel {
+func selectionModelRef(selected v2provider.Selection) *writeModel {
 	model := &writeModel{ID: selected.ModelID, ProviderID: selected.ProviderID}
 	if selected.Variant != "" {
 		model.Variant = &selected.Variant

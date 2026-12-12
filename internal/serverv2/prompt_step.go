@@ -141,13 +141,9 @@ func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Se
 		window, request, requestErr = step.prepareRequest(ctx, selected, batchSize)
 	}
 	now := time.Now().UnixMilli()
-	model := writeModel{ID: selected.ModelID, ProviderID: selected.ProviderID}
-	if selected.Variant != "" {
-		model.Variant = &selected.Variant
-	}
 	step.assistant = assistantTurnRecord{
 		ID: id.Ascending(id.Message), Type: "assistant", Time: assistantTurnTime{Created: now},
-		Agent: selected.Agent, Model: model, Content: []assistantSpan{},
+		Agent: selected.Agent, Model: *selectionModelRef(selected), Content: []assistantSpan{},
 	}
 	err := requestErr
 	if err == nil {
@@ -236,6 +232,9 @@ func (step *promptStep) prepareRequest(ctx context.Context, selected v2provider.
 }
 
 func (step *promptStep) stream(ctx context.Context, selected v2provider.Selection, request *llm.Request) error {
+	if err := step.turn.runtime.prepareModelRequest(ctx, step.turn.row, step.turn.directory(), "primary", selected, request); err != nil {
+		return err
+	}
 	upstream, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := selected.Provider.Stream(upstream, request)
