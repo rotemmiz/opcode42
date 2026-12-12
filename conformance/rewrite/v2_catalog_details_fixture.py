@@ -134,22 +134,6 @@ def collect(daemon, state, report):
         check("shell", SHELL, shells)
         check("shell-other", scoped(SHELL, other), shells)
         check("shell-scalar-location-ignored", SHELL + "?location=invalid", shells)
-        ran = post(port, scoped("/api/shell", workspace), {"command": "true"}, BASIC)
-        if ran.get("status") != 200:
-            raise ValueError(f"configured shell failed to start: {ran.get('status')}")
-        info = ran["body"]["data"]
-        checked["direct-shell-selection"] = info["shell"]
-        if info["shell"] != str(configured_shell):
-            failures.append("direct shell did not use the project's configured shell")
-        for _ in range(40):
-            finished = request(port, scoped(f"/api/shell/{info['id']}", workspace), BASIC)
-            info = (finished.get("body") or {}).get("data", info)
-            if info.get("status") != "running":
-                break
-            time.sleep(0.025)
-        checked["direct-shell-exit"] = info.get("exit")
-        if info.get("exit") != 91:
-            failures.append("configured shell did not return its fixture exit code")
         for name, endpoint in (("shell", SHELL), ("agent", item("agent", "missing")), ("provider", item("provider", "missing"))):
             absent = state / "absent"
             check(name + "-auth-first", scoped(endpoint, absent), AUTH_REQUIRED, None)
@@ -213,6 +197,24 @@ def collect(daemon, state, report):
             "id": "openai-alias", "canonical": "openai", "name": openai["name"], "activation": "enabled",
             "package": openai["package"], "settings": openai["settings"],
         }))
+
+        # Exercise shell selection after the catalog reads have loaded project configuration.
+        ran = post(port, scoped("/api/shell", workspace), {"command": "true"}, BASIC)
+        if ran.get("status") != 200:
+            raise ValueError(f"configured shell failed to start: {ran.get('status')}")
+        info = ran["body"]["data"]
+        checked["direct-shell-selection"] = info["shell"]
+        if info["shell"] != str(configured_shell):
+            failures.append(f"direct shell used {info['shell']!r}, expected {str(configured_shell)!r}")
+        for _ in range(40):
+            finished = request(port, scoped(f"/api/shell/{info['id']}", workspace), BASIC)
+            info = (finished.get("body") or {}).get("data", info)
+            if info.get("status") != "running":
+                break
+            time.sleep(0.025)
+        checked["direct-shell-exit"] = info.get("exit")
+        if info.get("exit") != 91:
+            failures.append("configured shell did not return its fixture exit code")
 
 
 def main():
