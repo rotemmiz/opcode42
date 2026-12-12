@@ -246,6 +246,10 @@ func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
 		var loaded bool
 		var err error
 		data, loaded, err = skill.Read(r.Context(), file)
+		if errors.Is(err, mcp.ErrSkillOffline) {
+			replacement := routes.runtime.reconnectSkill(r.Context(), directory, skill, err)
+			data, loaded, err = replacement.Read(r.Context(), file)
+		}
 		switch {
 		case errors.Is(err, mcp.ErrSkillFileNotFound):
 			writeSkillFileNotFound(w, file)

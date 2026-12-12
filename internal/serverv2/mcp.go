@@ -12,6 +12,7 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/mcp"
+	"github.com/rotemmiz/opcode42/internal/storage"
 	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
@@ -24,6 +25,7 @@ type nativeMCP struct {
 	cancel    context.CancelFunc
 	config    *configRoutes
 	locations *locationLifecycle
+	skillDB   *storage.DB
 
 	mu     sync.Mutex
 	closed bool
@@ -103,7 +105,7 @@ func (runtime *nativeMCP) scope(directory string) (*mcpLocation, error) {
 	scope = &mcpLocation{
 		ctx:       ctx,
 		cancel:    cancel,
-		manager:   mcp.NewNativeManager(servers).WithBus(mcpLocationEvents{runtime, directory, ctx}),
+		manager:   mcp.NewNativeManager(servers).WithBus(mcpLocationEvents{runtime, directory, ctx}).WithSkillCache(runtime.skillDB, directory),
 		done:      make(chan struct{}),
 		policies:  permission.policies,
 		skills:    mcpSkillFlag(documents),
@@ -245,6 +247,22 @@ func (runtime *nativeMCP) manager(ctx context.Context, directory string) (*mcp.M
 		return nil, err
 	}
 	return scope.manager, nil
+}
+
+func (runtime *nativeMCP) reconnectSkill(ctx context.Context, directory string, skill mcp.Skill, readErr error) mcp.Skill {
+	runtime.mu.Lock()
+	scope := runtime.scopes[directory]
+	runtime.mu.Unlock()
+	if scope == nil {
+		return skill
+	}
+	transition := scope.transitionLock(skill.ServerName())
+	transition.Lock()
+	defer transition.Unlock()
+	if ctx.Err() != nil {
+		return skill
+	}
+	return scope.manager.ReconnectSkill(scope.ctx, skill, readErr)
 }
 
 // A model step keeps the manager it advertised. Its next step can use a

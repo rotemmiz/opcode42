@@ -14,6 +14,8 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/rotemmiz/opcode42/internal/storage"
 )
 
 // sanitizeRe matches characters not allowed in a tool name; opencode replaces
@@ -88,9 +90,11 @@ type Manager struct {
 	tools   map[string][]mcp.Tool // server name → its tools
 	// resources caches each connected server's resources/list result (empty when
 	// the server does not support resources).
-	resources map[string][]mcp.Resource // server name → its resources
-	templates map[string]*resourceTemplateLoad
-	skills    map[string]*skillConnection
+	resources      map[string][]mcp.Resource // server name → its resources
+	templates      map[string]*resourceTemplateLoad
+	skills         map[string]*skillConnection
+	skillDB        *storage.DB
+	skillDirectory string
 	// dynamic holds servers added at runtime via Add() (mcp/index.ts State.config),
 	// merged over the config-loaded `servers` for lookups.
 	dynamic map[string]Server

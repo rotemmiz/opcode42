@@ -85,6 +85,7 @@ func (m *Manager) Disconnect(ctx context.Context, name string) error {
 		return ErrServerNotFound
 	}
 	client := m.detachLocked(name)
+	m.forgetSkillListing(name)
 	m.status[name] = Status{Status: "disabled"}
 	m.mu.Unlock()
 	closeConnection(client)
@@ -102,6 +103,7 @@ func (m *Manager) Remove(ctx context.Context, name string) error {
 		return ErrServerNotFound
 	}
 	client := m.detachLocked(name)
+	m.forgetSkillListing(name)
 	delete(m.servers, name)
 	delete(m.dynamic, name)
 	delete(m.status, name)
@@ -226,6 +228,7 @@ func (m *Manager) statusOf(name string) Status {
 // the initial connect. It dials WITHOUT holding m.mu (I/O), then publishes under
 // the lock, dropping the result if Close ran during the dial.
 func (m *Manager) connectOne(ctx context.Context, name string, s Server) {
+	key := m.prepareSkillListing(ctx, s)
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -266,9 +269,10 @@ func (m *Manager) connectOne(ctx context.Context, name string, s Server) {
 		m.clients[name] = client
 		m.tools[name] = tools
 		m.resources[name] = resources
-		m.attachSkillConnection(ctx, s, client)
+		m.attachSkillConnection(ctx, s, key, client)
 	}
 	m.status[name] = status
+	m.noteSkillConnectionStatus(name, status)
 	m.mu.Unlock()
 	closeConnection(previous)
 	m.publishStatus(s, client != nil)
@@ -315,7 +319,6 @@ func (m *Manager) detachLocked(name string) conn {
 	delete(m.templates, name)
 	if skills := m.skills[name]; skills != nil {
 		skills.cancel()
-		delete(m.skills, name)
 	}
 	return client
 }

@@ -100,6 +100,7 @@ func runV2(opts options) error {
 		WorktreeDir:   filepath.Join(filepath.Dir(dbPath), "worktree"),
 		PersistentPTY: persistentPTY,
 		Plugins:       pluginbridge.NewV2Host(db, firstNonEmpty(os.Getenv("OPCODE42_V2_PLUGIN_RUNTIME"), "bun"), pluginScript),
+		MCPDatabase:   db,
 	})
 	if err != nil {
 		return err

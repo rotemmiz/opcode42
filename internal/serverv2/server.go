@@ -29,6 +29,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/pluginbridge"
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/session"
+	"github.com/rotemmiz/opcode42/internal/storage"
 	"github.com/rotemmiz/opcode42/internal/transcript"
 	"github.com/rotemmiz/opcode42/internal/v2provider"
 	"github.com/rotemmiz/opcode42/internal/v2shell"
@@ -54,6 +55,7 @@ type Options struct {
 	WorktreeDir    string
 	PersistentPTY  PersistentPTYOwner
 	Plugins        *pluginbridge.V2Host
+	MCPDatabase    *storage.DB
 }
 
 type serverCapabilities struct {
@@ -248,6 +250,7 @@ func New(opts Options) (*Server, error) {
 		mux.Get("/api/shell/{id}/output", routes.output)
 	}
 	mcpRuntime := newNativeMCP(opts.PromptContext, opts.Cwd, events)
+	mcpRuntime.skillDB = opts.MCPDatabase
 	configRoutes := newConfigRoutes(opts.Cwd, opts.Version, mcpRuntime)
 	mcpRuntime.config = configRoutes
 	mux.Get("/api/config", configRoutes.get)

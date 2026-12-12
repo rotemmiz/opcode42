@@ -6,7 +6,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"syscall"
 
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/rotemmiz/opcode42/internal/resource"
@@ -29,9 +33,10 @@ func (skill Skill) ManifestContent() string {
 }
 
 func (skill Skill) cached(file skillResource) ([]byte, bool) {
-	skill.owner.mu.Lock()
-	defer skill.owner.mu.Unlock()
-	data, ok := skill.owner.verified[skillCacheKey{skill: skill.uri, file: file}]
+	cache := skill.owner.cache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	data, ok := cache.verified[skillCacheKey{skill: skill.uri, file: file}]
 	return data, ok
 }
 
@@ -49,17 +54,21 @@ func (skill Skill) Read(ctx context.Context, name string) ([]byte, bool, error) 
 	if err != nil {
 		return nil, false, err
 	}
-	skill.owner.mu.Lock()
-	defer skill.owner.mu.Unlock()
+	cache := skill.owner.cache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
 	key := skillCacheKey{skill: skill.uri, file: file}
-	if cached, ok := skill.owner.verified[key]; ok {
+	if cached, ok := cache.verified[key]; ok {
 		return cached, false, nil
 	}
-	skill.owner.verified[key] = data
+	cache.verified[key] = data
 	return data, true, nil
 }
 
 func (skill Skill) read(ctx context.Context, name string, file skillResource) ([]byte, error) {
+	if skill.owner.client == nil || skill.owner.ctx.Err() != nil {
+		return nil, skill.owner.offlineError()
+	}
 	ctx, cancel := context.WithTimeout(ctx, skill.owner.execution)
 	defer cancel()
 	stop := context.AfterFunc(skill.owner.ctx, cancel)
@@ -68,6 +77,11 @@ func (skill Skill) read(ctx context.Context, name string, file skillResource) ([
 	request.Params.URI = file.URI
 	reply, err := skill.owner.client.ReadResource(ctx, request)
 	if err != nil {
+		if errors.Is(err, transport.ErrTransportClosed) || errors.Is(err, transport.ErrSessionTerminated) ||
+			errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) ||
+			errors.Is(err, syscall.EPIPE) {
+			return nil, skillOfflineError{message: err.Error(), transportFailed: true}
+		}
 		return nil, err
 	}
 	data, err := skillResourceBytes(reply, file.URI)

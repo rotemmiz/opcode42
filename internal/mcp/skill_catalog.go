@@ -30,6 +30,8 @@ type skillClient interface {
 }
 
 type skillConnection struct {
+	server    string
+	key       string
 	client    skillClient
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -41,6 +43,11 @@ type skillConnection struct {
 	loading bool
 	queued  bool
 
+	cache *skillFileCache
+	retry atomic.Pointer[skillRetry]
+}
+
+type skillFileCache struct {
 	mu       sync.Mutex
 	verified map[skillCacheKey][]byte
 }
@@ -62,15 +69,16 @@ type skillResource struct {
 	Size   int64  `json:"size"`
 }
 
-func (m *Manager) attachSkillConnection(ctx context.Context, server Server, connection conn) {
-	client, ok := connection.(skillClient)
-	if !server.Skills || !ok {
-		return
-	}
-	caps := client.GetServerCapabilities()
-	if _, ok := caps.Extensions[skillsExtension]; !ok || caps.Resources == nil {
-		return
-	}
+type listedSkill struct {
+	URI         string `json:"uri"`
+	Frontmatter struct {
+		Name        string  `json:"name"`
+		Description *string `json:"description"`
+	} `json:"frontmatter"`
+	Resources []skillResource `json:"resources"`
+}
+
+func newSkillConnection(ctx context.Context, server Server, key string, client skillClient) *skillConnection {
 	timeout, execution := defaultTimeout, defaultNativeExecutionTimeout
 	if server.Timeout > 0 {
 		timeout = time.Duration(server.Timeout) * time.Millisecond
@@ -78,13 +86,69 @@ func (m *Manager) attachSkillConnection(ctx context.Context, server Server, conn
 	if server.ExecutionTimeout > 0 {
 		execution = time.Duration(server.ExecutionTimeout) * time.Millisecond
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	return &skillConnection{
+		server: server.Name, key: key, client: client, ctx: ctx, cancel: cancel, timeout: timeout, execution: execution,
+		cache: &skillFileCache{verified: make(map[skillCacheKey][]byte)},
+	}
+}
+
+func (m *Manager) attachSkillConnection(ctx context.Context, server Server, key string, connection conn) {
+	client, ok := connection.(skillClient)
+	if key == "" || !ok {
+		return
+	}
+	caps := client.GetServerCapabilities()
+	if _, ok := caps.Extensions[skillsExtension]; !ok || caps.Resources == nil {
+		return
+	}
+	current := newSkillConnection(ctx, server, key, client)
+	if previous := m.skills[server.Name]; previous != nil && previous.key == key {
+		current.cache = previous.cache
+		current.entries = slices.Clone(previous.entries)
+		for i := range current.entries {
+			current.entries[i].owner = current
+		}
+		previous.cancel()
+	}
+	m.skills[server.Name] = current
+}
+
+// prepareSkillListing makes a previously verified listing visible during startup.
+func (m *Manager) prepareSkillListing(ctx context.Context, server Server) string {
+	var key string
+	if server.Skills && server.enabled() {
+		key = m.skillCacheKey(server)
+	}
+	m.mu.Lock()
+	if current := m.skills[server.Name]; current != nil && current.key == key {
+		m.mu.Unlock()
+		return key
+	}
+	m.forgetSkillListing(server.Name)
+	m.mu.Unlock()
+	if key == "" || ctx.Err() != nil {
+		return key
+	}
+	current := newSkillConnection(ctx, server, key, nil)
+	current.entries, _ = current.decodeListing(server.Name, m.readSkillListing(ctx, key))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || ctx.Err() != nil {
+		current.cancel()
+		return key
+	}
 	if m.skills == nil {
 		m.skills = make(map[string]*skillConnection)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	m.skills[server.Name] = &skillConnection{
-		client: client, ctx: ctx, cancel: cancel, timeout: timeout, execution: execution,
-		verified: make(map[skillCacheKey][]byte),
+	m.skills[server.Name] = current
+	return key
+}
+
+func (m *Manager) forgetSkillListing(name string) {
+	if skills := m.skills[name]; skills != nil {
+		skills.cancel()
+		delete(m.skills, name)
 	}
 }
 
@@ -103,7 +167,7 @@ func (m *Manager) scheduleSkillList(name string, connection conn) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	current := m.skills[name]
-	if current == nil || current.client != connection {
+	if current == nil || current.client != connection || m.clients[name] != connection {
 		return
 	}
 	if current.loading {
@@ -117,17 +181,21 @@ func (m *Manager) scheduleSkillList(name string, connection conn) {
 func (m *Manager) loadSkillList(name string, current *skillConnection) {
 	for {
 		ctx, cancel := context.WithTimeout(current.ctx, current.timeout)
-		entries, err := current.list(ctx, name)
+		raw, err := current.list(ctx)
 		cancel()
 		if err != nil && current.ctx.Err() == nil {
 			slog.Warn("list MCP skills", "server", name, "error", err)
 		}
+		entries, accepted := current.decodeListing(name, raw)
 		m.mu.Lock()
-		if m.skills[name] != current {
+		if m.skills[name] != current || current.ctx.Err() != nil {
 			m.mu.Unlock()
 			return
 		}
 		changed := err == nil && !reflect.DeepEqual(current.entries, entries)
+		if err == nil {
+			m.saveSkillListing(current.ctx, current.key, accepted)
+		}
 		if changed {
 			current.entries = entries
 		}
@@ -145,8 +213,8 @@ func (m *Manager) loadSkillList(name string, current *skillConnection) {
 
 var skillRequestID atomic.Uint64
 
-func (c *skillConnection) list(ctx context.Context, name string) ([]Skill, error) {
-	var entries []Skill
+func (c *skillConnection) list(ctx context.Context) ([]json.RawMessage, error) {
+	var entries []json.RawMessage
 	params := map[string]string{}
 	cursors := map[string]bool{}
 	for {
@@ -171,13 +239,9 @@ func (c *skillConnection) list(ctx context.Context, name string) ([]Skill, error
 		if page.Skills == nil {
 			return nil, errors.New("MCP skills list response requires a skills array")
 		}
-		for _, raw := range page.Skills {
-			if skill, ok := c.parse(raw); ok {
-				entries = append(entries, skill)
-			}
-		}
+		entries = append(entries, page.Skills...)
 		if page.Next == "" {
-			return nameSkills(name, entries), nil
+			return entries, nil
 		}
 		if cursors[page.Next] {
 			return nil, errors.New("MCP skills list returned a repeated cursor")
@@ -187,17 +251,24 @@ func (c *skillConnection) list(ctx context.Context, name string) ([]Skill, error
 	}
 }
 
-func (c *skillConnection) parse(raw json.RawMessage) (Skill, bool) {
-	var entry struct {
-		URI         string `json:"uri"`
-		Frontmatter struct {
-			Name        string  `json:"name"`
-			Description *string `json:"description"`
-		} `json:"frontmatter"`
-		Resources []skillResource `json:"resources"`
+func (c *skillConnection) decodeListing(name string, raw []json.RawMessage) ([]Skill, []listedSkill) {
+	var entries []Skill
+	accepted := make([]listedSkill, 0, len(raw))
+	for _, row := range raw {
+		var entry listedSkill
+		if err := json.Unmarshal(row, &entry); err != nil {
+			continue
+		}
+		if skill, ok := c.parse(entry); ok {
+			entries = append(entries, skill)
+			accepted = append(accepted, entry)
+		}
 	}
-	if err := json.Unmarshal(raw, &entry); err != nil || entry.Frontmatter.Name == "" ||
-		entry.Frontmatter.Description == nil || !strings.HasSuffix(entry.URI, "/SKILL.md") {
+	return nameSkills(name, entries), accepted
+}
+
+func (c *skillConnection) parse(entry listedSkill) (Skill, bool) {
+	if entry.Frontmatter.Name == "" || entry.Frontmatter.Description == nil || !strings.HasSuffix(entry.URI, "/SKILL.md") {
 		return Skill{}, false
 	}
 	root := strings.TrimSuffix(entry.URI, "SKILL.md")
