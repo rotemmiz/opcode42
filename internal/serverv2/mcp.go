@@ -265,6 +265,26 @@ func (runtime *nativeMCP) reconnectSkill(ctx context.Context, directory string, 
 	return scope.manager.ReconnectSkill(scope.ctx, skill, readErr)
 }
 
+func (runtime *nativeMCP) confirmSkill(ctx context.Context, directory, server, uri string, allowed func(string) bool) (mcp.Skill, error) {
+	scope, err := runtime.scope(directory)
+	if err != nil {
+		return mcp.Skill{}, err
+	}
+	// Startup holds this server's transition lock until its connection is ready.
+	if lock, ok := scope.transitions.Load(server); ok {
+		transition := lock.(*sync.Mutex)
+		transition.Lock()
+		defer transition.Unlock()
+	}
+	if err := ctx.Err(); err != nil {
+		return mcp.Skill{}, err
+	}
+	if err := scope.ctx.Err(); err != nil {
+		return mcp.Skill{}, err
+	}
+	return scope.manager.ConfirmSkill(ctx, scope.ctx, server, uri, allowed)
+}
+
 // A model step keeps the manager it advertised. Its next step can use a
 // replacement after a reload without dispatching old calls to a new process.
 func (runtime *nativeMCP) forStep(ctx context.Context, directory string) (*mcpLocation, error) {

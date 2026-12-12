@@ -35,6 +35,20 @@ type skillSnapshot struct {
 	ready bool
 }
 
+func (snapshot *skillSnapshot) skill(id string) (resource.V2Skill, bool) {
+	for _, skill := range snapshot.rows {
+		if skill.ID == id {
+			return skill, true
+		}
+	}
+	return resource.V2Skill{}, false
+}
+
+func (snapshot *skillSnapshot) hasMCPSkill(skill mcp.Skill) bool {
+	current, ok := snapshot.mcp[skill.ID]
+	return ok && current.ServerName() == skill.ServerName() && current.URI() == skill.URI()
+}
+
 func (routes *configRoutes) skills(directory string) (*skillSnapshot, error) {
 	scope, err := routes.location(directory)
 	if err != nil {
@@ -239,16 +253,16 @@ func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
 		writeUnexpected(w, r, err)
 		return
 	}
-	index := slices.IndexFunc(skills.rows, func(skill resource.V2Skill) bool { return skill.ID == id })
-	if index < 0 {
+	skill, found := skills.skill(id)
+	if !found {
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"_tag": "SkillNotFoundError", "skill": id, "message": "Skill not found: " + id,
 		})
 		return
 	}
 	var data []byte
-	if skill, ok := skills.mcp[id]; ok {
-		data, err = routes.readMCPSkill(r.Context(), directory, skill, file)
+	if remote, ok := skills.mcp[id]; ok {
+		data, err = routes.readMCPSkill(r.Context(), directory, remote, file)
 		switch {
 		case errors.Is(err, mcp.ErrSkillFileNotFound):
 			writeSkillFileNotFound(w, file)
@@ -264,7 +278,7 @@ func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
 		writeSkillFileNotFound(w, file)
 		return
 	} else {
-		data = []byte(skills.rows[index].Content)
+		data = []byte(skill.Content)
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	_, _ = w.Write(data)

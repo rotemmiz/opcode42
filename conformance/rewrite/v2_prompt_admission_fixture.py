@@ -3,6 +3,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+import hashlib
 import http.client
 import json
 from pathlib import Path
@@ -162,7 +163,12 @@ def exercise(daemon, state, report, wake):
     with restart_model(state / "model", state / "provider.log", HELD_TEXT) as model:
         env = restart_environment(state / "home", workspace, daemon.settings, model.config, password)
         behavior, trace, config, settings = skill_fixture(workspace)
-        settings["policies"] = [{"action": "skill.use", "resource": "blocked-skill", "effect": "deny"}]
+        servers = settings["mcp"]["servers"]
+        servers["disabled"] = {**servers["team"], "disabled": True}
+        settings["policies"] = [
+            {"action": "skill.use", "resource": skill, "effect": "deny"}
+            for skill in ("blocked-skill", "team:billing.blocked")
+        ]
         config.write_text(json.dumps(settings))
         local_skill = workspace / ".opencode/skills/prompt-fixture"
         local_skill.mkdir(parents=True)
@@ -372,6 +378,88 @@ def check_skill_attachments(request, prompt, inbox, retry, workspace, local_skil
              if json.loads(row)["method"] == "resources/read"]
     require(reads == ["skill://fixture/deploy/SKILL.md"] * 2, f"Unexpected prompt skill reads {reads}")
     inbox("stored-skill-prompt-receipts", session, [local, remote])
+    check_skill_uris(request, prompt, inbox, retry, content, session, catalog, behavior, trace, local, remote)
+
+
+def check_skill_uris(request, prompt, inbox, retry, content, session, catalog, behavior, trace, local, remote):
+    listed_uri = "team:skill://fixture/deploy/SKILL.md"
+    listed_id = "team:deploy"
+    alias = prompt("listed-mcp-skill-uri", session, {
+        "id": "msg_listed_skill_uri", "text": "Apply the listed skill", "skills": [{"id": listed_uri}, {"id": listed_id}],
+    }, stored={"text": "Apply the listed skill",
+               "skills": [*remote["payload"]["skills"], {"id": listed_id, "name": listed_id}]})
+    held = [local, remote, alias]
+
+    def rejected(label, address, message, *, status=502, skill=None):
+        error = ({"_tag": "SkillLoadError", "skill": skill or address, "message": message} if status == 502
+                 else {"_tag": "InvalidRequestError", "field": "skills", "message": message})
+        request(label, "POST", path(session, "prompt"), {
+            "text": "Skill confirmation fixture", "skills": [{"id": address}], "resume": False,
+        }, status=status, expected=error)
+
+    rejected("mcp-skill-uri-not-confirmed", "team:skill://fixture/absent/SKILL.md",
+             'MCP server "team" did not confirm skill://fixture/absent/SKILL.md: Fixture skill URI unavailable')
+    rejected("mcp-skill-uri-server-unknown", "missing:skill://billing/disputes/SKILL.md",
+             'MCP server "missing" did not confirm skill://billing/disputes/SKILL.md: MCP server not found: missing')
+    rejected("mcp-skill-uri-server-disabled", "disabled:skill://billing/disputes/SKILL.md",
+             'MCP server "disabled" did not confirm skill://billing/disputes/SKILL.md: MCP server "disabled" is disabled.')
+    blocked = "team:skill://billing/blocked/SKILL.md"
+    rejected("mcp-skill-uri-denied", blocked, f"Skill not found: {blocked}", status=400)
+
+    uri = "skill://billing/disputes/SKILL.md"
+    address, ident = f"team:{uri}", "team:billing.disputes"
+    redirected = "skill://billing/alias/SKILL.md"
+    rejected("mcp-skill-uri-mismatched", f"team:{redirected}",
+             f'MCP server "team" did not confirm {redirected}: skills/get for {redirected} returned {uri}')
+    dynamic = "team:skill://billing/dynamic/SKILL.md"
+    rejected("mcp-skill-uri-dynamic", dynamic, f"Skill not found: {dynamic}", status=400)
+    incomplete = "skill://billing/missing-manifest/SKILL.md"
+    rejected("mcp-skill-uri-no-manifest", f"team:{incomplete}", f'MCP server "team" did not confirm {incomplete}: '
+             f"skills/get returned an invalid entry for {incomplete}: resources must include {incomplete}")
+    manifest = b"---\nname: disputes\ndescription: Preview disputes\n---\n# Disputes\n"
+    expected_hash = hashlib.sha256(manifest).hexdigest()
+    bad_hash = hashlib.sha256(manifest[:-1] + b"!").hexdigest()
+    behavior.write_text('{"SKILL.md":"digest"}')
+    rejected("mcp-skill-uri-digest-mismatch", address,
+             f"Failed to load SKILL.md of skill {ident}: {uri} has digest sha256:{bad_hash}; "
+             f"the skill entry lists sha256:{expected_hash}", skill=ident)
+    inbox("mcp-skill-uri-errors-did-not-enqueue", session, held)
+    behavior.write_text("{}")
+
+    prompt_data = {"text": "Apply the unlisted skill", "skills": [{"id": address}]}
+    stored = {"text": prompt_data["text"], "skills": [{"id": ident, "name": ident, "text": content(
+        ident, 'This skill comes from MCP server "team", not from this machine.\n\n# Disputes', f"skill://{ident}", [],
+    )}]}
+    confirmed = prompt("unlisted-mcp-skill-uri", session, {**prompt_data, "id": "msg_unlisted_skill_uri"}, stored=stored)
+    prompt("confirmed-mcp-skill-id", session, {
+        **prompt_data, "id": "msg_confirmed_skill_id", "skills": [{"id": ident}],
+    }, stored=stored)
+    rows = request("confirmed-skill-published", "GET", catalog)["data"]
+    mcp_rows = [row for row in rows if row["id"].startswith("team:")]
+    require([row["id"] for row in mcp_rows] == [listed_id, ident] and mcp_rows[-1]["content"] == "# Disputes\n",
+            f"Confirmation did not publish the verified skill alongside the listed one: {mcp_rows}")
+
+    behavior.write_text('{"publish":1,"catalog":"duplicates"}')
+
+    def replaced(result):
+        ids = {row["id"] for row in result["data"]}
+        return "team:billing.deploy" in ids and ident not in ids
+
+    require(replaced(until(lambda: request("mcp-skill-confirmation-invalidated", "GET", catalog), replaced)),
+            "Confirmed skill did not expire after the server listing changed")
+    rejected("expired-mcp-skill-id", ident, f"Skill not found: {ident}", status=400)
+    require(retry("receipt-survives-skill-confirmation-expiry", confirmed, delivery="steer") == confirmed,
+            "Pending receipt lost the instructions that were attached before the listing changed")
+    prompt("reconfirm-mcp-skill-uri-after-list-change", session, {
+        **prompt_data, "id": "msg_reconfirm_skill_uri",
+    }, stored=stored)
+    calls = [json.loads(row) for row in trace.read_text().splitlines()]
+    confirmations = [call["params"]["uri"] for call in calls if call["method"] == "skills/get"]
+    expected = ["skill://fixture/absent/SKILL.md", "skill://billing/blocked/SKILL.md", redirected,
+                "skill://billing/dynamic/SKILL.md", incomplete, uri, uri]
+    require(confirmations == expected, f"Unexpected explicit MCP confirmation requests {confirmations}")
+    reads = [call["params"]["uri"] for call in calls if call["method"] == "resources/read"]
+    require(reads == ["skill://fixture/deploy/SKILL.md"] * 2 + [uri, uri], f"Unexpected MCP skill reads {reads}")
 
 
 def wait_path(session):
