@@ -311,7 +311,7 @@ jobs:
             ${{ runner.temp }}/v2-go-native-tool/evidence.json
             ${{ runner.temp }}/v2-go-native-tool/native-tool-events.jsonl
           if-no-files-found: ignore
-      - name: Compare the Go session shell and standard PTY with pinned V2
+      - name: Compare session shell, standard PTY, and WebSocket replay with pinned V2
         run: |
           python3 -B conformance/rewrite/v2_session_shell_fixture.py \
             --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
@@ -322,6 +322,7 @@ jobs:
             --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
             --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
             --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --check-tui-sdk \
             --output "$RUNNER_TEMP/v2-pty-evidence.json"
       - name: Upload V2 session shell and PTY evidence
         if: always()

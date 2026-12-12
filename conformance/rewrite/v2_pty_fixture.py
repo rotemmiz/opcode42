@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pair standard PTY lifecycle and resize against pinned OpenCode V2."""
+"""Pair standard PTY lifecycle, tickets, and socket replay against OpenCode V2."""
 
 import argparse
 from contextlib import ExitStack, closing
@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 from shlex import quote as shell_quote
+import subprocess
 import sys
 import tempfile
 import time
@@ -17,7 +18,7 @@ from urllib.parse import quote, urlencode
 sys.dont_write_bytecode = True
 from capture import normalize, probe
 from capture_event_filters import read_event
-from released_process_fixture import isolated_environment
+from released_process_fixture import go_tui_check, isolated_environment
 from v2_bootstrap_fixture import HOST, PASSWORD, credential, prepare, server
 from v2_daemon import select_daemon
 
@@ -44,7 +45,7 @@ def wait_file(path, expected):
     raise RuntimeError(f"{path.name} did not contain {expected!r}")
 
 
-def collect(daemon, state, records):
+def collect(daemon, state, records, check_tui_sdk):
     env = isolated_environment(state)
     env["SHELL"] = SHELL
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps({"shell": SHELL})
@@ -123,6 +124,38 @@ def collect(daemon, state, records):
             call(name + "-delete", "DELETE", route(API + "/" + identifier, directory), status=204)
             event(name + "-deleted-event", DELETED, identifier, directory)
 
+        def verify_tickets(identifier):
+            path = API + "/" + identifier
+            mint, connect = path + "/connect-token", path + "/connect"
+            ticket_header = {"X-Opencode-Ticket": "1"}
+            foreign = {"Origin": "https://unconfigured.invalid"}
+            call("token-anonymous", "POST", mint, user=None, headers=ticket_header, status=401)
+            call("token-missing-header", "POST", mint, status=403)
+            call("token-wrong-header", "POST", mint, headers={"X-Opencode-Ticket": "2"}, status=403)
+            call("token-origin-rejected", "POST", mint, headers={**ticket_header, **foreign}, status=403)
+            call("token-invalid-id", "POST", API + "/invalid/connect-token", headers=ticket_header, status=400)
+            call("token-other-location", "POST", route(mint, nested), headers=ticket_header, status=404)
+            call("connect-anonymous", path=connect, user=None, status=401)
+            call("connect-invalid-id", path=API + "/invalid/connect", status=400)
+            call("connect-unknown-id", path=API + "/pty_missing/connect", status=404)
+            call("connect-no-upgrade", path=connect, status=400)
+            call("connect-origin-rejected", path=connect, headers=foreign, status=403)
+            call("connect-invalid-ticket", path=connect + "?ticket=fixture-invalid", user=None, status=403)
+
+            minted = call(None, "POST", mint, headers=ticket_header)
+            ticket = minted["body"]["data"]["ticket"]
+            expect(isinstance(ticket, str) and ticket, "standard PTY ticket is missing")
+            expect(minted["body"]["data"]["expires_in"] == 60, "standard PTY ticket lifetime changed")
+            expect(minted["body"]["location"] == {"directory": str(workspace)}, "standard PTY ticket has wrong location")
+            minted["body"]["data"]["ticket"] = "<ticket>"
+            record("token-minted", minted)
+            query = {"ticket": ticket}
+            call("connect-ticket-other-location", path=connect + "?" + urlencode({**query, "location[directory]": str(nested)}),
+                 user=None, status=403)
+            ticket_url = connect + "?" + urlencode(query)
+            call("connect-ticket-no-upgrade", path=ticket_url, user=None, status=400)
+            call("connect-ticket-reuse", path=ticket_url, user=None, status=403)
+
         try:
             expect(data("initial-list") == [], "fresh daemon had a PTY")
             call("anonymous-list", user=None, status=401)
@@ -140,6 +173,7 @@ def collect(daemon, state, records):
             call("missing-location-before-invalid-id", path=route(API + "/invalid", "missing"), status=404)
 
             identifier = create("default", {"title": ""})
+            verify_tickets(identifier)
             remove("default", identifier)
             call("repeat-delete", "DELETE", API + "/" + identifier, status=404)
 
@@ -209,12 +243,17 @@ def collect(daemon, state, records):
             for identifier, directory in live.items():
                 probe(port, "DELETE", route(API + "/" + identifier, directory), "opencode", password=PASSWORD)
 
+        if check_tui_sdk:
+            go_tui_check("TestNativePTYAgainstReleasedServer", port, nested, PASSWORD)
+            record("tui-ticket-socket-and-replay", {"passed": True, "operations": ["pty.connect.token", "pty.connect"]})
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oracle", required=True, type=Path)
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--candidate-config", type=Path)
+    parser.add_argument("--check-tui-sdk", action="store_true", help="also run the Go TUI socket check against each daemon")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     if bool(args.candidate) != bool(args.candidate_config):
@@ -230,8 +269,8 @@ def main():
             records = {}
             results[label] = {**daemon.evidence(), "observations": records}
             try:
-                collect(daemon, root / label, records)
-            except (RuntimeError, KeyError, OSError, ValueError, http.client.HTTPException) as err:
+                collect(daemon, root / label, records, args.check_tui_sdk)
+            except (RuntimeError, KeyError, OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError) as err:
                 failures.append(f"{label}: {err}")
     if "candidate" in results and not failures:
         left, right = (results[label]["observations"] for label in ("oracle", "candidate"))
