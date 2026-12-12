@@ -22,6 +22,8 @@ type configRoutes struct {
 	cwd     string
 	version string
 	runtime *nativeMCP
+	puller  *resource.V2SkillPuller
+	pulls   sync.WaitGroup
 
 	writer  sync.Mutex
 	mu      sync.Mutex
@@ -36,12 +38,15 @@ type configRoutes struct {
 }
 
 type configLocation struct {
-	reload      sync.Mutex
-	entries     atomic.Pointer[[]config.Entry]
-	skills      atomic.Pointer[[]resource.V2Skill]
-	evicted     bool
-	configWatch configWatchSet
-	skillWatch  configWatchSet
+	reload       sync.Mutex
+	ctx          context.Context
+	cancel       context.CancelFunc
+	entries      atomic.Pointer[[]config.Entry]
+	skills       atomic.Pointer[[]resource.V2Skill]
+	configWatch  configWatchSet
+	skillWatch   configWatchSet
+	skillSources []resource.V2SkillSource
+	remoteSkills map[string]*remoteSkillLocation
 }
 
 type configWatchSet struct {
@@ -57,6 +62,7 @@ type configWatchInput struct {
 func newConfigRoutes(cwd, version string, runtime *nativeMCP) *configRoutes {
 	return &configRoutes{
 		cwd: cwd, version: version, runtime: runtime, scopes: make(map[string]*configLocation),
+		puller: resource.NewV2SkillPuller(runtime.ctx),
 		inputs: make(map[configWatchInput]int), watches: make(map[string]int), changes: make(chan struct{}, 1), done: make(chan struct{}),
 	}
 }
@@ -69,7 +75,8 @@ func (routes *configRoutes) location(directory string) (*configLocation, error) 
 	routes.mu.Lock()
 	scope := routes.scopes[directory]
 	if scope == nil {
-		scope = &configLocation{}
+		ctx, cancel := context.WithCancel(routes.runtime.ctx)
+		scope = &configLocation{ctx: ctx, cancel: cancel}
 		routes.scopes[directory] = scope
 	}
 	routes.mu.Unlock()
@@ -130,15 +137,15 @@ func (routes *configRoutes) patch(w http.ResponseWriter, r *http.Request) {
 		writeUnexpected(w, r, err)
 		return
 	}
-	routes.reload(directory, scope)
+	routes.reload(directory, scope, false)
 	routes.changed()
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (routes *configRoutes) reload(directory string, scope *configLocation) {
+func (routes *configRoutes) reload(directory string, scope *configLocation, refreshSkills bool) {
 	scope.reload.Lock()
 	defer scope.reload.Unlock()
-	if scope.evicted || routes.runtime.ctx.Err() != nil {
+	if scope.ctx.Err() != nil {
 		return
 	}
 	previous := scope.entries.Load()
@@ -149,11 +156,13 @@ func (routes *configRoutes) reload(directory string, scope *configLocation) {
 	entries, err := config.LoadEntries(directory)
 	if err != nil {
 		slog.Error("reload V2 configuration", "directory", directory, "error", err)
-		routes.reloadSkills(directory, scope, *previous)
-		return
+		entries = *previous
 	}
 	if !reflect.DeepEqual(*previous, entries) {
 		scope.entries.Store(&entries)
+		maps.DeleteFunc(scope.remoteSkills, func(_ string, remote *remoteSkillLocation) bool {
+			return remote.loaded && len(remote.roots) == 0
+		})
 		if !reflect.DeepEqual(wireConfigEntries(*previous), wireConfigEntries(entries)) {
 			routes.runtime.events.publishVolatile("config.updated", directory, map[string]any{})
 		}
@@ -161,7 +170,9 @@ func (routes *configRoutes) reload(directory string, scope *configLocation) {
 			slog.Error("reload V2 MCP", "directory", directory, "error", err)
 		}
 	}
-	routes.reloadSkills(directory, scope, entries)
+	if refreshSkills {
+		routes.reloadSkills(directory, scope, entries)
+	}
 }
 
 func (routes *configRoutes) evict(directory string) bool {
@@ -172,9 +183,9 @@ func (routes *configRoutes) evict(directory string) bool {
 	if scope == nil {
 		return false
 	}
+	scope.cancel()
 	scope.reload.Lock()
 	defer scope.reload.Unlock()
-	scope.evicted = true
 	routes.releaseWatches(scope.configWatch)
 	routes.releaseWatches(scope.skillWatch)
 	return true
@@ -296,7 +307,10 @@ func (routes *configRoutes) receive(watcher *fsnotify.Watcher) {
 }
 
 func (routes *configRoutes) watch() {
-	defer close(routes.done)
+	defer func() {
+		routes.pulls.Wait()
+		close(routes.done)
+	}()
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
@@ -317,7 +331,7 @@ func (routes *configRoutes) watch() {
 			routes.mu.Unlock()
 			var workers sync.WaitGroup
 			for directory, scope := range scopes {
-				workers.Go(func() { routes.reload(directory, scope) })
+				workers.Go(func() { routes.reload(directory, scope, true) })
 			}
 			workers.Wait()
 		}

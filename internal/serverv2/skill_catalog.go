@@ -1,6 +1,7 @@
 package serverv2
 
 import (
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -11,6 +12,11 @@ import (
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/resource"
 )
+
+type remoteSkillLocation struct {
+	loaded bool
+	roots  []string
+}
 
 func (routes *configRoutes) skills(directory string) ([]resource.V2Skill, error) {
 	scope, err := routes.location(directory)
@@ -33,8 +39,12 @@ func (routes *configRoutes) reloadSkills(directory string, scope *configLocation
 	if previous == nil {
 		return
 	}
+	roots := routes.skillRoots(directory, scope, entries)
+	if scope.ctx.Err() != nil {
+		return
+	}
 	var watch configWatchSet
-	skills := resource.LoadV2Skills(directory, entries, builtinSkills(routes.version, entries), func(path string) {
+	skills := resource.LoadV2Skills(roots, builtinSkills(routes.version, entries), func(path string) {
 		if routes.watcher == nil {
 			return
 		}
@@ -49,6 +59,50 @@ func (routes *configRoutes) reloadSkills(directory string, scope *configLocation
 		scope.skills.Store(&skills)
 		routes.runtime.events.publishVolatile("skill.updated", directory, struct{}{})
 	}
+}
+
+func (routes *configRoutes) skillRoots(directory string, scope *configLocation, entries []config.Entry) []string {
+	sources := resource.V2SkillSources(directory, entries)
+	if !slices.Equal(sources, scope.skillSources) {
+		scope.skillSources = sources
+		clear(scope.remoteSkills)
+	}
+	var roots []string
+	for _, source := range sources {
+		if !source.Remote {
+			roots = append(roots, source.Target)
+			continue
+		}
+		remote := scope.remoteSkills[source.Target]
+		if remote == nil {
+			if scope.remoteSkills == nil {
+				scope.remoteSkills = make(map[string]*remoteSkillLocation)
+			}
+			remote = &remoteSkillLocation{}
+			scope.remoteSkills[source.Target] = remote
+			routes.pulls.Go(func() { routes.pullSkills(scope, source.Target, remote) })
+		}
+		roots = append(roots, remote.roots...)
+	}
+	return roots
+}
+
+func (routes *configRoutes) pullSkills(scope *configLocation, source string, remote *remoteSkillLocation) {
+	roots, err := routes.puller.Pull(scope.ctx, source)
+	if scope.ctx.Err() != nil {
+		return
+	}
+	scope.reload.Lock()
+	defer scope.reload.Unlock()
+	if scope.ctx.Err() != nil || scope.remoteSkills[source] != remote {
+		return
+	}
+	if err != nil {
+		slog.Warn("load V2 remote skills", "error", err)
+	}
+	remote.roots = roots
+	remote.loaded = true
+	routes.changed()
 }
 
 func (routes *configRoutes) listSkills(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +139,7 @@ func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
 		raw = parts[6]
 	}
 	file, err := url.PathUnescape(raw)
-	if err != nil || !validSkillFile(file) {
+	if err != nil || !resource.ValidV2SkillFile(file) {
 		writeSkillFileNotFound(w, raw)
 		return
 	}
@@ -107,22 +161,6 @@ func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	_, _ = w.Write([]byte(skills[index].Content))
-}
-
-func validSkillFile(path string) bool {
-	if strings.ContainsAny(path, "\\?#\x00") || filepath.IsAbs(path) {
-		return false
-	}
-	if address, err := url.Parse(path); err != nil || address.IsAbs() {
-		return false
-	}
-	for _, segment := range strings.Split(path, "/") {
-		decoded, err := url.PathUnescape(segment)
-		if err != nil || decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\\x00") {
-			return false
-		}
-	}
-	return true
 }
 
 func writeSkillFileNotFound(w http.ResponseWriter, path string) {

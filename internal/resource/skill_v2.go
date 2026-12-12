@@ -1,6 +1,7 @@
 package resource
 
 import (
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -22,15 +23,21 @@ type V2Skill struct {
 	Content     string  `json:"content"`
 }
 
-// LoadV2Skills overlays configured and compatibility folders on the built-in
+// V2SkillSource is one configured search folder or HTTP source.
+type V2SkillSource struct {
+	Target string
+	Remote bool
+}
+
+// LoadV2Skills overlays the discovered folders on the built-in
 // catalog. Observing a directory before reading it covers concurrent edits.
-func LoadV2Skills(dir string, entries []config.Entry, builtins []V2Skill, observeDirectory func(string)) []V2Skill {
+func LoadV2Skills(roots []string, builtins []V2Skill, observeDirectory func(string)) []V2Skill {
 	skills := append([]V2Skill{}, builtins...)
 	positions := make(map[string]int, len(builtins))
 	for i, skill := range skills {
 		positions[skill.ID] = i
 	}
-	for _, root := range v2SkillDirectories(dir, entries) {
+	for _, root := range roots {
 		for _, path := range v2SkillFiles(root, observeDirectory) {
 			skill, ok := readV2Skill(root, path)
 			if !ok {
@@ -47,41 +54,70 @@ func LoadV2Skills(dir string, entries []config.Entry, builtins []V2Skill, observ
 	return skills
 }
 
-func v2SkillDirectories(dir string, entries []config.Entry) []string {
-	var roots []string
+// V2SkillSources preserves source precedence across local folders and URLs.
+func V2SkillSources(dir string, entries []config.Entry) []V2SkillSource {
+	var sources []V2SkillSource
+	addDirectory := func(directory string) {
+		sources = append(sources, V2SkillSource{Target: directory})
+	}
 	for _, root := range externalSkillRoots(dir) {
-		roots = append(roots, filepath.Join(root, "skills"))
+		addDirectory(filepath.Join(root, "skills"))
 	}
 	for _, entry := range entries {
 		if entry.Type == "directory" {
-			roots = append(roots, filepath.Join(entry.Path, "skill"), filepath.Join(entry.Path, "skills"))
+			addDirectory(filepath.Join(entry.Path, "skill"))
+			addDirectory(filepath.Join(entry.Path, "skills"))
 		}
 	}
 	// A project .opencode directory can contain resources without a config document.
 	if os.Getenv("OPENCODE_DISABLE_PROJECT_CONFIG") == "" {
 		for _, directory := range projectConfigDirs(dir) {
-			roots = append(roots, filepath.Join(directory, "skill"), filepath.Join(directory, "skills"))
+			addDirectory(filepath.Join(directory, "skill"))
+			addDirectory(filepath.Join(directory, "skills"))
 		}
 	}
 	for _, entry := range entries {
-		sources, _ := entry.Info["skills"].([]any)
-		for _, source := range sources {
+		configured, _ := entry.Info["skills"].([]any)
+		for _, source := range configured {
 			path, ok := source.(string)
 			if !ok || path == "" {
 				continue
 			}
-			if remote, err := url.Parse(path); err == nil && (remote.Scheme == "http" || remote.Scheme == "https") {
+			if remote, err := url.Parse(path); err == nil && remote.Host != "" &&
+				(remote.Scheme == "http" || remote.Scheme == "https") {
+				sources = append(sources, V2SkillSource{Target: path, Remote: true})
 				continue
 			}
-			roots = append(roots, resolveSkillPath(dir, path))
+			addDirectory(resolveSkillPath(dir, path))
 		}
 	}
-	seen := map[string]bool{}
-	return slices.DeleteFunc(roots, func(root string) bool {
-		duplicate := seen[root]
-		seen[root] = true
+	seen := map[V2SkillSource]bool{}
+	return slices.DeleteFunc(sources, func(source V2SkillSource) bool {
+		duplicate := seen[source]
+		seen[source] = true
 		return duplicate
 	})
+}
+
+// ValidV2SkillFile accepts relative skill file paths and their percent-encoded segments.
+func ValidV2SkillFile(path string) bool {
+	if path == "." || !fs.ValidPath(path) || strings.ContainsAny(path, "\\?#\x00") {
+		return false
+	}
+	if address, err := url.Parse(path); err != nil || address.IsAbs() {
+		return false
+	}
+	for _, segment := range strings.Split(path, "/") {
+		decoded, err := url.PathUnescape(segment)
+		if err != nil || !validSkillSegment(decoded) {
+			return false
+		}
+	}
+	return true
+}
+
+func validSkillSegment(name string) bool {
+	return fs.ValidPath(name) && name != "." && !strings.ContainsAny(name, "/\\\x00")
 }
 
 func v2SkillFiles(root string, observeDirectory func(string)) []string {
