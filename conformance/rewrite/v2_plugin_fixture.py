@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare native V2 plugin activation, command admission, and RPC with OpenCode 2.4.5."""
+"""Compare native V2 plugin activation, commands, skills, and RPC with OpenCode 2.4.5."""
 
 import argparse
 from contextlib import ExitStack, closing
@@ -10,15 +10,17 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlencode
 
 sys.dont_write_bytecode = True
 from capture import PASSWORD, sha256
 from capture_event_filters import event_path, read_event, subscribe
 from capture_released_sdk_smoke import BUN_VERSION, PLUGIN, PLUGIN_ID, activate_fixture_plugin, initialize_workspace, server
-from v2_bootstrap_fixture import HOST, credential
+from v2_bootstrap_fixture import HOST, credential, request as fixture_request
 from v2_daemon import select_daemon
-from v2_session_reads_fixture import difference
+from v2_session_reads_fixture import difference, response
+from v2_session_write_fixture import post
 
 
 COMMAND = "fixture-extension"
@@ -27,6 +29,9 @@ CATALOG = "/api/plugin"
 UPDATED = "plugin.updated"
 ENQUEUED = "session.inbox.enqueued"
 AUTHORIZATION = f"Basic {credential(password=PASSWORD)}"
+SKILL_PLUGIN = Path(__file__).resolve().parent / "fixtures" / "plugin-skills"
+SKILL_RPC = "/api/rpc/opcode42-skill-fixture"
+SKILL_FILE = "/api/experimental/skill/virtual/file/SKILL.md"
 
 
 def scoped(path, directory):
@@ -39,6 +44,62 @@ def rpc_error(kind, message):
 
 def invalid(message, kind="Payload"):
     return {"_tag": "InvalidRequestError", "message": message, "kind": kind}
+
+
+def check_skill_plugin(port, directory, neighbor, environment, check):
+    initialize_workspace(directory, environment)
+    (directory / "opencode.json").write_text(json.dumps({"plugins": [{"package": str(SKILL_PLUGIN)}]}))
+    for ident in ("removed", "shared"):
+        manifest = directory / ".opencode" / "skills" / ident / "SKILL.md"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(f"Disk {ident}\n")
+
+    def get(endpoint, scope=directory, method="GET"):
+        return fixture_request(port, scoped(endpoint, scope), AUTHORIZATION, method=method)
+
+    def ready(phase, names, revision=None):
+        deadline = time.monotonic() + 10
+        while True:
+            listing = get("/api/skill")
+            rows = listing["body"]["data"]
+            if [row["id"] for row in rows] == names or time.monotonic() >= deadline:
+                break
+            time.sleep(0.08)
+        check("skill-order-" + phase, [row["id"] for row in rows], names)
+        check("skill-location-" + phase, listing["body"]["location"], {"directory": str(directory)})
+        by_id = {row["id"]: row for row in rows}
+        check("skill-local-overrides-plugin-" + phase, by_id.get("shared"), {
+            "id": "shared", "name": "shared", "content": "Disk shared\n",
+            "path": str(directory / ".opencode/skills/shared/SKILL.md"),
+        })
+        check("skill-report-autoinvoke-" + phase, by_id.get("report", {}).get("autoinvoke"),
+              True if revision is not None else None)
+        if revision is not None:
+            check("skill-virtual-" + phase, by_id.get("virtual"), {
+                "id": "virtual", "name": "Plugin skill", "description": "Registered by the portable fixture",
+                "autoinvoke": False, "path": "skill://virtual/SKILL.md", "content": f"Plugin revision {revision}\n",
+            })
+            check("skill-file-" + phase, get(SKILL_FILE), {
+                "status": 200, "media_type": "application/octet-stream", "body": f"Plugin revision {revision}\n",
+            })
+
+    active = ["report", "virtual", "shared", "browser", "removed"]
+    disposed = ["opencode", "report", "browser", "removed", "shared"]
+    missing = response({"_tag": "SkillNotFoundError", "skill": "virtual", "message": "Skill not found: virtual"}, 404)
+    cold = response({"location": {"directory": str(directory)}, "data": []})
+    check("skill-cold", get("/api/skill"), cold)
+    ready("active", active, revision=1)
+    check("skill-neighbor-manifest", get(SKILL_FILE, neighbor), missing)
+    check("skill-reload-rpc", post(port, scoped(SKILL_RPC + "/refresh", directory), {"input": {}}, AUTHORIZATION),
+          response({"output": {"names": active}}))
+    ready("reloaded", active, revision=2)
+    check("skill-dispose-rpc", post(port, scoped(SKILL_RPC + "/dispose", directory), {"input": {}}, AUTHORIZATION),
+          response({"output": {"names": disposed}}))
+    ready("disposed", disposed)
+    check("skill-disposed-file", get(SKILL_FILE), missing)
+    check("skill-evict", get("/api/debug/location", method="DELETE"), {"status": 204, "media_type": None})
+    check("skill-cold-after-eviction", get("/api/skill"), cold)
+    ready("reactivated", active, revision=1)
 
 
 def collect(daemon, state, report):
@@ -191,6 +252,7 @@ def collect(daemon, state, report):
             activate_fixture_plugin(port, directory)
             request(label + "-rpc-after-reload", scoped(RPC + "/status", directory), method="POST",
                     body={"input": {}}, expected=(200, {"output": {"command": COMMAND, "last": last}}))
+        check_skill_plugin(port, primary.parent / "Plugin skill λ", primary, environment, check)
 
 
 def main():
@@ -228,14 +290,17 @@ def main():
                 failures.append(f"{label}: {error}")
             failures.extend(f"{label}: {problem}" for problem in report.get("expectation_failures", []))
     report = {**results, "fixture_sha256": {name: sha256(PLUGIN / name) for name in ("package.json", "server.js")},
-              "comparison": "Checks exact typed HTTP responses and the unchanged external plugin's scoped registration, activation and command admission. Core plugins, request locations, generated event fields and transcripts from full model turns are outside this comparison.",
+              "skill_fixture_sha256": {name: sha256(SKILL_PLUGIN / name) for name in ("package.json", "server.js")},
+              "comparison": "Checks typed HTTP responses, scoped plugin registration, command admission, and skill transforms. The skill check covers the built-in IDs and their order. Generated event fields and transcripts from full model turns are outside this comparison.",
               "failures": failures}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(f"Native plugin fixture passed {len(results['oracle']['http'])} paired HTTP probes. Evidence: {args.output}")
+    skill_checks = sum(name.startswith("skill-") for name in results["oracle"]["normalized"])
+    print(f"Native plugin fixture passed {len(results['oracle']['http'])} paired HTTP probes and "
+          f"{skill_checks} skill checks. Evidence: {args.output}")
     return 0
 
 
