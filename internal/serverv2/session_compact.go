@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/session"
 )
 
@@ -68,8 +69,7 @@ func (runtime *promptRuntime) enqueueCompaction(ctx context.Context, item sessio
 // the pending control or the running checkpoint with both event sequences.
 func (turn *promptExecution) startCompaction(ctx context.Context, item session.InboxItem) (*compactionRecord, error) {
 	now := time.Now().UnixMilli()
-	record := &compactionRecord{ID: item.ID, Type: "compaction", Time: session.InboxTime{Created: now},
-		Reason: "manual", Status: "running", Summary: new("")}
+	record := runningCompaction(item.ID, "manual", now)
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return nil, err
@@ -86,16 +86,35 @@ func (turn *promptExecution) startCompaction(ctx context.Context, item session.I
 		inboxEventData{SessionID: item.SessionID, InboxID: item.ID}, item.SessionID, now)
 	writer.events.publishSession("session.compaction.started", seq, 1, turn.directory(),
 		map[string]any{"sessionID": item.SessionID, "reason": record.Reason, "inputID": item.ID}, item.SessionID, now)
-	return record, nil
+	return &record, nil
 }
 
-func (turn promptExecution) completeCompaction(ctx context.Context, work compactionRecord) error {
+func runningCompaction(id, reason string, now int64) compactionRecord {
+	return compactionRecord{ID: id, Type: "compaction", Time: session.InboxTime{Created: now},
+		Reason: reason, Status: "running", Summary: new("")}
+}
+
+func (turn promptExecution) startAutomaticCompaction(ctx context.Context) (compactionRecord, error) {
+	now := time.Now().UnixMilli()
+	record := runningCompaction(id.Ascending(id.Message), "auto", now)
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return record, err
+	}
+	return record, turn.commit(ctx, "session.compaction.started", turn.directory(), now,
+		map[string]any{"reason": record.Reason}, session.V2TurnChange{Append: []json.RawMessage{raw}})
+}
+
+func (turn promptExecution) completeCompaction(ctx context.Context, work compactionRecord, stale bool) error {
 	kind := "session.compaction.ended"
 	data := map[string]any{"reason": work.Reason}
 	if work.Error != nil {
 		work.Status, work.Summary = "failed", nil
 		kind = "session.compaction.failed"
-		data["inputID"], data["error"] = work.ID, work.Error
+		data["error"] = work.Error
+		if work.Reason == "manual" || stale {
+			data["inputID"] = work.ID
+		}
 	} else {
 		work.Status = "completed"
 		data["model"], data["text"] = work.Model, work.Summary
@@ -126,7 +145,7 @@ func (turn promptExecution) recoverCompactions(ctx context.Context) error {
 			return err
 		}
 		record.Error = &promptFault{Type: "compaction.interrupted", Message: "Compaction was interrupted"}
-		if err := turn.completeCompaction(ctx, record); err != nil {
+		if err := turn.completeCompaction(ctx, record, true); err != nil {
 			return err
 		}
 	}

@@ -117,16 +117,38 @@ func (turn *promptExecution) step(ctx context.Context, selectModel promptModelSe
 	}
 }
 
-func (turn promptExecution) runStep(ctx context.Context, selected v2provider.Selection, batchSize int) (bool, error) {
+func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Selection, batchSize int) (bool, error) {
+	step := &promptStep{turn: *turn}
+	window, request, requestErr := step.prepareRequest(ctx, selected, batchSize)
+	if requestErr == nil && compactionDue(window, selected, request) {
+		work, err := turn.startAutomaticCompaction(ctx)
+		if err != nil {
+			return false, err
+		}
+		fault, err := turn.executeCompaction(ctx, work, func(context.Context) (v2provider.Selection, error) {
+			return selected, nil
+		})
+		if err != nil {
+			return false, err
+		}
+		if fault != nil {
+			return false, *fault
+		}
+		if err := turn.observeContinuationInstructions(ctx); err != nil {
+			return false, err
+		}
+		step.turn = *turn
+		_, request, requestErr = step.prepareRequest(ctx, selected, batchSize)
+	}
 	now := time.Now().UnixMilli()
 	model := writeModel{ID: selected.ModelID, ProviderID: selected.ProviderID}
 	if selected.Variant != "" {
 		model.Variant = &selected.Variant
 	}
-	step := &promptStep{turn: turn, assistant: assistantTurnRecord{
+	step.assistant = assistantTurnRecord{
 		ID: id.Ascending(id.Message), Type: "assistant", Time: assistantTurnTime{Created: now},
 		Agent: selected.Agent, Model: model, Content: []assistantSpan{},
-	}}
+	}
 	fields := map[string]any{"assistantMessageID": step.assistant.ID, "agent": selected.Agent, "model": model, "started": now}
 	step.captureStart(ctx, fields)
 	initial, err := json.Marshal(step.assistant)
@@ -138,9 +160,9 @@ func (turn promptExecution) runStep(ctx context.Context, selected v2provider.Sel
 		return false, err
 	}
 
-	history, err := turn.modelHistory(ctx, batchSize)
+	err = requestErr
 	if err == nil {
-		err = step.stream(ctx, selected, history)
+		err = step.stream(ctx, selected, request)
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -154,9 +176,15 @@ func (turn promptExecution) runStep(ctx context.Context, selected v2provider.Sel
 	return (step.assistant.Finish == "tool-calls" || interrupted) && len(step.toolCalls) > 0, nil
 }
 
-func (step *promptStep) stream(ctx context.Context, selected v2provider.Selection, history []llm.ModelMessage) error {
-	upstream, cancel := context.WithCancel(ctx)
-	defer cancel()
+func (step *promptStep) prepareRequest(ctx context.Context, selected v2provider.Selection, batchSize int) (transcript.ContextWindow, *llm.Request, error) {
+	window, err := step.turn.runtime.history.Context(ctx, step.turn.row.ID, transcript.LocalContext)
+	if err != nil {
+		return window, nil, err
+	}
+	history, err := modelMessages(window, batchSize, false)
+	if err != nil {
+		return window, nil, err
+	}
 	request := &llm.Request{
 		Model: selected.WireModelID, Messages: history, SystemPrompts: selected.SystemPrompts,
 		Temperature: selected.Temperature, TopP: selected.TopP, MaxOutputTokens: selected.Model.Limit.Output,
@@ -168,14 +196,20 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 	}
 	if tools := step.turn.runtime.tools; tools != nil && selected.Provider.Capability().ToolCalls {
 		if tools.mcp != nil {
-			scope, err := tools.mcp.forStep(upstream, step.turn.directory())
+			scope, err := tools.mcp.forStep(ctx, step.turn.directory())
 			if err != nil {
-				return err
+				return window, nil, err
 			}
 			step.mcp = scope
 		}
-		request.Tools = tools.definitions(upstream, step.mcp)
+		request.Tools = tools.definitions(ctx, step.mcp)
 	}
+	return window, request, nil
+}
+
+func (step *promptStep) stream(ctx context.Context, selected v2provider.Selection, request *llm.Request) error {
+	upstream, cancel := context.WithCancel(ctx)
+	defer cancel()
 	stream, err := selected.Provider.Stream(upstream, request)
 	if err != nil {
 		return err
@@ -424,14 +458,6 @@ func (turn promptExecution) recoverUnfinished(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]llm.ModelMessage, error) {
-	history, err := turn.runtime.history.Context(ctx, turn.row.ID, transcript.LocalContext)
-	if err != nil {
-		return nil, err
-	}
-	return modelMessages(history, batchSize, false)
 }
 
 func modelMessages(history transcript.ContextWindow, batchSize int, settledOnly bool) ([]llm.ModelMessage, error) {

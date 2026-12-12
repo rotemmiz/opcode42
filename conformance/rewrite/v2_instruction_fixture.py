@@ -38,6 +38,8 @@ GENERATION_RESULT = {"text": "Buffered fixture response.", "cost": 57e-6,
 ANTHROPIC_RESULT = {"text": "Anthropic fixture response.", "cost": 53e-6,
                     "tokens": {"input": 9, "output": 7, "reasoning": 0, "cache": {"read": 3, "write": 2}}}
 COMPACTION_SUMMARY = "## Objective\n- Resume the manual compaction fixture."
+COMPACTION_TOOL_PROMPT = "Automatic compaction seed tool continuation."
+COMPACTION_TOOL_RESULT = "Tool result before automatic compaction."
 
 
 @contextmanager
@@ -75,6 +77,8 @@ def provider(held, release):
             if "<template>" in prompt:
                 text = "Summary without a heading."
                 history = "\n".join(message_text(item) for item in value["messages"][:-1])
+                if "Automatic compaction seed" in history and "Automatic compaction seed rejected" not in history:
+                    text = COMPACTION_SUMMARY
                 if "Sized compaction " in history:
                     image = any(part.get("type") == "image_url" for item in value["messages"]
                                 if isinstance(item.get("content"), list) for part in item["content"])
@@ -88,11 +92,20 @@ def provider(held, release):
                         return self.reply(json.dumps(body).encode(), "application/json", 400)
                     text = COMPACTION_SUMMARY
             elif len(value["messages"]) > 1 and "<template>" in message_text(value["messages"][-2]):
-                text = COMPACTION_SUMMARY
+                history = "\n".join(message_text(item) for item in value["messages"][:-2])
+                text = "Summary without a heading." if "Automatic compaction seed rejected" in history else COMPACTION_SUMMARY
             common = {"id": "chatcmpl-fixture", "created": 1, "model": value["model"], "object": "chat.completion.chunk"}
+            tool_call = prompt == COMPACTION_TOOL_PROMPT
+            delta = {"role": "assistant", "content": text}
+            finish = "stop"
+            if tool_call:
+                args = {"command": "printf '%s' '" + COMPACTION_TOOL_RESULT + "'", "description": "Print a fixture marker"}
+                delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_automatic_compaction", "type": "function",
+                                                             "function": {"name": "shell", "arguments": json.dumps(args)}}]}
+                finish = "tool_calls"
             chunks = [
-                [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}],
-                [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                [{"index": 0, "delta": delta, "finish_reason": None}],
+                [{"index": 0, "delta": {}, "finish_reason": finish}],
                 [],
             ]
             frames = [{**common, "choices": choices} for choices in chunks]
@@ -100,7 +113,8 @@ def provider(held, release):
                 "prompt_tokens": 12, "completion_tokens": 9, "total_tokens": 21,
                 "prompt_tokens_details": {"cached_tokens": 3},
                 "completion_tokens_details": {"reasoning_tokens": 2},
-            } if generated else {"prompt_tokens": 100, "completion_tokens": 4, "total_tokens": 104})
+            } if generated else {"prompt_tokens": 22000 if tool_call else 100, "completion_tokens": 4,
+                                 "total_tokens": 22004 if tool_call else 104})
             body = ("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames) + "data: [DONE]\n\n").encode()
             self.reply(body, "text/event-stream")
 
@@ -621,6 +635,89 @@ def capture(daemon, state, report):
             if not all(proof.values()):
                 failures.append(f"compaction-sized-{case}: {proof!r}")
 
+    def automatic_compactions(stream):
+        for case in ("due", "disabled", "below-ceiling", "rejected"):
+            sid = "ses_automatic_compaction_" + case.replace("-", "_")
+            directory = workspace / sid
+            directory.mkdir()
+            settings = {"auto": case != "disabled", "background": False, "keep": {"tokens": 0}}
+            if case == "below-ceiling":
+                settings["buffer"] = "10%"
+            (directory / "opencode.json").write_text(json.dumps({"compaction": settings}))
+            path = SESSION.format(sid)
+            prompt = "Check the automatic checkpoint."
+            model = {"providerID": "fixture", "id": "sized"}
+            clock = 1_730_000_000_000
+            intro = "Automatic compaction seed " + case
+            messages = [
+                {"id": "msg_" + sid + "_user", "type": "user", "text": intro, "time": {"created": clock}},
+                {"id": "msg_" + sid + "_reply", "type": "assistant", "agent": "build", "model": model,
+                 "time": {"created": clock, "completed": clock + 1}, "content": [{"type": "text", "text": "Seed reply."}],
+                 "tokens": {"input": 100, "output": 4, "reasoning": 0, "cache": {"read": 22000, "write": 0}}, "cost": 0},
+            ]
+            import_history("automatic-" + case, sid, sid, model, directory, messages)
+            offset = len(model_requests)
+            input_id = "msg_" + sid + "_next"
+            call("automatic-" + case + "-prompt", "POST", path + "/prompt", {"id": input_id, "text": prompt}, expect=200)
+            call("automatic-" + case + "-wait", "POST", f"/api/experimental/session/{sid}/wait", expect=(204, None))
+            history = data(call("automatic-" + case + "-history", "GET", path + "/message?order=asc", expect=200))
+            checkpoints = [row for row in history if row["type"] == "compaction"]
+            trace = [event for event in drain("automatic-" + case, stream) if event.get("data", {}).get("sessionID") == sid]
+            started = [event for event in trace if event["type"] == "session.compaction.started"]
+            attempts = model_requests[offset:]
+            model_input = ["\n".join(message_text(item) for item in request["messages"]) for request in attempts]
+            proof = checks["automatic-" + case] = {}
+            if case in ("due", "rejected"):
+                proof.update(delivery_before_compaction=bool(started) and any(
+                    event["type"] == "session.inbox.delivered" and event["data"]["inboxID"] == input_id
+                    for event in trace[:trace.index(started[0])]),
+                    started=len(started) == 1 and started[0]["data"] == {"sessionID": sid, "reason": "auto"} and
+                    started[0]["location"] == {"directory": str(directory)},
+                    summary_request=bool(model_input) and "<template>" in model_input[0] and intro in model_input[0])
+            if case == "due":
+                context = data(call("automatic-due-context-history", "GET", path + "/context", expect=200))
+                proof.update(completed=len(checkpoints) == 1 and checkpoints[0]["status"] == "completed" and
+                             checkpoints[0]["summary"] == COMPACTION_SUMMARY and checkpoints[0]["reason"] == "auto" and
+                             not checkpoints[0].get("metadata", {}).get("keepID") and context[0]["id"] == checkpoints[0]["id"],
+                             replay=len(model_input) == 2 and COMPACTION_SUMMARY in model_input[-1] and intro not in model_input[-1])
+            elif case == "rejected":
+                failed = [event for event in trace if event["type"] == "session.compaction.failed"]
+                proof.update(failed=len(checkpoints) == 1 and checkpoints[0]["status"] == "failed" and
+                             history[-1]["outcome"] == "failed" and len(failed) == 1 and
+                             "inputID" not in failed[0]["data"] and failed[0]["data"]["error"]["type"] == "compaction.failed",
+                             no_primary=len(model_input) == 2 and all(event["type"] != "session.step.started" for event in trace))
+            else:
+                proof.update(skipped=not checkpoints and not started and history[-1]["outcome"] == "succeeded",
+                             direct=len(model_input) == 1 and prompt in model_input[0] and intro in model_input[0])
+            if not all(proof.values()):
+                failures.append(f"automatic-{case}: {proof!r}")
+
+    def compact_during_tool_turn(stream):
+        sid = "ses_automatic_tool_compaction"
+        directory = workspace / sid
+        directory.mkdir()
+        (directory / "opencode.json").write_text(json.dumps({"compaction": {"background": False}}))
+        model = {"providerID": "fixture", "id": "sized"}
+        import_history("automatic-tool", sid, sid, model, directory, [])
+        offset = len(model_requests)
+        call("automatic-tool-prompt", "POST", SESSION.format(sid) + "/prompt",
+             {"id": "msg_automatic_tool_compaction", "text": COMPACTION_TOOL_PROMPT}, expect=200)
+        call("automatic-tool-wait", "POST", f"/api/experimental/session/{sid}/wait", expect=(204, None))
+        trace = [event for event in drain("automatic-tool", stream) if event.get("data", {}).get("sessionID") == sid]
+        relevant = {"session.step.started", "session.tool.success", "session.step.ended",
+                    "session.compaction.started", "session.compaction.ended", "session.execution.succeeded"}
+        order = [event["type"] for event in trace if event["type"] in relevant]
+        model_input = ["\n".join(message_text(item) for item in request["messages"]) for request in model_requests[offset:]]
+        proof = checks["automatic-tool"] = {
+            "order": order == ["session.step.started", "session.tool.success", "session.step.ended",
+                               "session.compaction.started", "session.compaction.ended",
+                               "session.step.started", "session.step.ended", "session.execution.succeeded"],
+            "tool-result-in-summary": len(model_input) == 3 and COMPACTION_TOOL_RESULT in model_input[1] and "<template>" in model_input[1],
+            "continuation-replays-summary": len(model_input) == 3 and COMPACTION_SUMMARY in model_input[-1],
+        }
+        if not all(proof.values()):
+            failures.append(f"automatic-tool: {proof!r}, events={order!r}")
+
     held, release = Event(), Event()
     with provider(held, release) as (config, model_requests):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
@@ -699,6 +796,8 @@ def capture(daemon, state, report):
             replay_checkpoint()
             compact_cases(stream)
             sized_compactions()
+            automatic_compactions(stream)
+            compact_during_tool_turn(stream)
     report["provider_requests"] = model_requests
 
 

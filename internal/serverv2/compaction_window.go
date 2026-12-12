@@ -13,6 +13,7 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
+	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/transcript"
 	"github.com/rotemmiz/opcode42/internal/v2provider"
 )
@@ -192,13 +193,51 @@ func compactionMessageTokens(messages []llm.ModelMessage) int {
 	return size
 }
 
+func compactionDue(window transcript.ContextWindow, selected v2provider.Selection, request *llm.Request) bool {
+	if enabled, configured := selected.Compaction["auto"].(bool); configured && !enabled {
+		return false
+	}
+	limit := selected.Model.Limit
+	if limit.Context <= 0 && limit.Input <= 0 {
+		return false
+	}
+	// A continuation may have just applied a manual compaction. Its new
+	// checkpoint is ready for the model without another size check.
+	if len(request.Messages) == 1 && len(window.Entries) > 0 && window.Entries[0].Type == "compaction" &&
+		request.Messages[0].SourceID == window.Entries[0].ID {
+		return false
+	}
+	ceiling, _ := compactionBudget(limit, selected.Compaction["buffer"])
+	size, _ := measuredCompactionPrompt(window, selected, request.Messages)
+	if size == 0 {
+		size = compactionMessageTokens(request.Messages)
+		for _, system := range request.SystemPrompts {
+			size += compactionTokens(system)
+		}
+		for _, tool := range request.Tools {
+			schema, _ := json.Marshal(tool.InputSchema)
+			size += compactionTokens(tool.Name + tool.Description + string(schema))
+		}
+	}
+	return size >= ceiling
+}
+
+// The measured size is useful across models from the same provider. The
+// second result says the request still uses the model, variant, and agent
+// that populated the provider's cache.
 func measuredCompactionPrompt(window transcript.ContextWindow, selected v2provider.Selection, messages []llm.ModelMessage) (int, bool) {
 	for i := len(window.Entries) - 1; i >= 0; i-- {
 		entry := window.Entries[i]
 		if entry.Type != "assistant" || entry.Legacy != nil {
 			continue
 		}
-		var assistant assistantTurnRecord
+		var assistant struct {
+			Agent  string            `json:"agent"`
+			Model  writeModel        `json:"model"`
+			Time   assistantTurnTime `json:"time"`
+			Error  *promptFault      `json:"error"`
+			Tokens *session.Tokens   `json:"tokens"`
+		}
 		if json.Unmarshal(entry.Native, &assistant) != nil || assistant.Model.ProviderID != selected.ProviderID ||
 			assistant.Error != nil || assistant.Time.Completed == nil || assistant.Tokens == nil {
 			continue
@@ -212,12 +251,10 @@ func measuredCompactionPrompt(window transcript.ContextWindow, selected v2provid
 		if assistant.Model.Variant != nil {
 			variant = *assistant.Model.Variant
 		}
-		if assistant.Agent != selected.Agent || assistant.Model.ID != selected.ModelID || variant != selected.Variant {
-			break
-		}
+		matchesSelection := assistant.Agent == selected.Agent && assistant.Model.ID == selected.ModelID && variant == selected.Variant
 		for index, message := range messages {
 			if message.SourceID == entry.ID && message.Role == llm.RoleAssistant {
-				return int(input+usage.Output+usage.Reasoning) + compactionMessageTokens(messages[index+1:]), true
+				return int(input+usage.Output+usage.Reasoning) + compactionMessageTokens(messages[index+1:]), matchesSelection
 			}
 		}
 		break

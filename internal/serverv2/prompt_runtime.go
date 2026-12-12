@@ -391,7 +391,7 @@ func (turn *promptExecution) prepareStep(ctx context.Context, mode promptWake, s
 		}
 		switch {
 		case next.compaction != nil:
-			if err := turn.executeCompaction(ctx, *next.compaction, selectModel); err != nil {
+			if _, err := turn.executeCompaction(ctx, *next.compaction, selectModel); err != nil {
 				return 0, err
 			}
 		case next.needsModel:

@@ -41,6 +41,7 @@ type Selection struct {
 	SystemPrompts []string
 	Temperature   *float64
 	TopP          *float64
+	Compaction    map[string]any
 }
 
 // Resolve prefers an explicitly chosen model, then the agent's model, then
@@ -125,6 +126,7 @@ func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, provider
 		WireModelID: wireModel, Provider: client, Model: modelMeta, SystemPrompts: system,
 		Temperature: firstNumber(body["temperature"], agentConfig["temperature"], agent.Temperature),
 		TopP:        firstNumber(body["top_p"], agentConfig["top_p"], agent.TopP),
+		Compaction:  object(cfg["compaction"]),
 	}, nil
 }
 

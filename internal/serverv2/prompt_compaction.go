@@ -38,19 +38,22 @@ Summarize what the user and assistant said and did. The next agent receives curr
 
 const compactionReminder = "Return only the summary using the exact headings from the template. Do not call tools."
 
-func (turn promptExecution) executeCompaction(ctx context.Context, work compactionRecord, selectModel promptModelSelector) error {
+func (turn promptExecution) executeCompaction(ctx context.Context, work compactionRecord, selectModel promptModelSelector) (*promptFault, error) {
 	if err := turn.summarize(ctx, &work, selectModel); err != nil {
 		work.Error = new(promptFailure(err))
 	}
 	if ctx.Err() != nil {
 		work.Error = &promptFault{Type: "aborted", Message: "Compaction cancelled"}
+		if work.Reason == "auto" {
+			work.Error = &promptFault{Type: "compaction.interrupted", Message: "Compaction was interrupted"}
+		}
 	}
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := turn.completeCompaction(settleCtx, work); err != nil {
-		return err
+	if err := turn.completeCompaction(settleCtx, work, false); err != nil {
+		return nil, err
 	}
-	return ctx.Err()
+	return work.Error, ctx.Err()
 }
 
 func (turn promptExecution) summarize(ctx context.Context, work *compactionRecord, selectModel promptModelSelector) error {
@@ -66,7 +69,8 @@ func (turn promptExecution) summarize(ctx context.Context, work *compactionRecor
 	}
 	keep := 15000
 	settings, _ := cfg["compaction"].(map[string]any)
-	if configured, ok := settings["keep"].(float64); ok && configured >= 0 {
+	retention, _ := settings["keep"].(map[string]any)
+	if configured, ok := retention["tokens"].(float64); ok && configured >= 0 {
 		keep = int(configured)
 	}
 	previous, err := previousCompaction(preview.Window)
