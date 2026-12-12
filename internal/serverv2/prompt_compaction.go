@@ -72,13 +72,47 @@ func (turn promptExecution) executeCompaction(ctx context.Context, work compacti
 
 func (turn promptExecution) summarize(ctx context.Context, work *compactionRecord, selectModel promptModelSelector, overflowInput int) error {
 	runtime := turn.runtime
+	held := runtime.takeBackgroundSummary(turn.row.ID)
+	if held != nil {
+		defer held.cancel()
+	}
 	selected, err := selectModel(ctx)
 	if err != nil {
 		return err
 	}
-	cfg, err := config.LoadV2(turn.directory())
+	plan, err := turn.planCompaction(ctx, selected)
 	if err != nil {
 		return err
+	}
+	if held != nil && plan.native {
+		held.cancel()
+		held = nil
+	}
+	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, turn.row.ID,
+		runtime.instructionEnvironment(ctx, turn.row, turn.directory()), modelContextBoundary(plan.model))
+	if err != nil {
+		return err
+	}
+	if held != nil {
+		if applied, err := held.apply(ctx, work, plan, preview.Window, overflowInput); applied || err != nil {
+			return err
+		}
+		held.cancel()
+	}
+	return turn.compactWindow(ctx, work, plan, preview, overflowInput, nil)
+}
+
+type compactionPlan struct {
+	model  v2provider.Selection
+	native bool
+	keep   int
+	buffer any
+}
+
+func (turn promptExecution) planCompaction(ctx context.Context, selected v2provider.Selection) (compactionPlan, error) {
+	cfg, err := config.LoadV2(turn.directory())
+	if err != nil {
+		return compactionPlan{}, err
 	}
 	keep := 15000
 	settings, _ := cfg["compaction"].(map[string]any)
@@ -90,23 +124,24 @@ func (turn promptExecution) summarize(ctx context.Context, work *compactionRecor
 	if !useNative {
 		agent := resource.Agent{Name: "compaction"}
 		if alternate := v2provider.AgentModel(agent, v2provider.AgentSettings(cfg, agent.Name)); alternate != nil {
-			override, err := runtime.resolver.Resolve(ctx, turn.directory(), selected.Agent,
+			override, err := turn.runtime.resolver.Resolve(ctx, turn.directory(), selected.Agent,
 				alternate["providerID"], alternate["id"], alternate["variant"])
 			if err == nil {
 				selected = override
 			}
 		}
 	}
-	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, turn.row.ID,
-		runtime.instructionEnvironment(ctx, turn.row, turn.directory()), modelContextBoundary(selected))
-	if err != nil {
-		return err
-	}
+	return compactionPlan{model: selected, native: useNative, keep: keep, buffer: settings["buffer"]}, nil
+}
+
+func (turn promptExecution) compactWindow(ctx context.Context, work *compactionRecord, plan compactionPlan,
+	preview session.V2ModelPreview, overflowInput int, primary *llm.Request) error {
+	selected := plan.model
 	previous, err := previousCompaction(preview.Window)
 	if err != nil {
 		return err
 	}
-	keepID, err := compactionTail(preview.Window, previous, keep)
+	keepID, err := compactionTail(preview.Window, previous, plan.keep)
 	if err != nil {
 		return err
 	}
@@ -127,12 +162,21 @@ func (turn promptExecution) summarize(ctx context.Context, work *compactionRecor
 		request.SystemPrompts = append(request.SystemPrompts, preview.Instructions)
 	}
 	text := ""
-	if useNative {
-		if err := turn.writeNativeCheckpoint(ctx, work, selected, request, preview.Window, keep, settings["buffer"], overflowInput); err != nil {
+	if plan.native {
+		if err := turn.writeNativeCheckpoint(ctx, work, selected, request, preview.Window, plan.keep, plan.buffer, overflowInput); err != nil {
 			return err
 		}
 	} else {
-		text, err = turn.summarizeWindow(ctx, work, selected, request, preview.Window, keepID, prompt, settings["buffer"], overflowInput)
+		var delta func(string) error
+		if primary != nil {
+			// The entire background prefix is summarized. The kept range
+			// begins at its original response when the summary is installed.
+			keepID = ""
+			request.SystemPrompts, request.Tools = primary.SystemPrompts, primary.Tools
+		} else {
+			delta = turn.emitCompactionDelta
+		}
+		text, err = turn.summarizeWindow(ctx, work, selected, request, preview.Window, keepID, prompt, plan.buffer, overflowInput, delta)
 		if err != nil {
 			return err
 		}
@@ -140,26 +184,32 @@ func (turn promptExecution) summarize(ctx context.Context, work *compactionRecor
 			work.Metadata = map[string]any{"keepID": keepID}
 		}
 	}
-	work.Model = &writeModel{ID: selected.ModelID, ProviderID: selected.ProviderID}
-	if selected.Variant != "" {
-		work.Model.Variant = &selected.Variant
-	}
+	work.Model = compactionModel(selected)
 	work.Summary = &text
 	return nil
 }
 
-func (turn promptExecution) requestSummary(ctx context.Context, work *compactionRecord, selected v2provider.Selection,
-	request llm.Request, input int, prompt string) (string, error) {
-	onDelta := func(text string) error {
-		writer := turn.runtime.writer
-		defer writer.lockMutations()()
-		if !turn.current() {
-			return session.ErrNotFound
-		}
-		writer.events.publishVolatile("session.compaction.delta", turn.directory(),
-			map[string]string{"sessionID": turn.row.ID, "text": text})
-		return nil
+func compactionModel(selected v2provider.Selection) *writeModel {
+	model := &writeModel{ID: selected.ModelID, ProviderID: selected.ProviderID}
+	if selected.Variant != "" {
+		model.Variant = &selected.Variant
 	}
+	return model
+}
+
+func (turn promptExecution) emitCompactionDelta(text string) error {
+	writer := turn.runtime.writer
+	defer writer.lockMutations()()
+	if !turn.current() {
+		return session.ErrNotFound
+	}
+	writer.events.publishVolatile("session.compaction.delta", turn.directory(),
+		map[string]string{"sessionID": turn.row.ID, "text": text})
+	return nil
+}
+
+func (turn promptExecution) requestSummary(ctx context.Context, work *compactionRecord, selected v2provider.Selection,
+	request llm.Request, input int, prompt string, onDelta func(string) error) (string, error) {
 	request.Messages = append(slices.Clip(request.Messages), textMessage(llm.RoleUser, prompt))
 	input += compactionTokens(prompt)
 	limit := selected.Model.Limit

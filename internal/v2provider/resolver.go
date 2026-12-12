@@ -43,6 +43,7 @@ type Selection struct {
 	TopP             *float64
 	Compaction       map[string]any
 	NativeCompaction bool
+	CacheTTL         string
 }
 
 // UnsupportedCompactionError reports a native policy for a non-native route.
@@ -151,6 +152,8 @@ func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, provider
 		TopP:             firstNumber(body["top_p"], agentConfig["top_p"], agent.TopP),
 		Compaction:       object(cfg["compaction"]),
 		NativeCompaction: compaction == "native",
+		CacheTTL: firstNonempty(text(object(object(modelConfig["settings"])["cache"])["ttl"]),
+			text(object(object(entry["settings"])["cache"])["ttl"])),
 	}, nil
 }
 

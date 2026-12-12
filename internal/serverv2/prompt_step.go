@@ -151,6 +151,7 @@ func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Se
 	}
 	err := requestErr
 	if err == nil {
+		turn.precomputeSummary(ctx, selected, window, request)
 		err = step.stream(ctx, selected, request)
 	}
 	if err != nil {
@@ -174,7 +175,11 @@ func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Se
 		return false, errors.Join(err, step.flushAndFail(finishCtx, err))
 	}
 	interrupted := step.assistant.Error != nil && step.assistant.Error.Type == "aborted"
-	return (step.assistant.Finish == "tool-calls" || interrupted) && len(step.toolCalls) > 0, nil
+	continued := (step.assistant.Finish == "tool-calls" || interrupted) && len(step.toolCalls) > 0
+	if !continued {
+		step.precomputeAfterStep(ctx, selected, request)
+	}
+	return continued, nil
 }
 
 // Start the durable assistant only once response output or a terminal

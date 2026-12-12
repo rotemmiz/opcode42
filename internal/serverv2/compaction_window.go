@@ -19,13 +19,14 @@ import (
 )
 
 func (turn promptExecution) summarizeWindow(ctx context.Context, work *compactionRecord, selected v2provider.Selection,
-	request llm.Request, window transcript.ContextWindow, keepID, prompt string, buffer any, overflowInput int) (string, error) {
+	request llm.Request, window transcript.ContextWindow, keepID, prompt string, buffer any, overflowInput int,
+	onDelta func(string) error) (string, error) {
 	overhead := compactionTokens(prompt) + compactionTokens(compactionReminder)
 	var text string
 	err := deliverCompaction(selected, request, window, keepID, buffer, overhead, overflowInput,
 		func(request llm.Request, size int) error {
 			var err error
-			text, err = turn.requestSummary(ctx, work, selected, request, size, prompt)
+			text, err = turn.requestSummary(ctx, work, selected, request, size, prompt, onDelta)
 			return err
 		})
 	return text, err
@@ -53,7 +54,8 @@ func deliverCompaction(selected v2provider.Selection, request llm.Request, windo
 	for _, text := range request.SystemPrompts {
 		system += compactionTokens(text)
 	}
-	prefixSize := system + compactionMessageTokens(prefix)
+	tools := compactionToolTokens(request.Tools)
+	prefixSize := system + tools + compactionMessageTokens(prefix)
 	var fullSize int
 	var hasMeasurement bool
 	if overhead > 0 && overflowInput == 0 {
@@ -98,8 +100,15 @@ func deliverCompaction(selected v2provider.Selection, request llm.Request, windo
 					Message: "The compaction request cannot be reduced further without losing the latest exchange or checkpoint"}
 			}
 			size, atPrefix, usedMeasurement = system+compactionMessageTokens(request.Messages), !flat, false
+			if !flat {
+				size += tools
+			}
 		}
-		err := send(request, size)
+		shaped := request
+		if flat {
+			shaped.Tools = nil
+		}
+		err := send(shaped, size)
 		if err == nil {
 			return nil
 		}
@@ -181,6 +190,10 @@ func compactionBudget(limit catalog.Limit, buffer any) (ceiling, room int) {
 
 func compactionTokens(text string) int {
 	// Match the pinned estimate's quarter of UTF-16 length, rounded.
+	return (utf16Length(text) + 2) / 4
+}
+
+func utf16Length(text string) int {
 	chars := 0
 	for _, char := range text {
 		chars++
@@ -188,7 +201,7 @@ func compactionTokens(text string) int {
 			chars++
 		}
 	}
-	return (chars + 2) / 4
+	return chars
 }
 
 func compactionMessageTokens(messages []llm.ModelMessage) int {
@@ -250,10 +263,16 @@ func primaryPromptTokens(window transcript.ContextWindow, selected v2provider.Se
 		for _, system := range request.SystemPrompts {
 			size += compactionTokens(system)
 		}
-		for _, tool := range request.Tools {
-			schema, _ := json.Marshal(tool.InputSchema)
-			size += compactionTokens(tool.Name + tool.Description + string(schema))
-		}
+		size += compactionToolTokens(request.Tools)
+	}
+	return size
+}
+
+func compactionToolTokens(tools []llm.ToolDefinition) int {
+	var size int
+	for _, tool := range tools {
+		schema, _ := json.Marshal(tool.InputSchema)
+		size += compactionTokens(tool.Name + tool.Description + string(schema))
 	}
 	return size
 }
@@ -264,25 +283,11 @@ func primaryPromptTokens(window transcript.ContextWindow, selected v2provider.Se
 func measuredCompactionPrompt(window transcript.ContextWindow, selected v2provider.Selection, messages []llm.ModelMessage) (int, bool) {
 	for i := len(window.Entries) - 1; i >= 0; i-- {
 		entry := window.Entries[i]
-		if entry.Type != "assistant" || entry.Legacy != nil {
-			continue
-		}
-		var assistant struct {
-			Agent  string            `json:"agent"`
-			Model  writeModel        `json:"model"`
-			Time   assistantTurnTime `json:"time"`
-			Error  *promptFault      `json:"error"`
-			Tokens *session.Tokens   `json:"tokens"`
-		}
-		if json.Unmarshal(entry.Native, &assistant) != nil || assistant.Model.ProviderID != selected.ProviderID ||
-			assistant.Error != nil || assistant.Time.Completed == nil || assistant.Tokens == nil {
+		assistant, ok := readPromptMeasurement(entry, selected.ProviderID)
+		if !ok {
 			continue
 		}
 		usage := *assistant.Tokens
-		input := usage.Input + usage.Cache.Read + usage.Cache.Write
-		if input <= 0 {
-			continue
-		}
 		variant := ""
 		if assistant.Model.Variant != nil {
 			variant = *assistant.Model.Variant
@@ -290,12 +295,33 @@ func measuredCompactionPrompt(window transcript.ContextWindow, selected v2provid
 		matchesSelection := assistant.Agent == selected.Agent && assistant.Model.ID == selected.ModelID && variant == selected.Variant
 		for index, message := range messages {
 			if message.SourceID == entry.ID && message.Role == llm.RoleAssistant {
-				return int(input+usage.Output+usage.Reasoning) + compactionMessageTokens(messages[index+1:]), matchesSelection
+				return int(promptTokenTotal(usage)+usage.Output+usage.Reasoning) + compactionMessageTokens(messages[index+1:]), matchesSelection
 			}
 		}
 		break
 	}
 	return 0, false
+}
+
+type promptMeasurement struct {
+	Agent  string            `json:"agent"`
+	Model  writeModel        `json:"model"`
+	Time   assistantTurnTime `json:"time"`
+	Error  *promptFault      `json:"error"`
+	Tokens *session.Tokens   `json:"tokens"`
+}
+
+func promptTokenTotal(tokens session.Tokens) float64 {
+	return tokens.Input + tokens.Cache.Read + tokens.Cache.Write
+}
+
+func readPromptMeasurement(entry transcript.Entry, providerID string) (promptMeasurement, bool) {
+	var assistant promptMeasurement
+	if entry.Type != "assistant" || entry.Legacy != nil || json.Unmarshal(entry.Native, &assistant) != nil {
+		return assistant, false
+	}
+	return assistant, assistant.Model.ProviderID == providerID && assistant.Error == nil &&
+		assistant.Time.Completed != nil && assistant.Tokens != nil && promptTokenTotal(*assistant.Tokens) > 0
 }
 
 type summaryTranscript struct {

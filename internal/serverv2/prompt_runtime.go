@@ -31,9 +31,10 @@ type promptRuntime struct {
 	temporaryDir string
 	parent       context.Context
 
-	mu      sync.Mutex
-	runs    map[string]*promptRun
-	workers map[*promptRun]struct{}
+	mu        sync.Mutex
+	runs      map[string]*promptRun
+	workers   map[<-chan struct{}]struct{}
+	summaries map[string]*backgroundSummary
 }
 
 type promptRun struct {
@@ -71,7 +72,8 @@ func newPromptRuntime(parent context.Context, writer sessionWriter, history *tra
 		parent = context.Background()
 	}
 	return &promptRuntime{
-		writer: writer, history: history, resolver: resolver, parent: parent, runs: make(map[string]*promptRun), workers: make(map[*promptRun]struct{}),
+		writer: writer, history: history, resolver: resolver, parent: parent, runs: make(map[string]*promptRun),
+		workers: make(map[<-chan struct{}]struct{}), summaries: make(map[string]*backgroundSummary),
 	}
 }
 
@@ -100,14 +102,14 @@ func (runtime *promptRuntime) startLocked(sessionID string, mode promptWake) {
 	ctx, cancel := context.WithCancel(runtime.parent)
 	run := &promptRun{cancel: cancel, done: make(chan struct{}), active: true}
 	runtime.runs[sessionID] = run
-	runtime.workers[run] = struct{}{}
+	runtime.workers[run.done] = struct{}{}
 	go runtime.worker(ctx, sessionID, run, mode)
 }
 
 func (runtime *promptRuntime) worker(ctx context.Context, sessionID string, run *promptRun, mode promptWake) {
 	defer func() {
 		runtime.mu.Lock()
-		delete(runtime.workers, run)
+		delete(runtime.workers, run.done)
 		close(run.done)
 		runtime.mu.Unlock()
 	}()
@@ -147,6 +149,10 @@ func (runtime *promptRuntime) removeSession(sessionID string) {
 		delete(runtime.runs, sessionID)
 		run.cancel()
 	}
+	if summary := runtime.summaries[sessionID]; summary != nil {
+		delete(runtime.summaries, sessionID)
+		summary.cancel()
+	}
 }
 
 func (runtime *promptRuntime) activeSession(sessionID string) bool {
@@ -181,7 +187,7 @@ func (runtime *promptRuntime) wait(ctx context.Context) error {
 	runtime.mu.Lock()
 	done := make([]<-chan struct{}, 0, len(runtime.workers))
 	for run := range runtime.workers {
-		done = append(done, run.done)
+		done = append(done, run)
 	}
 	runtime.mu.Unlock()
 	for _, run := range done {
