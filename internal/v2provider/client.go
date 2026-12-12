@@ -17,7 +17,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/engine/provider/openai"
 )
 
-func (r *Resolver) client(ctx context.Context, providerID, canonical, wireModel string, provider catalog.Provider, model catalog.Model,
+func (r *Resolver) client(ctx context.Context, providerID, canonical, wireModel, baseURL string, provider catalog.Provider, model catalog.Model,
 	credentials map[string]credstore.Record, entry, modelConfig, variant, request map[string]any,
 ) (llm.Provider, error) {
 	if err := ctx.Err(); err != nil {
@@ -25,15 +25,6 @@ func (r *Resolver) client(ctx context.Context, providerID, canonical, wireModel 
 	}
 	settings := object(entry["settings"])
 	options := object(entry["options"])
-	baseURL := firstNonempty(os.Getenv("OPCODE_PROVIDER_BASE_URL"), configuredBaseURL(entry), provider.API, builtinBaseURL(canonical))
-	if baseURL == "" {
-		return nil, fmt.Errorf("no base URL for provider %q", providerID)
-	}
-	parsed, err := url.Parse(baseURL)
-	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
-		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return nil, fmt.Errorf("invalid base URL for provider %q", providerID)
-	}
 	apiKey := firstNonempty(text(settings["apiKey"]), text(options["apiKey"]), storedAPIKey(credentials, providerID),
 		firstEnv(stringList(entry["env"])), firstEnv(provider.Env), firstEnv(builtinEnv(canonical)), os.Getenv("OPCODE_PROVIDER_API_KEY"))
 	credential, err := credresolve.Resolve(ctx, r.oauth, providerID, apiKey)
@@ -82,6 +73,13 @@ func (r *Resolver) client(ctx context.Context, providerID, canonical, wireModel 
 	return openai.New(opts), nil
 }
 
+// ValidBaseURL checks the API root accepted for a configured model or request hook.
+func ValidBaseURL(baseURL string) bool {
+	parsed, err := url.Parse(baseURL)
+	return err == nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https") &&
+		parsed.User == nil && parsed.RawQuery == "" && parsed.Fragment == ""
+}
+
 func languagePackage(entry, modelConfig map[string]any, provider catalog.Provider) string {
 	return firstNonempty(text(modelConfig["package"]), text(entry["package"]), text(entry["npm"]), provider.NPM)
 }
@@ -100,7 +98,7 @@ func isAnthropic(provider, providerPackage string) bool {
 func builtinBaseURL(provider string) string {
 	switch provider {
 	case "anthropic":
-		return "https://api.anthropic.com"
+		return "https://api.anthropic.com/v1"
 	case "google":
 		return "https://generativelanguage.googleapis.com/v1beta/openai"
 	case "openai":

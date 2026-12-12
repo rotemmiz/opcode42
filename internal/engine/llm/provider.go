@@ -23,6 +23,7 @@ type ToolDefinition struct {
 // Request is a single LLM completion request (plan 02 §Provider Abstraction).
 type Request struct {
 	Model           string            `json:"model"`
+	BaseURL         string            `json:"baseURL,omitempty"`
 	SystemPrompts   []string          `json:"systemPrompts,omitempty"`
 	Messages        []ModelMessage    `json:"messages"`
 	Tools           []ToolDefinition  `json:"tools,omitempty"`

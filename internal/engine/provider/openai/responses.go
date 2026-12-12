@@ -39,7 +39,7 @@ func (c *ResponsesClient) Stream(ctx context.Context, req *llm.Request) (<-chan 
 		return nil, err
 	}
 	//nolint:bodyclose // openStream transfers the response body to consume or responseFailure.
-	resp, err := c.client.post(ctx, "/responses", "text/event-stream", req.Headers, body)
+	resp, err := c.client.post(ctx, "/responses", "text/event-stream", req, body)
 	if err != nil {
 		return nil, err
 	}

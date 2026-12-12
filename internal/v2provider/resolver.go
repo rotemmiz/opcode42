@@ -36,6 +36,7 @@ type Selection struct {
 	Agent, ProviderID, ModelID, Variant string
 	// WireModelID is the provider-facing name when the model has a local alias.
 	WireModelID      string
+	BaseURL          string
 	Provider         llm.Provider
 	Model            catalog.Model
 	SystemPrompts    []string
@@ -116,7 +117,14 @@ func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, provider
 	modelMeta = withModelConfig(modelMeta, ref.model, modelConfig)
 	variantConfig := findVariant(modelConfig["variants"], ref.variant)
 	request := object(agentConfig["request"])
-	client, err := r.client(ctx, ref.provider, canonical, wireModel, providerMeta, modelMeta,
+	baseURL := firstNonempty(os.Getenv("OPCODE_PROVIDER_BASE_URL"), configuredBaseURL(entry), providerMeta.API, builtinBaseURL(canonical))
+	if baseURL == "" {
+		return Selection{}, fmt.Errorf("no base URL for provider %q", ref.provider)
+	}
+	if !ValidBaseURL(baseURL) {
+		return Selection{}, fmt.Errorf("invalid base URL for provider %q", ref.provider)
+	}
+	client, err := r.client(ctx, ref.provider, canonical, wireModel, baseURL, providerMeta, modelMeta,
 		credentials, entry, modelConfig, variantConfig, request)
 	if err != nil {
 		return Selection{}, err
@@ -147,7 +155,7 @@ func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, provider
 	}
 	return Selection{
 		Agent: agent.Name, ProviderID: ref.provider, ModelID: ref.model, Variant: ref.variant,
-		WireModelID: wireModel, Provider: client, Model: modelMeta, SystemPrompts: system,
+		WireModelID: wireModel, BaseURL: baseURL, Provider: client, Model: modelMeta, SystemPrompts: system,
 		Temperature:      firstNumber(body["temperature"], agentConfig["temperature"], agent.Temperature),
 		TopP:             firstNumber(body["top_p"], agentConfig["top_p"], agent.TopP),
 		Compaction:       object(cfg["compaction"]),

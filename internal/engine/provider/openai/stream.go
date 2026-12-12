@@ -50,19 +50,23 @@ type usageChunk struct {
 // Stream opens a chat-completions stream and returns a channel of llm.Event.
 func (c *Client) Stream(ctx context.Context, req *llm.Request) (<-chan llm.Event, error) {
 	//nolint:bodyclose // openStream transfers the response body to consume or responseFailure.
-	resp, err := c.post(ctx, "/chat/completions", "text/event-stream", req.Headers, c.buildRequest(req))
+	resp, err := c.post(ctx, "/chat/completions", "text/event-stream", req, c.buildRequest(req))
 	if err != nil {
 		return nil, err
 	}
 	return openStream(ctx, resp, c.consume), nil
 }
 
-func (c *Client) post(ctx context.Context, route, accept string, headers map[string]string, input any) (*http.Response, error) {
+func (c *Client) post(ctx context.Context, route, accept string, req *llm.Request, input any) (*http.Response, error) {
 	body, err := json.Marshal(input)
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+route, bytes.NewReader(body))
+	baseURL := req.BaseURL
+	if baseURL == "" {
+		baseURL = c.BaseURL
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+route, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +78,7 @@ func (c *Client) post(ctx context.Context, route, accept string, headers map[str
 	for k, v := range c.Headers {
 		httpReq.Header.Set(k, v)
 	}
-	for k, v := range headers {
+	for k, v := range req.Headers {
 		httpReq.Header.Set(k, v)
 	}
 

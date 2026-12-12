@@ -61,7 +61,11 @@ func (c *Client) Stream(ctx context.Context, req *llm.Request) (<-chan llm.Event
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(), bytes.NewReader(body))
+	endpoint := c.endpoint()
+	if req.BaseURL != "" {
+		endpoint = strings.TrimRight(req.BaseURL, "/") + "/messages"
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

@@ -34,7 +34,7 @@ func (c *ResponsesClient) compactTrigger(ctx context.Context, req *llm.Request) 
 		return llm.CompactionPart{}, nil, err
 	}
 	body.Input = append(body.Input, map[string]any{"type": "compaction_trigger"})
-	resp, err := c.client.post(ctx, "/responses", "text/event-stream", req.Headers, body)
+	resp, err := c.client.post(ctx, "/responses", "text/event-stream", req, body)
 	if err != nil {
 		return llm.CompactionPart{}, nil, err
 	}

@@ -31,7 +31,7 @@ func (c *ResponsesClient) compactEndpoint(ctx context.Context, req *llm.Request)
 	if err != nil {
 		return llm.NativeCheckpoint{}, err
 	}
-	resp, err := c.client.post(ctx, "/responses/compact", "application/json", req.Headers, body.responsesConversation)
+	resp, err := c.client.post(ctx, "/responses/compact", "application/json", req, body.responsesConversation)
 	if err != nil {
 		return llm.NativeCheckpoint{}, err
 	}
