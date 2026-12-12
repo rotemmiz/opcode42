@@ -4,7 +4,9 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +39,7 @@ type mcpLocation struct {
 	transitions sync.Map // server name → *sync.Mutex
 	settings    sync.Mutex
 	policies    []permissionRule
+	skills      bool
 	overrides   map[string]*mcp.Server // nil suppresses the file-backed entry
 }
 
@@ -103,6 +106,7 @@ func (runtime *nativeMCP) scope(directory string) (*mcpLocation, error) {
 		manager:   mcp.NewNativeManager(servers).WithBus(mcpLocationEvents{runtime, directory, ctx}),
 		done:      make(chan struct{}),
 		policies:  permission.policies,
+		skills:    mcpSkillFlag(documents),
 		overrides: make(map[string]*mcp.Server),
 	}
 	runtime.scopes[directory] = scope
@@ -137,15 +141,52 @@ func nativeMCPConfig(documents []map[string]any, directory string, policies []pe
 		maps.Copy(timeout, defaults)
 	}
 	servers := mcp.ParseConfig(map[string]any{"mcp": entries})
+	skills := mcpSkillFlag(documents)
 	for name, server := range servers {
 		if permissionRuleEffect(policies, "mcp.use", name) == permissionDeny {
 			delete(servers, name)
 			continue
 		}
 		entry, _ := entries[name].(map[string]any)
-		servers[name] = scopedMCPServer(server, entry, timeout, directory)
+		server = scopedMCPServer(server, entry, timeout, directory)
+		server.Skills = skills
+		servers[name] = server
 	}
 	return servers
+}
+
+func mcpSkillFlag(documents []map[string]any) bool {
+	var explicit, all *bool
+	for token := range strings.SplitSeq(os.Getenv("OPENCODE_FLAGS"), ",") {
+		key, disabled := strings.CutPrefix(strings.TrimSpace(token), "-")
+		switch key {
+		case "mcp_skills":
+			explicit = new(!disabled)
+		case "all":
+			all = new(!disabled)
+		}
+	}
+	if explicit != nil {
+		return *explicit
+	}
+	if all != nil && *all {
+		return true
+	}
+	var experimental map[string]any
+	var global *bool
+	for _, document := range slices.Backward(documents) {
+		entry, _ := document["experimental"].(map[string]any)
+		if experimental == nil {
+			experimental = entry
+		}
+		if enabled, ok := entry["all_flags"].(bool); ok && global == nil {
+			global = &enabled
+		}
+	}
+	if enabled, ok := experimental["mcp_skills"].(bool); ok {
+		return enabled
+	}
+	return global != nil && *global
 }
 
 func scopedMCPServer(server mcp.Server, entry, defaults map[string]any, directory string) mcp.Server {
@@ -186,7 +227,12 @@ func (events mcpLocationEvents) Publish(kind string, data any) {
 	events.runtime.mu.Lock()
 	defer events.runtime.mu.Unlock()
 	if events.ctx.Err() == nil {
-		events.runtime.events.publishVolatile(kind, events.directory, data)
+		if kind != "mcp.skills.changed" {
+			events.runtime.events.publishVolatile(kind, events.directory, data)
+		}
+		if (kind == "mcp.skills.changed" || kind == "mcp.status.changed") && events.runtime.config != nil {
+			events.runtime.config.changed()
+		}
 	}
 }
 

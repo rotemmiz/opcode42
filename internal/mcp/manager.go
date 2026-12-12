@@ -90,6 +90,7 @@ type Manager struct {
 	// the server does not support resources).
 	resources map[string][]mcp.Resource // server name → its resources
 	templates map[string]*resourceTemplateLoad
+	skills    map[string]*skillConnection
 	// dynamic holds servers added at runtime via Add() (mcp/index.ts State.config),
 	// merged over the config-loaded `servers` for lookups.
 	dynamic map[string]Server
@@ -240,14 +241,17 @@ func (m *Manager) dialErrorStatus(ctx context.Context, name string, s Server, er
 }
 
 func probeInitialize(ctx context.Context, c conn) error {
-	_, err := initializeServer(ctx, c)
+	_, err := initializeServer(ctx, c, false)
 	return err
 }
 
-func initializeServer(ctx context.Context, c conn) (*mcp.InitializeResult, error) {
+func initializeServer(ctx context.Context, c conn, skills bool) (*mcp.InitializeResult, error) {
 	initReq := mcp.InitializeRequest{}
 	initReq.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
 	initReq.Params.ClientInfo = mcp.Implementation{Name: "opcode42", Version: "0.0.1"}
+	if skills {
+		initReq.Params.Capabilities.Extensions = map[string]any{skillsExtension: map[string]any{}}
+	}
 	return c.Initialize(ctx, initReq)
 }
 
@@ -280,7 +284,7 @@ func (m *Manager) dialAndList(ctx context.Context, name string, s Server) (conn,
 			_ = c.Close()
 			return nil, nil, nil, "", err
 		}
-		init, err = initializeServer(ctx, c)
+		init, err = initializeServer(ctx, c, s.Skills)
 		if err != nil {
 			_ = c.Close()
 			return nil, nil, nil, "", err
@@ -317,10 +321,12 @@ func (m *Manager) dialAndList(ctx context.Context, name string, s Server) (conn,
 // instance bus so the agent loop re-queries tools before its next LLM call.
 func (m *Manager) watch(name string, c conn) {
 	c.OnNotification(func(n mcp.JSONRPCNotification) {
-		if n.Method != mcp.MethodNotificationToolsListChanged {
-			return
+		switch n.Method {
+		case mcp.MethodNotificationToolsListChanged:
+			m.refreshTools(name, c)
+		case mcp.MethodNotificationResourcesListChanged:
+			m.scheduleSkillList(name, c)
 		}
-		m.refreshTools(name, c)
 	})
 }
 
@@ -566,6 +572,10 @@ func (m *Manager) Close() {
 	clients := m.clients
 	m.clients = nil
 	m.templates = nil
+	for _, skills := range m.skills {
+		skills.cancel()
+	}
+	m.skills = nil
 	m.mu.Unlock()
 	var closing sync.WaitGroup
 	for _, c := range clients {
@@ -721,7 +731,7 @@ func probeRemote(ctx context.Context, s Server, c conn) (*mcp.InitializeResult, 
 		}
 		initCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		result, err := initializeServer(initCtx, c)
+		result, err := initializeServer(initCtx, c, s.Skills)
 		return result, nil, err
 	}
 
@@ -732,7 +742,7 @@ func probeRemote(ctx context.Context, s Server, c conn) (*mcp.InitializeResult, 
 	err := c.Start(streamCtx)
 	var result *mcp.InitializeResult
 	if err == nil {
-		result, err = initializeServer(initCtx, c)
+		result, err = initializeServer(initCtx, c, s.Skills)
 	}
 	stop()
 	if err == nil {

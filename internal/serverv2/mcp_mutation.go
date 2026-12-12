@@ -77,6 +77,7 @@ func (runtime *nativeMCP) transition(directory, name, action string, entry map[s
 		servers := mcp.ParseConfig(map[string]any{"mcp": map[string]any{name: entry}})
 		server := scopedMCPServer(servers[name], entry, nil, directory)
 		scope.settings.Lock()
+		server.Skills = scope.skills
 		scope.overrides[name] = &server
 		denied := permissionRuleEffect(scope.policies, "mcp.use", name) == permissionDeny
 		scope.settings.Unlock()
@@ -121,12 +122,14 @@ func (runtime *nativeMCP) refresh(directory string, documents []map[string]any) 
 		return err
 	}
 	configured := nativeMCPConfig(documents, directory, permission.policies)
+	skills := mcpSkillFlag(documents)
 	names := make(map[string]struct{})
 	for name := range configured {
 		names[name] = struct{}{}
 	}
 	scope.settings.Lock()
 	scope.policies = permission.policies
+	scope.skills = skills
 	for name := range scope.overrides {
 		names[name] = struct{}{}
 	}
@@ -146,6 +149,7 @@ func (runtime *nativeMCP) refresh(directory string, documents []map[string]any) 
 			present = override != nil && permissionRuleEffect(scope.policies, "mcp.use", name) != permissionDeny
 			if present {
 				server = *override
+				server.Skills = skills
 			}
 		}
 		scope.settings.Unlock()

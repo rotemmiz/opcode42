@@ -266,11 +266,15 @@ func (m *Manager) connectOne(ctx context.Context, name string, s Server) {
 		m.clients[name] = client
 		m.tools[name] = tools
 		m.resources[name] = resources
+		m.attachSkillConnection(ctx, s, client)
 	}
 	m.status[name] = status
 	m.mu.Unlock()
 	closeConnection(previous)
 	m.publishStatus(s, client != nil)
+	if client != nil {
+		m.scheduleSkillList(name, client)
+	}
 }
 
 func (m *Manager) publishStatus(s Server, resourcesChanged bool) {
@@ -309,6 +313,10 @@ func (m *Manager) detachLocked(name string) conn {
 	delete(m.tools, name)
 	delete(m.resources, name)
 	delete(m.templates, name)
+	if skills := m.skills[name]; skills != nil {
+		skills.cancel()
+		delete(m.skills, name)
+	}
 	return client
 }
 

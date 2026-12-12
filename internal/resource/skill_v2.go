@@ -177,9 +177,8 @@ func readV2Skill(root, path string) (V2Skill, bool) {
 	if parent == root && filepath.Base(path) != "SKILL.md" {
 		id = strings.TrimSuffix(filepath.Base(path), ".md")
 	}
-	frontmatter, body := markdownParts(strings.TrimPrefix(string(data), "\ufeff"))
-	var fields map[string]any
-	if err := yaml.Unmarshal([]byte(frontmatter), &fields); err != nil {
+	fields, body, err := ParseV2SkillMarkdown(string(data))
+	if err != nil {
 		return V2Skill{}, false
 	}
 	skill := V2Skill{ID: id, Name: id, Path: path, Content: body}
@@ -206,6 +205,14 @@ func readV2Skill(root, path string) (V2Skill, bool) {
 		}
 	}
 	return skill, true
+}
+
+// ParseV2SkillMarkdown decodes manifest frontmatter and preserves the body bytes.
+func ParseV2SkillMarkdown(markdown string) (map[string]any, string, error) {
+	frontmatter, body := markdownParts(strings.TrimPrefix(markdown, "\ufeff"))
+	var fields map[string]any
+	err := yaml.Unmarshal([]byte(frontmatter), &fields)
+	return fields, body, err
 }
 
 func skillBoolean(value any) *bool {
