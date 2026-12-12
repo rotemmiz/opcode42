@@ -218,6 +218,10 @@ jobs:
           name: v2-workspace
           path: ${{ runner.temp }}/v2-workspace/*/workspace-evidence.json
           if-no-files-found: ignore
+      - name: Prepare Bun for V2 plugin fixtures
+        run: |
+          npm install --prefix "$RUNNER_TEMP/opencode-v2-bun" --no-audit --no-fund bun@1.4.4
+          echo "$RUNNER_TEMP/opencode-v2-bun/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Install pinned V2 plugin host
         run: |
           plugin_host="$RUNNER_TEMP/opcode42-plugin-host"
@@ -360,10 +364,6 @@ jobs:
         run: |
           python3 conformance/rewrite/capture_v2_automations.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
             "$RUNNER_TEMP/v2-automations"
-      - name: Prepare Bun for unchanged V2 plugin fixtures
-        run: |
-          npm install --prefix "$RUNNER_TEMP/opencode-v2-bun" --no-audit --no-fund bun@1.4.4
-          echo "$RUNNER_TEMP/opencode-v2-bun/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Verify pinned V2 plugins, MCP, and both PTY modes at 1, 5, and 20 locations
         run: |
           python3 bench/run_session_events_pilot.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
