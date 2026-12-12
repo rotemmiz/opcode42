@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -213,8 +214,10 @@ func (held *backgroundSummary) apply(ctx context.Context, work *compactionRecord
 		return false, nil
 	}
 	work.Summary, work.Tokens, work.Cost = held.work.Summary, held.work.Tokens, held.work.Cost
+	work.Native = held.work.Native
 	work.Metadata = map[string]any{"keepID": held.keepID}
-	work.Model = compactionModel(plan.model)
+	maps.Copy(work.Metadata, held.work.Metadata)
+	work.Model = held.work.Model
 	return true, nil
 }
 

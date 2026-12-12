@@ -156,10 +156,43 @@ func (turn promptExecution) compactWindow(ctx context.Context, work *compactionR
 	request := llm.Request{
 		Model: selected.WireModelID, Messages: messages,
 		SystemPrompts: slices.Clone(selected.SystemPrompts),
-		Temperature:   selected.Temperature, TopP: selected.TopP,
+		Temperature:   selected.Temperature, TopP: selected.TopP, MaxOutputTokens: summaryOutputLimit(selected.Model.Limit.Output),
 	}
 	if preview.Instructions != "" {
 		request.SystemPrompts = append(request.SystemPrompts, preview.Instructions)
+	}
+	if primary != nil {
+		// The held summary covers the whole cached prefix. Its tail is
+		// chosen when the finished checkpoint is installed.
+		keepID = ""
+		request.SystemPrompts, request.Tools = primary.SystemPrompts, primary.Tools
+	} else if plan.native {
+		request.MaxOutputTokens = selected.Model.Limit.Output
+		request.Tools, err = turn.compactionTools(ctx, selected)
+		if err != nil {
+			return err
+		}
+	}
+	result, err := turn.applyCompactionHooks(ctx, selected, &request, preview.Window, plan.buffer)
+	if err != nil {
+		return err
+	}
+	if result != nil {
+		work.Model = compactionModel(selected)
+		work.Summary, work.Native, work.Metadata = &result.Summary, result.Native, result.Metadata
+		if !plan.native && keepID != "" {
+			if work.Metadata == nil {
+				work.Metadata = make(map[string]any, 1)
+			}
+			if _, chosen := work.Metadata["keepID"]; !chosen {
+				work.Metadata["keepID"] = keepID
+			}
+		}
+		if tokens := result.Tokens; tokens != nil {
+			return turn.recordCompactionUsage(ctx, work, selected, llm.TokenUsage{Input: tokens.Input,
+				Output: tokens.Output, Reasoning: tokens.Reasoning, CacheRead: tokens.Cache.Read, CacheWrite: tokens.Cache.Write})
+		}
+		return nil
 	}
 	text := ""
 	if plan.native {
@@ -168,12 +201,7 @@ func (turn promptExecution) compactWindow(ctx context.Context, work *compactionR
 		}
 	} else {
 		var delta func(string) error
-		if primary != nil {
-			// The entire background prefix is summarized. The kept range
-			// begins at its original response when the summary is installed.
-			keepID = ""
-			request.SystemPrompts, request.Tools = primary.SystemPrompts, primary.Tools
-		} else {
+		if primary == nil {
 			delta = turn.emitCompactionDelta
 		}
 		text, err = turn.summarizeWindow(ctx, work, selected, request, preview.Window, keepID, prompt, plan.buffer, overflowInput, delta)
@@ -187,6 +215,13 @@ func (turn promptExecution) compactWindow(ctx context.Context, work *compactionR
 	work.Model = compactionModel(selected)
 	work.Summary = &text
 	return nil
+}
+
+func summaryOutputLimit(output int) int {
+	if output <= 0 {
+		return 32000
+	}
+	return min(output, 256000)
 }
 
 func compactionModel(selected v2provider.Selection) *writeModel {
@@ -213,16 +248,12 @@ func (turn promptExecution) requestSummary(ctx context.Context, work *compaction
 	request.Messages = append(slices.Clip(request.Messages), textMessage(llm.RoleUser, prompt))
 	input += compactionTokens(prompt)
 	limit := selected.Model.Limit
+	requested := request.MaxOutputTokens
 	for attempt := 0; attempt < 2; attempt++ {
-		output := limit.Output
-		if output <= 0 {
-			output = 32000
-		}
-		request.MaxOutputTokens = min(output, 256000)
-		if limit.Context > 0 {
+		if requested > 0 && limit.Context > 0 {
 			room := max(1024, limit.Context-input)
 			estimatedRoom := max(1024, limit.Context-int(math.Ceil(float64(input)*1.15)))
-			request.MaxOutputTokens = min(request.MaxOutputTokens, max(estimatedRoom, min(32000, room)))
+			request.MaxOutputTokens = min(requested, max(estimatedRoom, min(32000, room)))
 		}
 		done, err := generateWithRetry(ctx, selected.Provider, &request, onDelta)
 		if err != nil {

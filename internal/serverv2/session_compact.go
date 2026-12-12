@@ -18,7 +18,7 @@ type compactionRecord struct {
 	Reason   string            `json:"reason"`
 	Status   string            `json:"status"`
 	Summary  *string           `json:"summary,omitempty"`
-	Native   *nativeCompaction `json:"native,omitempty"`
+	Native   json.RawMessage   `json:"native,omitempty"`
 	Model    *writeModel       `json:"model,omitempty"`
 	Metadata map[string]any    `json:"metadata,omitempty"`
 	Tokens   *session.Tokens   `json:"tokens,omitempty"`

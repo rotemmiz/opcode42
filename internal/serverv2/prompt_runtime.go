@@ -27,6 +27,7 @@ type promptRuntime struct {
 	history      *transcript.Store
 	resolver     PromptResolver
 	tools        *promptTools
+	plugins      *pluginRoutes
 	snapshotDir  string
 	temporaryDir string
 	parent       context.Context

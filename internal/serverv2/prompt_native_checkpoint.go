@@ -31,17 +31,6 @@ func (turn promptExecution) writeNativeCheckpoint(ctx context.Context, work *com
 	if err != nil {
 		return err
 	}
-	if tools := turn.runtime.tools; tools != nil && capability.ToolCalls {
-		var scope *mcpLocation
-		if tools.mcp != nil {
-			scope, err = tools.mcp.forStep(ctx, turn.directory())
-			if err != nil {
-				return err
-			}
-		}
-		request.Tools = tools.definitions(ctx, scope)
-	}
-	request.MaxOutputTokens = selected.Model.Limit.Output
 	type nativeReply struct {
 		checkpoint llm.CompactionPart
 		usage      *llm.TokenUsage
@@ -77,8 +66,8 @@ func (turn promptExecution) writeNativeCheckpoint(ctx context.Context, work *com
 	if err != nil {
 		return err
 	}
-	work.Native = &nativeCompaction{Messages: window}
-	return nil
+	work.Native, err = json.Marshal(nativeCompaction{Messages: window})
+	return err
 }
 
 type promptFile struct {
