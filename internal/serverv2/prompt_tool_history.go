@@ -49,24 +49,43 @@ func modelToolParts(span assistantSpan) (call, result llm.ContentPart, ok bool) 
 		return call, result, false
 	}
 	call = llm.ContentPart{Kind: llm.ContentToolCall, ToolCallID: span.ID, ToolName: span.Name, Input: input}
-	var output []string
+	var output, transcript []string
 	for _, content := range state.Content {
 		var part struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type string  `json:"type"`
+			Text string  `json:"text"`
+			MIME string  `json:"mime"`
+			Name *string `json:"name"`
 		}
-		if json.Unmarshal(content, &part) == nil && part.Type == "text" {
-			output = append(output, part.Text)
-		} else {
-			output = append(output, string(content))
+		value := string(content)
+		err := json.Unmarshal(content, &part)
+		if err == nil && part.Type == "text" {
+			value = part.Text
 		}
+		display := value
+		if err == nil && part.Type == "file" {
+			if transcript == nil {
+				transcript = append([]string{}, output...)
+			}
+			display = recentAttachmentText(part.MIME, part.Name)
+		}
+		if transcript != nil {
+			transcript = append(transcript, display)
+		}
+		output = append(output, value)
 	}
 	if state.Error != nil {
 		output = append(output, state.Error.Message)
+		if transcript != nil {
+			transcript = append(transcript, state.Error.Message)
+		}
 	}
 	result = llm.ContentPart{
 		Kind: llm.ContentToolResult, ToolCallID: span.ID, ToolName: span.Name,
 		Output: strings.Join(output, "\n"), IsError: state.Status == "error",
+	}
+	if transcript != nil {
+		result.TranscriptOutput = new(strings.Join(transcript, "\n"))
 	}
 	return call, result, true
 }

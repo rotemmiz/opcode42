@@ -60,8 +60,9 @@ type ContentPart struct {
 	Input      map[string]any `json:"input,omitempty"`
 
 	// ContentToolResult
-	Output  string `json:"output,omitempty"`
-	IsError bool   `json:"isError,omitempty"`
+	Output           string  `json:"output,omitempty"`
+	IsError          bool    `json:"isError,omitempty"`
+	TranscriptOutput *string `json:"-"` // Text projection when the wire result contains files.
 
 	// Provider-specific passthrough (e.g. Anthropic reasoning signature). Only
 	// replayed to the same provider that produced it.
@@ -72,6 +73,7 @@ type ContentPart struct {
 // content parts. ToolCallID on a RoleTool message ties its single tool-result
 // part back to the assistant tool-call that produced it.
 type ModelMessage struct {
-	Role    Role          `json:"role"`
-	Content []ContentPart `json:"content"`
+	SourceID string        `json:"-"`
+	Role     Role          `json:"role"`
+	Content  []ContentPart `json:"content"`
 }

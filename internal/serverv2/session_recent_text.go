@@ -115,11 +115,7 @@ func recentToolText(name string, state assistantToolState) ([]string, error) {
 			if part.Type == "text" {
 				parts = append(parts, part.Text)
 			} else {
-				attachment := "[Attached " + part.MIME
-				if part.Name != nil {
-					attachment += ": " + *part.Name
-				}
-				parts = append(parts, attachment+"]")
+				parts = append(parts, recentAttachmentText(part.MIME, part.Name))
 			}
 		}
 		lines = append(lines, "[Tool result]: "+truncateRecentOutput(strings.Join(parts, "\n")))
@@ -127,6 +123,14 @@ func recentToolText(name string, state assistantToolState) ([]string, error) {
 		lines = append(lines, "[Tool error]: "+state.Error.Message)
 	}
 	return lines, nil
+}
+
+func recentAttachmentText(mime string, name *string) string {
+	attachment := "[Attached " + mime
+	if name != nil {
+		attachment += ": " + *name
+	}
+	return attachment + "]"
 }
 
 func truncateRecentOutput(output string) string {

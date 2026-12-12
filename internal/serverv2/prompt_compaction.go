@@ -3,6 +3,7 @@ package serverv2
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -96,15 +97,15 @@ func (turn promptExecution) summarize(ctx context.Context, work *compactionRecor
 	if previous != nil {
 		prompt = "Update the prior checkpoint into a single handoff. Preserve still-relevant facts and unresolved work, and reconcile them with the newer conversation.\n" + prompt
 	}
-	request := &llm.Request{
-		Model: selected.WireModelID, Messages: append(messages, textMessage(llm.RoleUser, prompt)),
-		SystemPrompts: slices.Clone(selected.SystemPrompts), MaxOutputTokens: selected.Model.Limit.Output,
-		Temperature: selected.Temperature, TopP: selected.TopP,
+	request := llm.Request{
+		Model: selected.WireModelID, Messages: messages,
+		SystemPrompts: slices.Clone(selected.SystemPrompts),
+		Temperature:   selected.Temperature, TopP: selected.TopP,
 	}
 	if preview.Instructions != "" {
 		request.SystemPrompts = append(request.SystemPrompts, preview.Instructions)
 	}
-	text, err := turn.requestSummary(ctx, work, selected, request)
+	text, err := turn.summarizeWindow(ctx, work, selected, request, preview.Window, keepID, prompt, settings["buffer"])
 	if err != nil {
 		return err
 	}
@@ -119,7 +120,8 @@ func (turn promptExecution) summarize(ctx context.Context, work *compactionRecor
 	return nil
 }
 
-func (turn promptExecution) requestSummary(ctx context.Context, work *compactionRecord, selected v2provider.Selection, request *llm.Request) (string, error) {
+func (turn promptExecution) requestSummary(ctx context.Context, work *compactionRecord, selected v2provider.Selection,
+	request llm.Request, input int, prompt string) (string, error) {
 	onDelta := func(text string) error {
 		writer := turn.runtime.writer
 		defer writer.lockMutations()()
@@ -130,8 +132,21 @@ func (turn promptExecution) requestSummary(ctx context.Context, work *compaction
 			map[string]string{"sessionID": turn.row.ID, "text": text})
 		return nil
 	}
+	request.Messages = append(slices.Clip(request.Messages), textMessage(llm.RoleUser, prompt))
+	input += compactionTokens(prompt)
+	limit := selected.Model.Limit
 	for attempt := 0; attempt < 2; attempt++ {
-		done, err := generateWithRetry(ctx, selected.Provider, request, onDelta)
+		output := limit.Output
+		if output <= 0 {
+			output = 32000
+		}
+		request.MaxOutputTokens = min(output, 256000)
+		if limit.Context > 0 {
+			room := max(1024, limit.Context-input)
+			estimatedRoom := max(1024, limit.Context-int(math.Ceil(float64(input)*1.15)))
+			request.MaxOutputTokens = min(request.MaxOutputTokens, max(estimatedRoom, min(32000, room)))
+		}
+		done, err := generateWithRetry(ctx, selected.Provider, &request, onDelta)
 		if err != nil {
 			return "", err
 		}
@@ -149,7 +164,7 @@ func (turn promptExecution) requestSummary(ctx context.Context, work *compaction
 		case "length":
 			return "", promptFault{Type: "compaction.failed", Message: "Compaction summary reached the output token limit"}
 		case "content-filter":
-			return "", promptFault{Type: "content-filter", Message: "Compaction summary was blocked by the provider"}
+			return "", promptFault{Type: "provider.content-filter", Message: "Compaction summary was blocked by the provider"}
 		case "error":
 			return "", promptFault{Type: "compaction.failed", Message: "Compaction generation failed"}
 		}
@@ -158,6 +173,7 @@ func (turn promptExecution) requestSummary(ctx context.Context, work *compaction
 		}
 		if attempt == 0 {
 			request.Messages = append(request.Messages, textMessage(llm.RoleUser, compactionReminder))
+			input += compactionTokens(compactionReminder)
 		} else if strings.TrimSpace(done.Text) == "" {
 			return "", promptFault{Type: "compaction.failed", Message: "Compaction produced no summary"}
 		}
@@ -224,15 +240,7 @@ func compactionTail(window transcript.ContextWindow, previous *compactionRecord,
 		if entry.Type == "user" {
 			lastUser = len(entries)
 		}
-		// The estimate rounds UTF-16 length to a quarter and budgets one token for the separator.
-		chars := 0
-		for _, char := range text {
-			chars++
-			if char > 0xFFFF {
-				chars++
-			}
-		}
-		entries = append(entries, retainedEntry{id: entry.ID, size: (chars+2)/4 + 1})
+		entries = append(entries, retainedEntry{id: entry.ID, size: compactionTokens(text) + 1})
 	}
 	if len(entries) == 0 {
 		return "", promptFault{Type: "compaction.unavailable", Message: "Nothing to compact yet"}

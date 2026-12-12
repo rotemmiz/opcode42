@@ -20,9 +20,14 @@ import (
 )
 
 type promptFault struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-	Status  int    `json:"status,omitempty"`
+	Type     string               `json:"type"`
+	Message  string               `json:"message"`
+	Status   int                  `json:"status,omitempty"`
+	Response *promptFaultResponse `json:"response,omitempty"`
+}
+
+type promptFaultResponse struct {
+	Body string `json:"body"`
 }
 
 func (fault promptFault) Error() string { return fault.Message }
@@ -444,6 +449,7 @@ func modelMessages(history transcript.ContextWindow, batchSize int, settledOnly 
 				return nil, err
 			}
 			if message != nil {
+				message.SourceID = entry.ID
 				messages = append(messages, *message)
 			}
 			continue
@@ -525,11 +531,15 @@ func modelMessages(history transcript.ContextWindow, batchSize int, settledOnly 
 			}
 		case "assistant":
 			if record.Error == nil || record.Error.Type == "aborted" {
-				messages = append(messages, assistantModelMessages(record.Content)...)
+				for _, assistant := range assistantModelMessages(record.Content) {
+					assistant.SourceID = entry.ID
+					messages = append(messages, assistant)
+				}
 			}
 			continue
 		}
 		if len(msg.Content) > 0 {
+			msg.SourceID = entry.ID
 			if entry.Type != "system" && entry.Type != "location-switched" {
 				lastInput = len(messages)
 			}

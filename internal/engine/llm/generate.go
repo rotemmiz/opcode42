@@ -21,7 +21,9 @@ type Completion struct {
 // ProviderHTTPError preserves the status and retry hint of a failed completion.
 type ProviderHTTPError struct {
 	Status     int
+	Code       string
 	Message    string
+	Body       string
 	RetryAfter time.Duration
 }
 
@@ -72,6 +74,8 @@ func completionFailure(event Event) ProviderHTTPError {
 	var envelope struct {
 		Error struct {
 			Message string `json:"message"`
+			Code    string `json:"code"`
+			Type    string `json:"type"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal([]byte(event.Message), &envelope)
@@ -85,7 +89,11 @@ func completionFailure(event Event) ProviderHTTPError {
 	if message == "" {
 		message = "provider stream failed"
 	}
-	return ProviderHTTPError{Status: event.StatusCode, Message: message, RetryAfter: event.RetryAfter}
+	code := envelope.Error.Code
+	if code == "" {
+		code = envelope.Error.Type
+	}
+	return ProviderHTTPError{Status: event.StatusCode, Code: code, Message: message, Body: event.Message, RetryAfter: event.RetryAfter}
 }
 
 // HTTPRetryAfter parses the standard retry hint with the pinned upper bound.
