@@ -13,7 +13,7 @@ import sys
 import tempfile
 from threading import Event, Thread
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 sys.dont_write_bytecode = True
 from released_process_fixture import isolated_environment
@@ -46,6 +46,8 @@ NATIVE_REPLY = "Fixture Responses reply."
 BACKGROUND_SEED = "Background compaction seed."
 BACKGROUND_REPLY = "Response retained beside the background summary."
 BACKGROUND_SUMMARY = "## Objective\n- Prepared before the next request."
+PLUGIN_SUMMARY = "## Objective\n- Supplied by the plugin."
+COMPACTION_PLUGIN = Path(__file__).resolve().parent / "fixtures" / "plugin-compaction"
 
 
 @contextmanager
@@ -563,6 +565,9 @@ def capture(daemon, state, report):
         path = SESSION.format(sid)
         wait_path = f"/api/experimental/session/{sid}/wait"
         history_path = path + "/message?order=asc"
+        call("compact-invalid-payload", "POST", path + "/compact", {"delivery": "invalid"}, expect=400)
+        call("compact-unauthorized", "POST", path + "/compact", {}, auth=None, expect=401)
+        call("compact-missing-session", "POST", SESSION.format(MISSING) + "/compact", {}, expect=404)
         previous = len(model_requests)
         empty_id, summary_id = "msg_compaction_empty", "msg_compaction_summary"
         call("compact-empty-receipt", "POST", path + "/compact", {"id": empty_id}, expect=200)
@@ -999,9 +1004,107 @@ def capture(daemon, state, report):
             if not all(proof.values()):
                 failures.append(f"background-{case}: {proof!r}")
 
+    def plugin_compaction_cases(stream):
+        location = workspace / "Compaction plugin"
+        location.mkdir()
+        (location / "opencode.json").write_text(json.dumps({
+            "plugins": [{"package": str(COMPACTION_PLUGIN)}], "compaction": {"keep": {"tokens": 0}},
+        }))
+        scope = urlencode({"location[directory]": str(location)})
+        deadline = time.monotonic() + 10
+        while True:
+            call("hook-command-detail", "GET", "/api/command?" + scope, expect=200)
+            plugins = data(call("hook-plugin-detail", "GET", "/api/plugin?" + scope, expect=200))
+            if any(row.get("id") == "opcode42-compaction-fixture" and row["state"]["status"] == "active" for row in plugins):
+                break
+            if time.monotonic() >= deadline:
+                raise ValueError(f"compaction fixture plugin did not activate: {plugins!r}")
+            time.sleep(0.08)
+        for case in ("shape", "text", "window", "native"):
+            sid = "ses_plugin_compaction_" + case
+            path = SESSION.format(sid)
+            waiting = f"/api/experimental/session/{sid}/wait"
+            model = ({"providerID": "fixture-responses", "id": "gpt-5.4-mini"} if case == "native" else
+                     {"providerID": "fixture", "id": "alternate"})
+            seed = {"id": "msg_plugin_compaction_seed_" + case, "type": "user", "text": "Original plugin fixture history.",
+                    "time": {"created": 1_730_000_000_000}, "metadata": {"fixture": case}}
+            import_history("plugin-compaction-" + case, sid, sid, model, location, [seed])
+            offset = len(model_requests)
+            mid = "msg_plugin_compaction_" + case
+            call(case + "-hook-receipt", "POST", path + "/compact", {"id": mid}, expect=200)
+            call(case + "-hook-wait", "POST", waiting, expect=(204, None))
+            history = data(call(case + "-hook-history", "GET", path + "/message?order=asc", expect=200))
+            checkpoint = next(row for row in history if row["id"] == mid)
+            events = [event for event in drain("compaction-hook-" + case, stream) if event["data"].get("sessionID") == sid]
+            proof = checks["compaction-hook-" + case] = {"completed": checkpoint["status"] == "completed"}
+            if case == "shape":
+                requests = model_requests[offset:]
+                proof.update(attempts=len(requests) == 2,
+                             messages=all("Plugin-edited history." in [message_text(row) for row in request["messages"]]
+                                          and seed["text"] not in [message_text(row) for row in request["messages"]] for request in requests),
+                             system=all(any("Plugin compaction system text." in message_text(row)
+                                            for row in request["messages"] if row["role"] == "system") for request in requests),
+                             options=all(request.get("max_completion_tokens", request.get("max_tokens")) == 275 for request in requests),
+                             tools=all(not request.get("tools") for request in requests),
+                             summary=checkpoint.get("summary") == COMPACTION_SUMMARY)
+            else:
+                (ended,) = [event for event in events if event["type"] == "session.compaction.ended"]
+                tokens = {"input": 10, "output": 5, "reasoning": 0, "cache": {"read": 1, "write": 0}}
+                expected_native = {
+                    "window": {"messages": [{"role": "user", "content": [{"type": "text", "text": "Plugin replacement window."}]}]},
+                    "native": {"responseId": "fixture-state"},
+                }.get(case)
+                totals = data(call(case + "-hook-usage-detail", "GET", path, expect=200))
+                cost = 0 if case == "native" else 41e-6
+                proof.update(bypassed=len(model_requests) == offset and all(event["type"] != "session.compaction.delta" for event in events),
+                             summary=checkpoint.get("summary") == ended["data"]["text"] == PLUGIN_SUMMARY,
+                             native=checkpoint.get("native") == ended["data"].get("native") == expected_native,
+                             metadata=checkpoint["metadata"] == ended["metadata"] == {"origin": "plugin"},
+                             billed=checkpoint["tokens"] == ended["data"]["tokens"] == totals["tokens"] == tokens and
+                             all(abs(row["cost"] - cost) < 1e-10 for row in (checkpoint, ended["data"], totals)))
+                call(case + "-hook-followup-prompt", "POST", path + "/prompt",
+                     {"id": "msg_hook_followup_" + case, "text": "Continue after the plugin checkpoint."}, expect=200)
+                call(case + "-hook-followup-wait", "POST", waiting, expect=(204, None))
+                previous = model_requests[-1]
+                replay = "\n".join(message_text(row) for row in previous.get("messages", previous.get("input", [])))
+                proof["replay"] = len(model_requests) == offset + 1 and seed["text"] not in replay and (
+                    "Plugin replacement window." in replay and PLUGIN_SUMMARY not in replay if case == "window" else PLUGIN_SUMMARY in replay)
+            if not all(proof.values()):
+                failures.append(f"compaction-hook-{case}: {proof!r}")
+
+        sid = "ses_plugin_compaction_background"
+        path = SESSION.format(sid)
+        waiting = f"/api/experimental/session/{sid}/wait"
+        import_history("plugin-compaction-background", sid, sid, {"providerID": "fixture", "id": "sized"}, location, [])
+        offset = len(model_requests)
+        call("hook-background-seed-prompt", "POST", path + "/prompt", {"text": BACKGROUND_SEED}, expect=200)
+        call("hook-background-seed-wait", "POST", waiting, expect=(204, None))
+        deadline = time.monotonic() + 8
+        while True:
+            totals = data(call("hook-background-prepared-detail", "GET", path, expect=200))
+            if totals["tokens"]["input"] >= 22010 or time.monotonic() >= deadline:
+                break
+            time.sleep(0.08)
+        before = data(call("hook-background-before-history", "GET", path + "/context", expect=200))
+        call("hook-background-followup-prompt", "POST", path + "/prompt", {"text": "Continue after the held plugin summary."}, expect=200)
+        call("hook-background-final-wait", "POST", waiting, expect=(204, None))
+        history = data(call("hook-background-final-history", "GET", path + "/context", expect=200))
+        checkpoint = history[0]
+        final = data(call("hook-background-final-detail", "GET", path, expect=200))
+        proof = checks["compaction-hook-background"] = {
+            "prepared": totals["tokens"]["input"] == 22010 and all(row["type"] != "compaction" for row in before),
+            "adopted": checkpoint["type"] == "compaction" and checkpoint["reason"] == "auto" and
+                       checkpoint["summary"] == PLUGIN_SUMMARY and checkpoint["metadata"]["origin"] == "plugin" and
+                       BACKGROUND_REPLY in checkpoint["metadata"]["recent"],
+            "billed-once": final["tokens"]["input"] == 22110 and len(model_requests) == offset + 2,
+        }
+        if not all(proof.values()):
+            failures.append(f"compaction-hook-background: {proof!r}")
+
     held, release, summary_started, summary_release = Event(), Event(), Event(), Event()
     with provider(held, release, summary_started, summary_release) as (config, model_requests):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
+        report["provider_requests"] = model_requests
         with server(daemon, state, workspace, env) as (port, _pid, _ready), ExitStack() as stack:
             stream = Stream(stack, port, "instruction fixture")
             frames.append(stream.frames)
@@ -1082,7 +1185,7 @@ def capture(daemon, state, report):
             primary_overflow_cases(stream)
             native_checkpoint_cases(stream)
             background_compaction_cases(stream)
-    report["provider_requests"] = model_requests
+            plugin_compaction_cases(stream)
 
 
 def comparable(report):
