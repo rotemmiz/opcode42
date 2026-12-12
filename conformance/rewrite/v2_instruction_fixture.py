@@ -43,10 +43,13 @@ COMPACTION_TOOL_RESULT = "Tool result before automatic compaction."
 OVERFLOW_PROMPT = "Primary overflow input "
 NATIVE_TOOL_PROMPT = "Run the native Responses tool fixture."
 NATIVE_REPLY = "Fixture Responses reply."
+BACKGROUND_SEED = "Background compaction seed."
+BACKGROUND_REPLY = "Response retained beside the background summary."
+BACKGROUND_SUMMARY = "## Objective\n- Prepared before the next request."
 
 
 @contextmanager
-def provider(held, release):
+def provider(held, release, summary_started, summary_release):
     requests = []
     rate_limited = False
 
@@ -79,6 +82,8 @@ def provider(held, release):
                 return self.reply(json.dumps(body).encode(), "application/json", 429)
             generated = prompt in ("Generate from initial instructions.", "Retry this generation.")
             text = GENERATION_RESULT["text"] if generated else "Fixture response."
+            if prompt == BACKGROUND_SEED:
+                text = BACKGROUND_REPLY
             if prompt == "Hold before compaction.":
                 held.set()
                 if not release.wait(10):
@@ -86,6 +91,14 @@ def provider(held, release):
             if "<template>" in prompt:
                 text = "Summary without a heading."
                 history = "\n".join(message_text(item) for item in value["messages"][:-1])
+                if BACKGROUND_SEED in history:
+                    if BACKGROUND_REPLY in history:
+                        text = COMPACTION_SUMMARY
+                    else:
+                        summary_started.set()
+                        if not summary_release.wait(10):
+                            return self.reply(b"Background fixture timed out", "text/plain", 500)
+                        text = BACKGROUND_SUMMARY
                 if "Automatic compaction seed" in history and "Automatic compaction seed rejected" not in history:
                     text = COMPACTION_SUMMARY
                 if "Primary overflow seed" in history:
@@ -124,8 +137,8 @@ def provider(held, release):
                 "prompt_tokens": 12, "completion_tokens": 9, "total_tokens": 21,
                 "prompt_tokens_details": {"cached_tokens": 3},
                 "completion_tokens_details": {"reasoning_tokens": 2},
-            } if generated else {"prompt_tokens": 22000 if tool_call else 100, "completion_tokens": 4,
-                                 "total_tokens": 22004 if tool_call else 104})
+            } if generated else {"prompt_tokens": 22000 if tool_call or prompt == BACKGROUND_SEED else 100, "completion_tokens": 4,
+                                 "total_tokens": 22004 if tool_call or prompt == BACKGROUND_SEED else 104})
             body = ("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames) + "data: [DONE]\n\n").encode()
             self.reply(body, "text/event-stream")
 
@@ -226,6 +239,7 @@ def provider(held, release):
             yield config, requests
         finally:
             release.set()
+            summary_release.set()
             listener.shutdown()
             worker.join(timeout=5)
 
@@ -916,8 +930,77 @@ def capture(daemon, state, report):
             if not valid:
                 failures.append(f"native-responses: {label} did not match")
 
-    held, release = Event(), Event()
-    with provider(held, release) as (config, model_requests):
+    def background_compaction_cases(stream):
+        for case in ("held", "stale", "disabled"):
+            summary_started.clear()
+            summary_release.clear()
+            sid = "ses_background_compaction_" + case
+            path = SESSION.format(sid)
+            waiting = f"/api/experimental/session/{sid}/wait"
+            model = {"providerID": "fixture", "id": "sized"}
+            location = workspace
+            if case == "disabled":
+                location = workspace / sid
+                location.mkdir()
+                (location / "opencode.json").write_text(json.dumps({"compaction": {"background": False}}))
+            import_history("background-" + case, sid, sid, model, location, [])
+            offset = len(model_requests)
+            call(case + "-background-seed-prompt", "POST", path + "/prompt",
+                 {"id": "msg_background_" + case, "text": BACKGROUND_SEED}, expect=200)
+            try:
+                call(case + "-background-seed-wait", "POST", waiting, expect=(204, None))
+                if case != "disabled" and not summary_started.wait(7):
+                    raise ValueError(f"{case}: no background summary request")
+                before = data(call(case + "-background-before-history", "GET", path + "/context", expect=200))
+                anchor = next(row["id"] for row in before if row["type"] == "assistant")
+                prompt = "New tail. " + "x" * 33000 if case == "stale" else "Continue the background compaction fixture."
+                call(case + "-background-followup-prompt", "POST", path + "/prompt", {"text": prompt}, expect=200)
+                if case == "held":
+                    deadline = time.monotonic() + 10
+                    for _ in range(250):
+                        event = stream.frame(deadline)
+                        if event is not None and event["type"] == "session.compaction.started" and event["data"]["sessionID"] == sid:
+                            break
+                    else:
+                        raise ValueError("the automatic compaction did not adopt the pending summary")
+                    running = data(call(case + "-background-running-history", "GET", path + "/message?order=asc", expect=200))
+                    present = any(row["type"] == "compaction" and row["status"] == "running" for row in running)
+                else:
+                    # The replacement must finish without waiting for the old provider call.
+                    call(case + "-background-unblocked-wait", "POST", waiting, expect=(204, None))
+                    present = True
+            finally:
+                summary_release.set()
+            call(case + "-background-final-wait", "POST", waiting, expect=(204, None))
+            context = data(call(case + "-background-final-history", "GET", path + "/context", expect=200))
+            checkpoint = context[0]
+            requests = model_requests[offset:]
+            attempts = ["\n".join(message_text(item) for item in request["messages"]) for request in requests]
+            trace = [event for event in drain("background-" + case, stream) if event.get("data", {}).get("sessionID") == sid]
+            proof = checks["background-" + case] = {
+                "held-off-transcript": all(row["type"] != "compaction" for row in before) and present,
+            }
+            if case != "disabled":
+                proof.update(prefix=len(attempts) >= 3 and "<template>" in attempts[1] and BACKGROUND_REPLY not in attempts[1],
+                             cache_prefix=len(requests) >= 2 and requests[0].get("tools") == requests[1].get("tools") and
+                             requests[0]["messages"] == requests[1]["messages"][:-1])
+            if case == "held":
+                totals = data(call("background-held-detail", "GET", path, expect=200))
+                proof.update(one_summary=len(attempts) == 3 and all(event["type"] != "session.compaction.delta" for event in trace),
+                             checkpoint=checkpoint["summary"] == BACKGROUND_SUMMARY and checkpoint["metadata"]["keepID"] == anchor and
+                             BACKGROUND_REPLY in checkpoint["metadata"]["recent"] and prompt in checkpoint["metadata"]["recent"],
+                             once_billed=checkpoint["tokens"]["input"] == 100 and totals["tokens"]["input"] == 22200)
+            elif case == "stale":
+                proof.update(replaced=len(attempts) == 4 and BACKGROUND_REPLY in attempts[2] and
+                             checkpoint["summary"] == COMPACTION_SUMMARY)
+            else:
+                proof.update(disabled=not summary_started.is_set() and len(attempts) == 3 and BACKGROUND_REPLY in attempts[1] and
+                             checkpoint["summary"] == COMPACTION_SUMMARY)
+            if not all(proof.values()):
+                failures.append(f"background-{case}: {proof!r}")
+
+    held, release, summary_started, summary_release = Event(), Event(), Event(), Event()
+    with provider(held, release, summary_started, summary_release) as (config, model_requests):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
         with server(daemon, state, workspace, env) as (port, _pid, _ready), ExitStack() as stack:
             stream = Stream(stack, port, "instruction fixture")
@@ -998,6 +1081,7 @@ def capture(daemon, state, report):
             compact_during_tool_turn(stream)
             primary_overflow_cases(stream)
             native_checkpoint_cases(stream)
+            background_compaction_cases(stream)
     report["provider_requests"] = model_requests
 
 
