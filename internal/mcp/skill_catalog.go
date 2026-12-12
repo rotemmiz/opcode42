@@ -39,9 +39,12 @@ type skillConnection struct {
 	execution time.Duration
 
 	// The Manager lock owns list replacement and coalesces notifications.
-	entries []Skill
-	loading bool
-	queued  bool
+	entries   []Skill
+	confirmed []Skill
+	listed    bool
+	revision  uint64
+	loading   bool
+	queued    bool
 
 	cache *skillFileCache
 	retry atomic.Pointer[skillRetry]
@@ -75,7 +78,17 @@ type listedSkill struct {
 		Name        string  `json:"name"`
 		Description *string `json:"description"`
 	} `json:"frontmatter"`
-	Resources []skillResource `json:"resources"`
+	Resources listedSkillResources `json:"resources"`
+}
+
+type listedSkillResources []skillResource
+
+func (resources *listedSkillResources) UnmarshalJSON(data []byte) error {
+	if string(data) == `"dynamic"` {
+		*resources = nil
+		return nil
+	}
+	return json.Unmarshal(data, (*[]skillResource)(resources))
 }
 
 func newSkillConnection(ctx context.Context, server Server, key string, client skillClient) *skillConnection {
@@ -105,13 +118,20 @@ func (m *Manager) attachSkillConnection(ctx context.Context, server Server, key 
 	current := newSkillConnection(ctx, server, key, client)
 	if previous := m.skills[server.Name]; previous != nil && previous.key == key {
 		current.cache = previous.cache
-		current.entries = slices.Clone(previous.entries)
-		for i := range current.entries {
-			current.entries[i].owner = current
-		}
+		current.listed = previous.listed
+		current.entries = skillsOnConnection(previous.entries, current)
+		current.confirmed = skillsOnConnection(previous.confirmed, current)
 		previous.cancel()
 	}
 	m.skills[server.Name] = current
+}
+
+func skillsOnConnection(skills []Skill, connection *skillConnection) []Skill {
+	result := slices.Clone(skills)
+	for i := range result {
+		result[i].owner = connection
+	}
+	return result
 }
 
 // prepareSkillListing makes a previously verified listing visible during startup.
@@ -157,8 +177,12 @@ func (m *Manager) SkillCatalog() []Skill {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var result []Skill
-	for _, name := range slices.Sorted(maps.Keys(m.skills)) {
+	names := slices.Sorted(maps.Keys(m.skills))
+	for _, name := range names {
 		result = append(result, m.skills[name].entries...)
+	}
+	for _, name := range names {
+		result = append(result, m.skills[name].confirmed...)
 	}
 	return result
 }
@@ -193,16 +217,23 @@ func (m *Manager) loadSkillList(name string, current *skillConnection) {
 			return
 		}
 		changed := err == nil && !reflect.DeepEqual(current.entries, entries)
+		invalidate := err == nil && current.listed && (changed || len(entries) == 0)
+		confirmationsChanged := invalidate && len(current.confirmed) != 0
 		if err == nil {
 			m.saveSkillListing(current.ctx, current.key, accepted)
+			current.listed = true
 		}
 		if changed {
 			current.entries = entries
 		}
+		if invalidate {
+			current.confirmed = nil
+			current.revision++
+		}
 		again := current.queued
 		current.loading, current.queued = again, false
 		m.mu.Unlock()
-		if changed && m.bus != nil {
+		if (changed || confirmationsChanged) && m.bus != nil {
 			m.bus.Publish("mcp.skills.changed", map[string]string{"server": name})
 		}
 		if !again {
@@ -218,22 +249,11 @@ func (c *skillConnection) list(ctx context.Context) ([]json.RawMessage, error) {
 	params := map[string]string{}
 	cursors := map[string]bool{}
 	for {
-		request := transport.JSONRPCRequest{
-			JSONRPC: mcp.JSONRPC_VERSION, ID: mcp.NewRequestId(fmt.Sprintf("skill-%d", skillRequestID.Add(1))),
-			Method: "skills/list", Params: params,
-		}
-		reply, err := c.client.GetTransport().SendRequest(ctx, request)
-		if err != nil {
-			return nil, err
-		}
-		if reply.Error != nil {
-			return nil, reply.Error.AsError()
-		}
 		var page struct {
 			Skills []json.RawMessage `json:"skills"`
 			Next   string            `json:"nextCursor"`
 		}
-		if err := json.Unmarshal(reply.Result, &page); err != nil {
+		if err := c.request(ctx, "skills/list", params, &page); err != nil {
 			return nil, err
 		}
 		if page.Skills == nil {
@@ -249,6 +269,21 @@ func (c *skillConnection) list(ctx context.Context) ([]json.RawMessage, error) {
 		cursors[page.Next] = true
 		params["cursor"] = page.Next
 	}
+}
+
+func (c *skillConnection) request(ctx context.Context, method string, params map[string]string, result any) error {
+	request := transport.JSONRPCRequest{
+		JSONRPC: mcp.JSONRPC_VERSION, ID: mcp.NewRequestId(fmt.Sprintf("skill-%d", skillRequestID.Add(1))),
+		Method: method, Params: params,
+	}
+	reply, err := c.client.GetTransport().SendRequest(ctx, request)
+	if err != nil {
+		return skillTransportError(err)
+	}
+	if reply.Error != nil {
+		return reply.Error.AsError()
+	}
+	return json.Unmarshal(reply.Result, result)
 }
 
 func (c *skillConnection) decodeListing(name string, raw []json.RawMessage) ([]Skill, []listedSkill) {
@@ -287,7 +322,7 @@ func (c *skillConnection) parse(entry listedSkill) (Skill, bool) {
 }
 
 func nameSkills(server string, entries []Skill) []Skill {
-	prefix := strings.NewReplacer("/", "%2F", "\\", "%5C").Replace(server) + ":"
+	prefix := skillIDPrefix(server)
 	groups := map[string][]Skill{}
 	var order []string
 	for _, entry := range entries {
@@ -313,13 +348,16 @@ func nameSkills(server string, entries []Skill) []Skill {
 	return result
 }
 
+var skillServerEscape = strings.NewReplacer("/", "%2F", "\\", "%5C")
+
+func skillIDPrefix(server string) string { return skillServerEscape.Replace(server) + ":" }
+
 func distinctSkillPaths(group []Skill) []string {
 	paths := make([][]string, len(group))
 	ids := make([]string, len(group))
 	longest := 0
 	for i, entry := range group {
-		_, path, _ := strings.Cut(entry.uri, "://")
-		paths[i] = strings.Split(strings.TrimSuffix(path, "/SKILL.md"), "/")
+		paths[i] = skillPath(entry.uri)
 		longest = max(longest, len(paths[i]))
 	}
 	for depth := 2; depth <= longest; depth++ {

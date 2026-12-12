@@ -4,7 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"syscall"
 	"time"
+
+	"github.com/mark3labs/mcp-go/client/transport"
 )
 
 // ErrSkillOffline means the skill is listed but its connection cannot read files.
@@ -41,6 +46,15 @@ type skillOfflineError struct {
 func (err skillOfflineError) Error() string { return err.message }
 func (err skillOfflineError) Unwrap() error { return ErrSkillOffline }
 
+func skillTransportError(err error) error {
+	if errors.Is(err, transport.ErrTransportClosed) || errors.Is(err, transport.ErrSessionTerminated) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE) {
+		return skillOfflineError{message: err.Error(), transportFailed: true}
+	}
+	return err
+}
+
 func (connection *skillConnection) offlineError() error {
 	message := fmt.Sprintf("MCP server %q does not offer skills", connection.server)
 	if retry := connection.retry.Load(); retry != nil {
@@ -53,31 +67,35 @@ func (connection *skillConnection) offlineError() error {
 // ReconnectSkill retries a broken connection or a retained one after its backoff.
 // The location serializes this operation with other transitions for the server.
 func (m *Manager) ReconnectSkill(ctx context.Context, skill Skill, readErr error) Skill {
-	name := skill.owner.server
+	skill.owner = m.reconnectSkillConnection(ctx, skill.owner, readErr)
+	return skill
+}
+
+func (m *Manager) reconnectSkillConnection(ctx context.Context, owner *skillConnection, readErr error) *skillConnection {
+	name := owner.server
 	m.mu.Lock()
 	current := m.skills[name]
 	server, configured := m.serverConfig(name)
-	if current == nil || current.key != skill.owner.key || !configured {
+	if current == nil || current.key != owner.key || !configured {
 		m.mu.Unlock()
-		return skill
+		return owner
 	}
 	retry := current.retry.Load()
 	failed := m.status[name].Status == "failed"
 	failure, _ := errors.AsType[skillOfflineError](readErr)
-	broken := failure.transportFailed && current == skill.owner && m.clients[name] == current.client
+	broken := failure.transportFailed && current == owner && m.clients[name] == current.client
 	due := failed && retry != nil && !time.Now().Before(retry.retryAt)
-	skill.owner = current
 	m.mu.Unlock()
 	if (!broken && !due) || ctx.Err() != nil {
-		return skill
+		return current
 	}
 	m.connectOne(ctx, name, server)
 	m.mu.Lock()
-	if current := m.skills[name]; current != nil && current.key == skill.owner.key {
-		skill.owner = current
+	if replacement := m.skills[name]; replacement != nil && replacement.key == current.key {
+		current = replacement
 	}
 	m.mu.Unlock()
-	return skill
+	return current
 }
 
 // ServerName identifies the configured server that owns the skill's descriptors.

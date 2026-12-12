@@ -6,13 +6,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"net"
 	"slices"
-	"syscall"
 
-	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/rotemmiz/opcode42/internal/resource"
@@ -84,12 +80,7 @@ func (skill Skill) read(ctx context.Context, name string, file skillResource) ([
 	request.Params.URI = file.URI
 	reply, err := skill.owner.client.ReadResource(ctx, request)
 	if err != nil {
-		if errors.Is(err, transport.ErrTransportClosed) || errors.Is(err, transport.ErrSessionTerminated) ||
-			errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) ||
-			errors.Is(err, syscall.EPIPE) {
-			return nil, skillOfflineError{message: err.Error(), transportFailed: true}
-		}
-		return nil, err
+		return nil, skillTransportError(err)
 	}
 	data, err := skillResourceBytes(reply, file.URI)
 	if err != nil {
