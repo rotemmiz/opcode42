@@ -32,7 +32,7 @@ type InboxItem struct {
 }
 
 // EnqueueV2 inserts an item and reserves the enqueue event sequence atomically.
-// Retrying the ID of a pending item or a delivered user message returns its receipt.
+// Retrying the ID of a pending item or a delivered input returns its receipt.
 func (s *Store) EnqueueV2(ctx context.Context, item InboxItem) (InboxItem, bool, int64, error) {
 	tx, err := s.beginV2Mutation(ctx)
 	if err != nil {
@@ -153,24 +153,32 @@ func v2InboxTranscriptReceipt(ctx context.Context, tx *sql.Tx, item InboxItem) (
 	if err != nil {
 		return InboxItem{}, fmt.Errorf("read transcript for V2 inbox receipt: %w", err)
 	}
-	if sessionID != item.SessionID || recordType != item.Type || recordType != "user" || !native.Valid {
+	if sessionID != item.SessionID || recordType != item.Type || !native.Valid ||
+		(recordType != "user" && recordType != "synthetic") {
 		return InboxItem{}, ErrInboxIDConflict
 	}
-	type userPayload struct {
-		Text     string          `json:"text"`
-		Files    json.RawMessage `json:"files,omitempty"`
-		Agents   json.RawMessage `json:"agents,omitempty"`
-		Skills   json.RawMessage `json:"skills,omitempty"`
-		Metadata json.RawMessage `json:"metadata,omitempty"`
+	type inputPayload struct {
+		Text        string          `json:"text"`
+		Description json.RawMessage `json:"description,omitempty"`
+		Files       json.RawMessage `json:"files,omitempty"`
+		Agents      json.RawMessage `json:"agents,omitempty"`
+		Skills      json.RawMessage `json:"skills,omitempty"`
+		Metadata    json.RawMessage `json:"metadata,omitempty"`
 	}
 	var record struct {
 		Time InboxTime `json:"time"`
-		userPayload
+		inputPayload
 	}
 	if err := json.Unmarshal([]byte(native.String), &record); err != nil {
 		return InboxItem{}, fmt.Errorf("decode transcript for V2 inbox receipt: %w", err)
 	}
-	payload, err := json.Marshal(record.userPayload)
+	if recordType == "user" || (len(record.Description) != 0 && record.Description[0] != '"') {
+		record.Description = nil
+	}
+	if recordType == "synthetic" {
+		record.Files, record.Agents, record.Skills = nil, nil, nil
+	}
+	payload, err := json.Marshal(record.inputPayload)
 	if err != nil {
 		return InboxItem{}, fmt.Errorf("encode V2 inbox receipt payload: %w", err)
 	}

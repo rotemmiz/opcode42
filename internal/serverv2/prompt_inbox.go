@@ -59,27 +59,10 @@ func (inbox promptInbox) admit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	messageID, _ := value["id"].(string)
-	if messageID == "" {
-		messageID = id.Ascending(id.Message)
-	}
-	delivery, _ := value["delivery"].(string)
-	if delivery == "" {
-		delivery = inboxSteer
-	}
-	resume, supplied := value["resume"].(bool)
-	if !supplied {
-		resume = true
-	}
-	item := session.InboxItem{
-		ID: messageID, SessionID: sessionID, Type: "user", Delivery: delivery,
-	}
+	item, resume := prepareInboxInput(sessionID, "user", value)
 	if inbox.replay(w, r, item, resume) {
 		return
 	}
-	delete(value, "id")
-	delete(value, "delivery")
-	delete(value, "resume")
 	if invalid := inbox.preparePayload(r.Context(), directory, value); invalid != nil {
 		if !inbox.replay(w, r, item, resume) {
 			writeJSON(w, invalid.status, invalid)
@@ -95,13 +78,29 @@ func (inbox promptInbox) admit(w http.ResponseWriter, r *http.Request) {
 	item.Time.Created = time.Now().UnixMilli()
 	receipt, err := inbox.persistAdmission(r.Context(), directory, item)
 	if err != nil {
-		writeInboxError(w, r, sessionID, messageID, err)
+		writeInboxError(w, r, sessionID, item.ID, err)
 		return
 	}
 	if resume && inbox.wake != nil {
 		inbox.wake(sessionID)
 	}
 	writeJSON(w, http.StatusOK, dataResponse[session.InboxItem]{receipt})
+}
+
+func prepareInboxInput(sessionID, kind string, payload map[string]any) (session.InboxItem, bool) {
+	messageID, _ := payload["id"].(string)
+	if messageID == "" {
+		messageID = id.Ascending(id.Message)
+	}
+	delivery, _ := payload["delivery"].(string)
+	if delivery == "" {
+		delivery = inboxSteer
+	}
+	resume, supplied := payload["resume"].(bool)
+	delete(payload, "id")
+	delete(payload, "delivery")
+	delete(payload, "resume")
+	return session.InboxItem{ID: messageID, SessionID: sessionID, Type: kind, Delivery: delivery}, !supplied || resume
 }
 
 func (inbox promptInbox) location(w http.ResponseWriter, r *http.Request, sessionID string) (session.ReadRow, string, bool) {
@@ -146,6 +145,11 @@ func (inbox promptInbox) replay(w http.ResponseWriter, r *http.Request, item ses
 
 func (inbox promptInbox) persistAdmission(ctx context.Context, directory string, item session.InboxItem) (session.InboxItem, error) {
 	defer inbox.writer.lockMutations()()
+	return inbox.enqueue(ctx, directory, item)
+}
+
+// enqueue publishes the admission under the session mutation lock.
+func (inbox promptInbox) enqueue(ctx context.Context, directory string, item session.InboxItem) (session.InboxItem, error) {
 	receipt, changed, seq, err := inbox.writer.sessions.EnqueueV2(ctx, item)
 	if err == nil && changed {
 		inbox.publishAdmission(directory, receipt, seq)

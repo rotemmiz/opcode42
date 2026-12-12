@@ -183,7 +183,7 @@ v2.4.5	session.revert.clear	DELETE	/api/session/{sessionID}/revert	Sessions	stan
 v2.4.5	session.revert.commit	POST	/api/session/{sessionID}/revert/commit	Sessions	standard	204,400,401,404,409			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	session.revert.stage	POST	/api/session/{sessionID}/revert/stage	Sessions	standard	200,400,401,404,409,500			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	session.shell	POST	/api/session/{sessionID}/shell	Sessions	standard	204,400,401,404,409,503			v2_session_shell_fixture.py	v2-native-opt-in
-v2.4.5	session.synthetic	POST	/api/session/{sessionID}/synthetic	Sessions	standard	200,400,401,404,409				v2-listener-pending
+v2.4.5	session.synthetic	POST	/api/session/{sessionID}/synthetic	Sessions	standard	200,400,401,404,409			v2_prompt_admission_fixture.py	v2-native-opt-in
 v2.4.5	session.view	POST	/api/session/{sessionID}/view	Sessions	standard	204,400,401,404			v2_session_write_fixture.py	v2-native-opt-in
 v2.4.5	shell.list	GET	/api/shell	Terminal	standard	200,400,401,404			v2_shell_fixture.py	v2-native-opt-in
 v2.4.5	shell.create	POST	/api/shell	Terminal	standard	200,400,401,404,503			v2_shell_fixture.py	v2-native-opt-in

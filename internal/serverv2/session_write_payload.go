@@ -95,6 +95,7 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 		"update":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/update"),
 		"command":               compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/command"),
 		"prompt":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/prompt"),
+		"synthetic":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/synthetic"),
 		"sessionSkill":          compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/sessionSkill"),
 		"revertStage":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/revertStage"),
 		"worktreeCreate":        compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/worktreeCreate"),

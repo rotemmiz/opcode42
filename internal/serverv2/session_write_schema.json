@@ -2148,6 +2148,62 @@
       "additionalProperties": false,
       "$comment": "id,text,files,agents,skills,metadata,delivery,resume"
     },
+    "synthetic": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Session.Message.ID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Session.Inbox.Delivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resume": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "$comment": "id,text,description,metadata,delivery,resume"
+    },
     "sessionSkill": {
       "type": "object",
       "properties": {

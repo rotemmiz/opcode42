@@ -19,7 +19,6 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 
-	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/pluginbridge"
 	"github.com/rotemmiz/opcode42/internal/session"
 )
@@ -240,18 +239,7 @@ func (inbox promptInbox) pluginPrompt(ctx context.Context, directory string, raw
 		return nil, err
 	}
 	input = projected.(map[string]any)
-	messageID, _ := input["id"].(string)
-	if messageID == "" {
-		messageID = id.Ascending(id.Message)
-	}
-	delivery, _ := input["delivery"].(string)
-	if delivery == "" {
-		delivery = inboxSteer
-	}
-	resume, supplied := input["resume"].(bool)
-	delete(input, "id")
-	delete(input, "delivery")
-	delete(input, "resume")
+	item, resume := prepareInboxInput(sessionID, "user", input)
 	if invalid := inbox.preparePayload(context.WithValue(ctx, pluginPromptContextKey{}, true), directory, input); invalid != nil {
 		return nil, errors.New(invalid.Message)
 	}
@@ -272,16 +260,12 @@ func (inbox promptInbox) pluginPrompt(ctx context.Context, directory string, raw
 		(owner.ID == sessionID && (owner.Slug != row.Slug || owner.Created != row.Time.Created)) {
 		return nil, session.ErrNotFound
 	}
-	item := session.InboxItem{ID: messageID, SessionID: sessionID, Type: "user", Delivery: delivery,
-		Payload: payload, Time: session.InboxTime{Created: time.Now().UnixMilli()}}
-	receipt, changed, seq, err := inbox.writer.sessions.EnqueueV2(ctx, item)
+	item.Payload, item.Time.Created = payload, time.Now().UnixMilli()
+	receipt, err := inbox.enqueue(ctx, directory, item)
 	if err != nil {
 		return nil, err
 	}
-	if changed {
-		inbox.publishAdmission(directory, receipt, seq)
-	}
-	if (!supplied || resume) && inbox.wake != nil {
+	if resume && inbox.wake != nil {
 		inbox.wake(sessionID)
 	}
 	return receipt, nil

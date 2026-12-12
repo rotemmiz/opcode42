@@ -29,6 +29,7 @@ SESSION = "ses_inbox_fixture"
 OTHER = "ses_inbox_fixture_other"
 MISSING = "ses_inbox_fixture_missing"
 IMPORTED = "ses_inbox_fixture_imported"
+SYNTHETIC = "ses_inbox_fixture_synthetic"
 SKILL_SESSION = "ses_standalone_skill"
 SKILL_ID = "prompt-fixture"
 SKILL_TEXT = "\n# Local skill\n"
@@ -114,8 +115,9 @@ def exercise(daemon, state, report, wake):
                     f"{label}: invalid authentication challenge")
         return result.get("body")
 
-    def prompt(label, session, payload, *, delivery="steer", stored=None):
-        body = request(label, "POST", path(session, "prompt"), {"resume": False, **payload})
+    def prompt(label, session, payload, *, delivery="steer", stored=None, kind="user"):
+        leaf = "synthetic" if kind == "synthetic" else "prompt"
+        body = request(label, "POST", path(session, leaf), {"resume": False, **payload})
         row = body["data"]
         created = row["time"]["created"]
         require(type(created) is int and created > 0, f"{label}: invalid receipt timestamp {created}")
@@ -126,7 +128,7 @@ def exercise(daemon, state, report, wake):
                     f"{label}: invalid generated ID {item_id!r}")
         expected_payload = {"text": payload["text"]} if stored is None else stored
         require(body == {"data": {"id": item_id, "sessionID": session, "time": {"created": created},
-                                  "type": "user", "payload": expected_payload, "delivery": delivery}},
+                                  "type": kind, "payload": expected_payload, "delivery": delivery}},
                 f"{label}: unexpected prompt receipt {body}")
         return row
 
@@ -279,9 +281,10 @@ def exercise(daemon, state, report, wake):
             cancel("cancel-reclaimed-id", OTHER, default["id"])
             inbox("before-crash-primary-inbox", SESSION, [queue])
             inbox("before-crash-secondary-inbox", OTHER, [rich, attachment, generated, null_id])
+            synthetic = check_synthetic_admission(request, prompt, prompt_conflict, inbox, workspace, queue)
             expected = [*map(enqueued, (default, queue, rich, attachment, generated, null_id)),
                         event(CHANGED, SESSION, default["id"], delivery="queue"), event(CANCELLED, SESSION, default["id"]),
-                        enqueued(reclaimed), event(CANCELLED, OTHER, default["id"])]
+                        enqueued(reclaimed), event(CANCELLED, OTHER, default["id"]), enqueued(synthetic)]
             check_events(events, first_ready, "before_crash_events", expected)
             activation, skill_message = check_skill_activation(request, events, inbox, workspace, model)
             report["standalone_skill_event"] = activation
@@ -294,6 +297,10 @@ def exercise(daemon, state, report, wake):
                     "Restart reused the original process or SSE stream")
             inbox("after-crash-primary-inbox", SESSION, [queue])
             inbox("after-crash-secondary-inbox", OTHER, [rich, attachment, generated, null_id])
+            inbox("synthetic-inbox-after-crash", SYNTHETIC, [synthetic])
+            stored = prompt("synthetic-retry-after-crash", SYNTHETIC, {"id": synthetic["id"], "text": "Replacement"},
+                            kind="synthetic", delivery=synthetic["delivery"], stored=synthetic["payload"])
+            require(stored == synthetic, "Synthetic receipt changed after restart")
             dormant("after-crash", model)
             request("standalone-skill-message-after-crash", "GET", path(SKILL_SESSION, "message/" + skill_message["id"]),
                     expected={"data": skill_message})
@@ -332,9 +339,95 @@ def exercise(daemon, state, report, wake):
                         f"Wait changed provider activity: {model.calls()}")
             check_skill_attachments(request, prompt, inbox, retry, workspace, local_skill, behavior, trace)
             check_skill_activation_mcp(request, behavior)
+            check_synthetic_after_location_removal(request, prompt, inbox, workspace)
             if wake:
                 check_skill_resume(request, prompt, inbox, model, skill_message)
+                check_synthetic_delivery(request, prompt, inbox, model, synthetic)
             report["provider_calls"] = model.calls()
+
+
+def check_synthetic_admission(request, prompt, prompt_conflict, inbox, workspace, user):
+    endpoint = path(SYNTHETIC, "synthetic")
+    request("anonymous-synthetic", "POST", endpoint, {"text": "Anonymous"}, user=None,
+            status=401, expected={"_tag": "UnauthorizedError", "message": "Authentication required"})
+    request("synthetic-invalid-session-id", "POST", path("bad", "synthetic"), {"text": "Invalid session"},
+            status=400, expected=invalid('Expected a string starting with "ses"', '["sessionID"]', kind="Params"))
+    request("synthetic-missing-session", "POST", path(MISSING, "synthetic"), {"text": "Missing session"},
+            status=404, expected=missing(MISSING))
+    for label, payload, message, field in (
+        ("synthetic-missing-text", {}, "Missing key", "text"),
+        ("synthetic-invalid-id", {"id": "bad", "text": "Fixture"}, 'Expected a string starting with "msg_"', "id"),
+        ("synthetic-invalid-description", {"text": "Fixture", "description": 7}, "Expected string | null", "description"),
+        ("synthetic-invalid-delivery", {"text": "Fixture", "delivery": "bad"}, "Expected Session.Inbox.Delivery", "delivery"),
+    ):
+        request(label, "POST", endpoint, payload, status=400, expected=invalid(message, f'["{field}"]'))
+    request("create-synthetic-session", "POST", API, {
+        "id": SYNTHETIC, "title": "Synthetic input fixture", "location": {"directory": str(workspace)},
+    })
+    payload = {"text": "Scripted synthetic input λ", "description": "A notification label", "metadata": {"source": [None, "fixture"]}}
+    row = prompt("queued-synthetic", SYNTHETIC, {**payload, "id": "msg_synthetic_fixture", "delivery": "queue"},
+                 kind="synthetic", delivery="queue", stored=payload)
+    replay = prompt("synthetic-retries-reuse-pending-payload", SYNTHETIC, {
+        "id": row["id"], "text": "Retry text", "description": "Retry label", "delivery": None,
+    }, kind="synthetic", delivery="queue", stored=payload)
+    require(replay == row, "Synthetic pending retry changed its receipt")
+    for label, session, ident in (
+        ("synthetic-id-conflicts-across-sessions", OTHER, row["id"]),
+        ("synthetic-id-conflicts-with-user", user["sessionID"], user["id"]),
+    ):
+        request(label, "POST", path(session, "synthetic"), {"id": ident, "text": "Conflict", "resume": False},
+                status=409, expected=conflict("Synthetic input ID conflicts with an existing durable record", ident))
+    prompt_conflict("user-id-conflicts-with-synthetic", SYNTHETIC, row["id"])
+    inbox("synthetic-is-once-in-inbox", SYNTHETIC, [row])
+    return row
+
+
+def check_synthetic_delivery(request, prompt, inbox, model, original):
+    previous = model.calls()
+    retry = prompt("resume-synthetic-with-original-receipt", SYNTHETIC, {
+        "id": original["id"], "text": "Unused replacement", "resume": None,
+    }, kind="synthetic", delivery=original["delivery"], stored=original["payload"])
+    require(retry == original, "Resuming a synthetic input changed its pending receipt")
+    request("wait-for-synthetic-turn", "POST", wait_path(SYNTHETIC), status=204)
+    require(model.calls() == previous + [original["payload"]["text"]], "Synthetic content did not reach the model once")
+    history = request("synthetic-message-in-history", "GET", path(SYNTHETIC, "message?order=asc"))["data"]
+    require([row["type"] for row in history] == ["synthetic", "assistant", "idle"] and
+            history[0] == {"id": original["id"], "type": "synthetic", "time": history[0]["time"], **original["payload"]} and
+            history[-1]["outcome"] == "succeeded", f"Unexpected synthetic input history {history}")
+    for delivery in ("steer", "queue"):
+        delivered = prompt("delivered-synthetic-retry-" + delivery, SYNTHETIC, {
+            "id": original["id"], "text": "Unused replacement", "delivery": delivery,
+        }, kind="synthetic", delivery=delivery, stored=original["payload"])
+        require(delivered == {**original, "delivery": delivery, "time": history[0]["time"]},
+                "Synthetic transcript replay did not use the delivery timestamp and requested delivery")
+    inbox("synthetic-delivery-keeps-inbox-empty", SYNTHETIC, [])
+
+    staged = request("stage-revert-at-synthetic-message", "POST", path(SYNTHETIC, "revert/stage"), {
+        "messageID": original["id"], "files": False,
+    })["data"]
+    require(staged["messageID"] == original["id"], f"Could not stage synthetic transcript revert: {staged}")
+    held = prompt("admit-synthetic-during-staged-revert", SYNTHETIC, {
+        "id": None, "text": "", "description": None, "metadata": {}, "resume": True, "delivery": None,
+    }, kind="synthetic", stored={"text": "", "metadata": {}})
+    request("wait-while-synthetic-remains-staged", "POST", wait_path(SYNTHETIC), status=204)
+    inbox("staged-revert-leaves-synthetic-pending", SYNTHETIC, [held])
+    current = request("synthetic-admission-preserved-revert", "GET", f"{API}/{SYNTHETIC}")["data"]
+    require(current.get("revert") == staged and model.calls() == previous + [original["payload"]["text"]],
+            "Synthetic admission committed a staged revert or started the model")
+
+
+def check_synthetic_after_location_removal(request, prompt, inbox, workspace):
+    session = "ses_synthetic_removed_location"
+    directory = workspace / "Removable synthetic input location"
+    directory.mkdir()
+    request("create-session-for-synthetic-removed-location", "POST", API, {
+        "id": session, "location": {"directory": str(directory)},
+    })
+    directory.rmdir()
+    row = prompt("synthetic-input-after-location-removal", session, {
+        "text": "Background work completed after the location was removed.",
+    }, kind="synthetic")
+    inbox("synthetic-is-durable-without-workspace", session, [row])
 
 
 def skill_path(session=SKILL_SESSION):
@@ -589,17 +682,22 @@ def wait_checks(request, model):
 
 def transcript_checks(request, prompt, prompt_conflict, workspace):
     stored = {"text": "Imported native user λ", "agents": [], "metadata": {"imported": True}}
-    user, idle = "msg_inbox_import_user", "msg_inbox_import_idle"
+    synthetic = {"text": "Imported notification", "description": "Imported label", "metadata": {"imported": True}}
+    user, notice, idle = "msg_inbox_import_user", "msg_inbox_import_synthetic", "msg_inbox_import_idle"
     info = {"id": IMPORTED, "projectID": "source-project", "location": {"directory": str(workspace)},
             "time": {"created": 100, "updated": 100}, "cost": 0,
             "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}}
     messages = [{"id": user, "type": "user", "time": {"created": 101}, **stored},
-                {"id": idle, "type": "idle", "time": {"created": 102}, "outcome": "succeeded"}]
+                {"id": notice, "type": "synthetic", "time": {"created": 102}, **synthetic},
+                {"id": idle, "type": "idle", "time": {"created": 103}, "outcome": "succeeded"}]
     request("import-transcript", "POST", "/api/experimental/session/import", {"info": info, "messages": messages})
     for delivery in ("steer", "queue"):
         receipt = prompt(f"imported-user-retry-{delivery}", IMPORTED, {"id": user, "text": "Replacement", "delivery": delivery},
                          stored=stored, delivery=delivery)
         require(receipt["time"] == {"created": 101}, "Imported user retry did not preserve transcript time")
+    receipt = prompt("imported-synthetic-transcript-retry", IMPORTED, {"id": notice, "text": "Replacement"},
+                     kind="synthetic", stored=synthetic)
+    require(receipt["time"] == {"created": 102}, "Imported synthetic retry did not preserve transcript time")
     prompt_conflict("same-session-non-user-transcript-conflict", IMPORTED, idle)
     prompt_conflict("cross-session-user-transcript-conflict", SESSION, user)
     request("transcript-retries-do-not-enqueue", "GET", path(IMPORTED, "inbox"), expected={"data": []})
