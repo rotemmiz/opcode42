@@ -252,6 +252,9 @@ func New(opts Options) (*Server, error) {
 	mcpRuntime.config = configRoutes
 	mux.Get("/api/config", configRoutes.get)
 	mux.Get("/api/config/shell", configRoutes.shells)
+	mux.Get("/api/skill", configRoutes.listSkills)
+	mux.Get("/api/experimental/skill/{skillID}/file", configRoutes.skillFile)
+	mux.Get("/api/experimental/skill/{skillID}/file/*", configRoutes.skillFile)
 	mux.Patch("/api/experimental/config", configRoutes.patch)
 	prompts.tools = &promptTools{shells: shells, permissions: permissions, mcp: mcpRuntime}
 	mux.Get("/api/mcp", mcpRuntime.list)

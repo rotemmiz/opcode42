@@ -119,19 +119,24 @@ func skillPaths(dir string, cfg map[string]any) []string {
 		if !ok || p == "" {
 			continue
 		}
-		if strings.HasPrefix(p, "~/") {
-			if home, err := os.UserHomeDir(); err == nil {
-				p = filepath.Join(home, p[2:])
-			}
-		}
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(dir, p)
-		}
+		p = resolveSkillPath(dir, p)
 		if isDir(p) {
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+func resolveSkillPath(dir, path string) string {
+	if relative, ok := strings.CutPrefix(path, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, relative)
+		}
+	}
+	if !filepath.IsAbs(path) {
+		return filepath.Join(dir, path)
+	}
+	return path
 }
 
 // globSkills returns the SKILL.md files under {skill,skills}/ within configDir.

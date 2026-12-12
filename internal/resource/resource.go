@@ -26,9 +26,14 @@ func ConfigDirs(dir string) []string {
 	if home := configHome(); home != "" {
 		dirs = append(dirs, home)
 	}
+	return append(dirs, projectConfigDirs(dir)...)
+}
+
+func projectConfigDirs(dir string) []string {
 	if dir == "" {
-		return dirs
+		return nil
 	}
+	var dirs []string
 	root := worktree.Root(dir)
 	for _, anc := range ancestors(root, dir) {
 		dirs = append(dirs, filepath.Join(anc, ".opencode"))
@@ -74,35 +79,27 @@ func configHome() string {
 // the body. A file that does not open with a "---" fence has no frontmatter, so
 // the whole content is the body (matching gray-matter's behavior).
 func splitFrontmatter(data []byte) (yamlBytes []byte, body string) {
-	s := string(data)
-	if !strings.HasPrefix(s, "---") {
-		return nil, strings.TrimSpace(s)
+	frontmatter, body := markdownParts(string(data))
+	if frontmatter == "" {
+		return nil, strings.TrimSpace(body)
 	}
-	// The opening fence is "---" on its own line.
-	rest := s[3:]
-	if !strings.HasPrefix(rest, "\n") && !strings.HasPrefix(rest, "\r\n") {
-		return nil, strings.TrimSpace(s) // "---foo" is not a fence
-	}
-	// Find the closing fence: a line that is exactly "---".
-	lines := strings.Split(rest, "\n")
-	var fm []string
-	closed := false
-	for i, ln := range lines {
-		if i == 0 {
-			continue // the newline right after the opening fence
+	frontmatter = strings.ReplaceAll(strings.TrimSuffix(frontmatter, "\n"), "\r\n", "\n")
+	frontmatter = strings.TrimSuffix(frontmatter, "\r")
+	return []byte(frontmatter), strings.TrimSpace(body)
+}
+
+func markdownParts(content string) (frontmatter, body string) {
+	first, remaining, _ := strings.Cut(content, "\n")
+	if strings.TrimSuffix(first, "\r") == "---" {
+		for offset := 0; offset < len(remaining); {
+			line, next, _ := strings.Cut(remaining[offset:], "\n")
+			if strings.TrimSuffix(line, "\r") == "---" {
+				return remaining[:offset], next
+			}
+			offset += len(line) + 1
 		}
-		ln = strings.TrimRight(ln, "\r")
-		if ln == "---" {
-			body = strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
-			closed = true
-			break
-		}
-		fm = append(fm, ln)
 	}
-	if !closed {
-		return nil, strings.TrimSpace(s) // unterminated fence: treat as body
-	}
-	return []byte(strings.Join(fm, "\n")), body
+	return "", content
 }
 
 // entryName derives a resource's name from its path relative to a config dir:

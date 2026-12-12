@@ -15,6 +15,7 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/pty"
+	"github.com/rotemmiz/opcode42/internal/resource"
 )
 
 type configRoutes struct {
@@ -24,7 +25,7 @@ type configRoutes struct {
 	writer  sync.Mutex
 	mu      sync.Mutex
 	scopes  map[string]*configLocation
-	inputs  map[string]int
+	inputs  map[configWatchInput]int
 	watches map[string]int
 	start   sync.Once
 	watchMu sync.Mutex
@@ -34,17 +35,28 @@ type configRoutes struct {
 }
 
 type configLocation struct {
-	reload  sync.Mutex
-	entries atomic.Pointer[[]config.Entry]
-	evicted bool
-	inputs  map[string]struct{}
+	reload      sync.Mutex
+	entries     atomic.Pointer[[]config.Entry]
+	skills      atomic.Pointer[[]resource.V2Skill]
+	evicted     bool
+	configWatch configWatchSet
+	skillWatch  configWatchSet
+}
+
+type configWatchSet struct {
+	inputs  map[configWatchInput]struct{}
 	watches map[string]struct{}
+}
+
+type configWatchInput struct {
+	path     string
+	children bool
 }
 
 func newConfigRoutes(cwd string, runtime *nativeMCP) *configRoutes {
 	return &configRoutes{
 		cwd: cwd, runtime: runtime, scopes: make(map[string]*configLocation),
-		inputs: make(map[string]int), watches: make(map[string]int), changes: make(chan struct{}, 1), done: make(chan struct{}),
+		inputs: make(map[configWatchInput]int), watches: make(map[string]int), changes: make(chan struct{}, 1), done: make(chan struct{}),
 	}
 }
 
@@ -136,18 +148,19 @@ func (routes *configRoutes) reload(directory string, scope *configLocation) {
 	entries, err := config.LoadEntries(directory)
 	if err != nil {
 		slog.Error("reload V2 configuration", "directory", directory, "error", err)
+		routes.reloadSkills(directory, scope, *previous)
 		return
 	}
-	if reflect.DeepEqual(*previous, entries) {
-		return
+	if !reflect.DeepEqual(*previous, entries) {
+		scope.entries.Store(&entries)
+		if !reflect.DeepEqual(wireConfigEntries(*previous), wireConfigEntries(entries)) {
+			routes.runtime.events.publishVolatile("config.updated", directory, map[string]any{})
+		}
+		if err := routes.runtime.refresh(directory, config.EntryDocuments(entries)); err != nil {
+			slog.Error("reload V2 MCP", "directory", directory, "error", err)
+		}
 	}
-	scope.entries.Store(&entries)
-	if !reflect.DeepEqual(wireConfigEntries(*previous), wireConfigEntries(entries)) {
-		routes.runtime.events.publishVolatile("config.updated", directory, map[string]any{})
-	}
-	if err := routes.runtime.refresh(directory, config.EntryDocuments(entries)); err != nil {
-		slog.Error("reload V2 MCP", "directory", directory, "error", err)
-	}
+	routes.reloadSkills(directory, scope, entries)
 }
 
 func (routes *configRoutes) evict(directory string) bool {
@@ -161,68 +174,78 @@ func (routes *configRoutes) evict(directory string) bool {
 	scope.reload.Lock()
 	defer scope.reload.Unlock()
 	scope.evicted = true
+	routes.releaseWatches(scope.configWatch)
+	routes.releaseWatches(scope.skillWatch)
+	return true
+}
+
+func (routes *configRoutes) releaseWatches(set configWatchSet) {
 	routes.watchMu.Lock()
 	defer routes.watchMu.Unlock()
 	routes.mu.Lock()
-	for path := range scope.inputs {
+	for path := range set.inputs {
 		routes.inputs[path]--
 		if routes.inputs[path] == 0 {
 			delete(routes.inputs, path)
 		}
 	}
 	routes.mu.Unlock()
-	for dir := range scope.watches {
+	for dir := range set.watches {
 		routes.watches[dir]--
 		if routes.watches[dir] == 0 {
 			delete(routes.watches, dir)
 			_ = routes.watcher.Remove(dir)
 		}
 	}
-	return true
 }
 
 func (routes *configRoutes) track(directory string, scope *configLocation) {
 	if routes.watcher == nil {
 		return
 	}
-	if scope.inputs == nil {
-		scope.inputs = make(map[string]struct{})
-		scope.watches = make(map[string]struct{})
-	}
 	for _, path := range config.InputFiles(directory) {
 		path, err := filepath.Abs(path)
 		if err != nil {
 			continue
 		}
-		routes.trackPath(path, scope)
+		routes.trackPath(path, false, &scope.configWatch)
 		if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != path {
-			routes.trackPath(resolved, scope)
+			routes.trackPath(resolved, false, &scope.configWatch)
 		}
 	}
 }
 
-func (routes *configRoutes) trackPath(path string, scope *configLocation) {
+func (routes *configRoutes) trackPath(path string, children bool, set *configWatchSet) {
 	routes.watchMu.Lock()
 	defer routes.watchMu.Unlock()
-	for routes.runtime.ctx.Err() == nil {
-		if _, ok := scope.inputs[path]; !ok {
-			scope.inputs[path] = struct{}{}
+	if set.inputs == nil {
+		set.inputs = make(map[configWatchInput]struct{})
+		set.watches = make(map[string]struct{})
+	}
+	addInput := func(input configWatchInput) {
+		if _, ok := set.inputs[input]; !ok {
+			set.inputs[input] = struct{}{}
 			routes.mu.Lock()
-			routes.inputs[path]++
+			routes.inputs[input]++
 			routes.mu.Unlock()
 		}
-		dir := filepath.Dir(path)
-		if dir == path || filepath.Dir(dir) == dir {
-			return
-		}
+	}
+	dir := filepath.Dir(path)
+	addInput(configWatchInput{path: path})
+	if children {
+		addInput(configWatchInput{path: path, children: true})
+		dir = path
+	}
+	for routes.runtime.ctx.Err() == nil && filepath.Dir(dir) != dir {
 		if err := routes.watcher.Add(dir); err == nil {
-			if _, ok := scope.watches[dir]; !ok {
-				scope.watches[dir] = struct{}{}
+			if _, ok := set.watches[dir]; !ok {
+				set.watches[dir] = struct{}{}
 				routes.watches[dir]++
 			}
 			return
 		}
-		path = dir
+		addInput(configWatchInput{path: dir})
+		dir = filepath.Dir(dir)
 	}
 }
 
@@ -255,7 +278,8 @@ func (routes *configRoutes) receive(watcher *fsnotify.Watcher) {
 				return
 			}
 			routes.mu.Lock()
-			_, input := routes.inputs[event.Name]
+			input := routes.inputs[configWatchInput{path: event.Name}] > 0 ||
+				routes.inputs[configWatchInput{path: filepath.Dir(event.Name), children: true}] > 0
 			routes.mu.Unlock()
 			if input {
 				routes.changed()
