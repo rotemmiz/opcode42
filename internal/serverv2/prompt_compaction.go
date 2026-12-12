@@ -43,17 +43,15 @@ func (turn *promptExecution) compactBeforeStep(ctx context.Context, selected v2p
 	if err != nil {
 		return nil, err
 	}
-	fault, err := turn.executeCompaction(ctx, work, func(context.Context) (v2provider.Selection, error) {
-		return selected, nil
-	}, overflowInput)
+	fault, err := turn.executeCompaction(ctx, work, &selected, overflowInput)
 	if err != nil || fault != nil {
 		return fault, err
 	}
 	return nil, turn.observeContinuationInstructions(ctx)
 }
 
-func (turn promptExecution) executeCompaction(ctx context.Context, work compactionRecord, selectModel promptModelSelector, overflowInput int) (*promptFault, error) {
-	if err := turn.summarize(ctx, &work, selectModel, overflowInput); err != nil {
+func (turn promptExecution) executeCompaction(ctx context.Context, work compactionRecord, primary *v2provider.Selection, overflowInput int) (*promptFault, error) {
+	if err := turn.summarize(ctx, &work, primary, overflowInput); err != nil {
 		work.Error = new(promptFailure(err))
 	}
 	if ctx.Err() != nil {
@@ -70,15 +68,24 @@ func (turn promptExecution) executeCompaction(ctx context.Context, work compacti
 	return work.Error, ctx.Err()
 }
 
-func (turn promptExecution) summarize(ctx context.Context, work *compactionRecord, selectModel promptModelSelector, overflowInput int) error {
+func (turn promptExecution) summarize(ctx context.Context, work *compactionRecord, primary *v2provider.Selection, overflowInput int) error {
 	runtime := turn.runtime
 	held := runtime.takeBackgroundSummary(turn.row.ID)
 	if held != nil {
 		defer held.cancel()
 	}
-	selected, err := selectModel(ctx)
-	if err != nil {
-		return err
+	var selected v2provider.Selection
+	if primary != nil {
+		selected = *primary
+	} else {
+		row, err := runtime.writer.sessions.GetV2(ctx, turn.row.ID)
+		if err != nil {
+			return err
+		}
+		selected, err = runtime.resolveSessionModel(ctx, row, turn.directory(), "compaction")
+		if err != nil {
+			return err
+		}
 	}
 	plan, err := turn.planCompaction(ctx, selected)
 	if err != nil {
@@ -124,8 +131,13 @@ func (turn promptExecution) planCompaction(ctx context.Context, selected v2provi
 	if !useNative {
 		agent := resource.Agent{Name: "compaction"}
 		if alternate := v2provider.AgentModel(agent, v2provider.AgentSettings(cfg, agent.Name)); alternate != nil {
-			override, err := turn.runtime.resolver.Resolve(ctx, turn.directory(), selected.Agent,
-				alternate["providerID"], alternate["id"], alternate["variant"])
+			model := session.V2ModelRef{ProviderID: alternate["providerID"], ID: alternate["id"]}
+			if variant := alternate["variant"]; variant != "" {
+				model.Variant = &variant
+			}
+			override, err := turn.runtime.resolveModelRequest(ctx, turn.directory(), selected.Agent, modelResolveEvent{
+				SessionID: turn.row.ID, Agent: agent.Name, Kind: "compaction", Model: model,
+			})
 			if err == nil {
 				selected = override
 			}

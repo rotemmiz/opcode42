@@ -49,14 +49,7 @@ func (runtime *promptRuntime) generate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (runtime *promptRuntime) generateText(ctx context.Context, row session.ReadRow, directory, prompt string) (generatedSessionText, error) {
-	if runtime.resolver == nil {
-		return generatedSessionText{}, errors.New("no model provider is configured")
-	}
-	variant := ""
-	if row.Native != nil && row.Native.Variant != nil {
-		variant = *row.Native.Variant
-	}
-	selected, err := runtime.resolver.Resolve(ctx, directory, row.Agent, row.ProviderID, row.ModelID, variant)
+	selected, err := runtime.resolveSessionModel(ctx, row, directory, "generate")
 	if err != nil {
 		return generatedSessionText{}, err
 	}

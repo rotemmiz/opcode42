@@ -319,7 +319,7 @@ type promptExecution struct {
 	modelReady          bool
 }
 
-type promptModelSelector func(context.Context) (v2provider.Selection, error)
+type promptModelSelector func(ctx context.Context, preflight bool) (v2provider.Selection, error)
 
 func (turn promptExecution) directory() string {
 	if turn.row.Directory != "" {
@@ -357,16 +357,14 @@ func (turn *promptExecution) run(ctx context.Context, mode promptWake, standalon
 	return ctx.Err()
 }
 
-// Resolve the current selection before each provider call. The adapter can be
-// reused until the session changes location, agent, model, or variant.
+// Reuse a preflight result for its first step. A plugin's request selection is
+// resolved again on later steps, even when the session's preference is unchanged.
 func (turn *promptExecution) modelSelector() promptModelSelector {
 	type modelKey struct{ directory, agent, provider, model, variant string }
 	var last modelKey
 	var selection v2provider.Selection
-	return func(ctx context.Context) (v2provider.Selection, error) {
-		if turn.runtime.resolver == nil {
-			return v2provider.Selection{}, errors.New("no model provider is configured")
-		}
+	var prepared bool
+	return func(ctx context.Context, preflight bool) (v2provider.Selection, error) {
 		row, err := turn.runtime.writer.sessions.GetV2(ctx, turn.row.ID)
 		if err != nil {
 			return v2provider.Selection{}, err
@@ -375,11 +373,13 @@ func (turn *promptExecution) modelSelector() promptModelSelector {
 		if row.Native != nil && row.Native.Variant != nil {
 			key.variant = *row.Native.Variant
 		}
-		if selection.Provider != nil && key == last {
+		if selection.Provider != nil && key == last && (!selection.RequestScoped || prepared) {
+			prepared = preflight
 			return selection, nil
 		}
-		selection, err = turn.runtime.resolver.Resolve(ctx, key.directory, key.agent, key.provider, key.model, key.variant)
+		selection, err = turn.runtime.resolveSessionModel(ctx, row, key.directory, "primary")
 		last = key
+		prepared = preflight && err == nil
 		return selection, err
 	}
 }
@@ -398,12 +398,12 @@ func (turn *promptExecution) prepareStep(ctx context.Context, mode promptWake, s
 		}
 		switch {
 		case next.compaction != nil:
-			if _, err := turn.executeCompaction(ctx, *next.compaction, selectModel, 0); err != nil {
+			if _, err := turn.executeCompaction(ctx, *next.compaction, nil, 0); err != nil {
 				return 0, err
 			}
 		case next.needsModel:
 			// Preflight before consuming prompts, outside the mutation lock.
-			if _, err := selectModel(ctx); err != nil {
+			if _, err := selectModel(ctx, true); err != nil {
 				return 0, err
 			}
 			turn.modelReady = true

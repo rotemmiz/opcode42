@@ -34,6 +34,7 @@ func promptFailure(err error) promptFault {
 	var fault promptFault
 	var failure llm.ProviderHTTPError
 	var unsupported v2provider.UnsupportedCompactionError
+	var modelRoute v2provider.ModelRouteError
 	switch {
 	case errors.As(err, &fault):
 		return fault
@@ -41,6 +42,8 @@ func promptFailure(err error) promptFault {
 		return promptFault{Type: "aborted", Message: "Step interrupted"}
 	case errors.As(err, &unsupported):
 		return promptFault{Type: "provider.unsupported-operation", Message: unsupported.Error()}
+	case errors.As(err, &modelRoute):
+		return promptFault{Type: "provider.no-route", Message: modelRoute.Error()}
 	case errors.As(err, &failure):
 		if _, overflow, _ := compactionSizeError(err); overflow {
 			return promptFault{Type: "provider.invalid-request", Message: failure.Message, Status: failure.Status,
@@ -106,7 +109,7 @@ type openPromptSpan struct {
 
 func (turn *promptExecution) step(ctx context.Context, selectModel promptModelSelector, batchSize int) error {
 	for {
-		selected, err := selectModel(ctx)
+		selected, err := selectModel(ctx, false)
 		if err != nil {
 			return err
 		}
