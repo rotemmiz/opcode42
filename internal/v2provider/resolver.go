@@ -17,6 +17,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
 	"github.com/rotemmiz/opcode42/internal/engine/provider/credresolve"
 	"github.com/rotemmiz/opcode42/internal/resource"
+	"github.com/rotemmiz/opcode42/internal/session"
 )
 
 // Resolver selects and configures the provider for a session location.
@@ -45,7 +46,16 @@ type Selection struct {
 	Compaction       map[string]any
 	NativeCompaction bool
 	CacheTTL         string
+	RequestScoped    bool
 }
+
+// ModelResolveHook may replace the catalog model or variant for one request.
+type ModelResolveHook func(agent string, model session.V2ModelRef) (session.V2ModelRef, error)
+
+// ModelRouteError reports a model or variant unavailable to a request hook.
+type ModelRouteError string
+
+func (err ModelRouteError) Error() string { return string(err) }
 
 // UnsupportedCompactionError reports a native policy for a non-native route.
 type UnsupportedCompactionError struct{ ProviderID, ModelID, Route string }
@@ -57,6 +67,12 @@ func (err UnsupportedCompactionError) Error() string {
 // Resolve prefers an explicitly chosen model, then the agent's model, then
 // the location's configured model or an available provider's default model.
 func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, providerID, modelID, variant string) (Selection, error) {
+	return r.ResolveWithModelHook(ctx, directory, chosenAgent, providerID, modelID, variant, nil)
+}
+
+// ResolveWithModelHook applies the hook before configuring the provider client.
+func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAgent, providerID, modelID, variant string,
+	hook ModelResolveHook) (Selection, error) {
 	cfg, err := config.LoadV2(directory)
 	if err != nil {
 		return Selection{}, err
@@ -109,6 +125,32 @@ func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, provider
 
 	canonical := firstNonempty(text(entry["canonical"]), ref.provider)
 	providerMeta := cat[canonical]
+	original := ref
+	if hook != nil {
+		if !knownChatModel(modelConfig, providerMeta, ref.model) {
+			return Selection{}, modelUnavailable(ref)
+		}
+		selected, err := hook(agent.Name, ref.sessionRef())
+		if err != nil {
+			return Selection{}, err
+		}
+		ref = modelRef{provider: selected.ProviderID, model: selected.ID}
+		if selected.Variant != nil {
+			ref.variant = *selected.Variant
+		}
+		if ref.provider != original.provider || ref.model == "" {
+			return Selection{}, modelUnavailable(ref)
+		}
+		if ref.model != original.model {
+			modelConfig = object(object(entry["models"])[ref.model])
+			if modelConfig == nil && cat == nil {
+				providerMeta = r.loadCatalog(ctx)[canonical]
+			}
+			if !knownChatModel(modelConfig, providerMeta, ref.model) {
+				return Selection{}, modelUnavailable(ref)
+			}
+		}
+	}
 	wireModel := firstNonempty(text(modelConfig["modelID"]), text(modelConfig["id"]), ref.model)
 	modelMeta, ok := providerMeta.Models[ref.model]
 	if !ok {
@@ -116,6 +158,9 @@ func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, provider
 	}
 	modelMeta = withModelConfig(modelMeta, ref.model, modelConfig)
 	variantConfig := findVariant(modelConfig["variants"], ref.variant)
+	if ref != original && ref.variant != "" && ref.variant != "default" && variantConfig == nil {
+		return Selection{}, ModelRouteError(fmt.Sprintf("Variant unavailable for %s/%s: %s", ref.provider, ref.model, ref.variant))
+	}
 	request := object(agentConfig["request"])
 	baseURL := firstNonempty(os.Getenv("OPCODE_PROVIDER_BASE_URL"), configuredBaseURL(entry), providerMeta.API, builtinBaseURL(canonical))
 	if baseURL == "" {
@@ -160,6 +205,7 @@ func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, provider
 		TopP:             firstNumber(body["top_p"], agentConfig["top_p"], agent.TopP),
 		Compaction:       object(cfg["compaction"]),
 		NativeCompaction: compaction == "native",
+		RequestScoped:    hook != nil,
 		CacheTTL: firstNonempty(text(object(object(modelConfig["settings"])["cache"])["ttl"]),
 			text(object(object(entry["settings"])["cache"])["ttl"])),
 	}, nil
@@ -217,6 +263,26 @@ func AgentModel(agent resource.Agent, settings map[string]any) map[string]string
 }
 
 type modelRef struct{ provider, model, variant string }
+
+func (ref modelRef) sessionRef() session.V2ModelRef {
+	model := session.V2ModelRef{ID: ref.model, ProviderID: ref.provider}
+	if ref.variant != "" {
+		model.Variant = &ref.variant
+	}
+	return model
+}
+
+func knownChatModel(config map[string]any, provider catalog.Provider, id string) bool {
+	if kind := text(config["type"]); kind != "" && kind != "chat" {
+		return false
+	}
+	_, found := provider.Models[id]
+	return config != nil || found
+}
+
+func modelUnavailable(ref modelRef) ModelRouteError {
+	return ModelRouteError(fmt.Sprintf("Model unavailable: %s/%s", ref.provider, ref.model))
+}
 
 func parseModel(raw any) modelRef {
 	if short, ok := raw.(string); ok {
