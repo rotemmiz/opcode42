@@ -2161,6 +2161,29 @@
       "additionalProperties": false,
       "$comment": "prompt"
     },
+    "sessionMove": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Session.Inbox.Delivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "directory"
+      ],
+      "additionalProperties": false,
+      "$comment": "directory,delivery"
+    },
     "synthetic": {
       "type": "object",
       "properties": {

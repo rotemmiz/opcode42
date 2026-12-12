@@ -328,11 +328,11 @@ func (turn *promptExecution) run(ctx context.Context, mode promptWake, standalon
 		return err
 	}
 	for ctx.Err() == nil {
-		delivery, err := turn.deliver(ctx, mode, true)
+		batchSize, err := turn.deliverStep(ctx, mode)
 		if err != nil {
 			return err
 		}
-		if delivery == "" {
+		if batchSize == 0 {
 			if !standalone {
 				return nil
 			}
@@ -341,20 +341,7 @@ func (turn *promptExecution) run(ctx context.Context, mode promptWake, standalon
 			}
 		}
 		standalone = false
-		batchSize := 1
-		if delivery == inboxSteer {
-			for {
-				next, err := turn.deliver(ctx, wakeSteer, false)
-				if err != nil {
-					return err
-				}
-				if next == "" {
-					break
-				}
-				batchSize++
-			}
-		}
-		if err := turn.step(ctx, selectModel, batchSize); err != nil {
+		if err := turn.step(ctx, selectModel, max(1, batchSize)); err != nil {
 			return err
 		}
 	}
@@ -362,9 +349,9 @@ func (turn *promptExecution) run(ctx context.Context, mode promptWake, standalon
 }
 
 // Resolve the current selection before each provider call. The adapter can be
-// reused until the user changes the active agent, model, or variant.
-func (turn promptExecution) modelSelector() func(context.Context) (v2provider.Selection, error) {
-	type modelKey struct{ agent, provider, model, variant string }
+// reused until the session changes location, agent, model, or variant.
+func (turn *promptExecution) modelSelector() func(context.Context) (v2provider.Selection, error) {
+	type modelKey struct{ directory, agent, provider, model, variant string }
 	var last modelKey
 	var selection v2provider.Selection
 	return func(ctx context.Context) (v2provider.Selection, error) {
@@ -372,55 +359,101 @@ func (turn promptExecution) modelSelector() func(context.Context) (v2provider.Se
 		if err != nil {
 			return v2provider.Selection{}, err
 		}
-		key := modelKey{agent: row.Agent, provider: row.ProviderID, model: row.ModelID}
+		key := modelKey{directory: turn.directory(), agent: row.Agent, provider: row.ProviderID, model: row.ModelID}
 		if row.Native != nil && row.Native.Variant != nil {
 			key.variant = *row.Native.Variant
 		}
 		if selection.Provider != nil && key == last {
 			return selection, nil
 		}
-		selection, err = turn.runtime.resolver.Resolve(ctx, turn.directory(), key.agent, key.provider, key.model, key.variant)
+		selection, err = turn.runtime.resolver.Resolve(ctx, key.directory, key.agent, key.provider, key.model, key.variant)
 		last = key
 		return selection, err
 	}
 }
 
-func (turn *promptExecution) deliver(ctx context.Context, mode promptWake, startsStep bool) (string, error) {
+func (turn *promptExecution) deliverStep(ctx context.Context, mode promptWake) (int, error) {
 	writer := turn.runtime.writer
 	defer writer.lockMutations()()
 	if !turn.current() {
-		return "", session.ErrNotFound
+		return 0, session.ErrNotFound
 	}
-	items, err := writer.sessions.ListInboxV2(ctx, turn.row.ID)
-	if err != nil {
-		return "", err
-	}
-	item, found := nextInboxItem(items, mode)
-	if !found {
-		return "", nil
-	}
-	if startsStep {
-		if err := turn.observeInstructions(ctx); err != nil {
-			return "", err
+	for {
+		items, err := writer.sessions.ListInboxV2(ctx, turn.row.ID)
+		if err != nil {
+			return 0, err
 		}
+		item, found := nextInboxItem(items, mode)
+		if !found {
+			return 0, nil
+		}
+		if item.Type == "move" {
+			if err := turn.deliverMove(ctx, item); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if err := turn.observeInstructions(ctx); err != nil {
+			return 0, err
+		}
+		if err := turn.deliverPrompt(ctx, item); err != nil {
+			return 0, err
+		}
+		batchSize := 1
+		if item.Delivery == inboxSteer {
+			for _, next := range items {
+				if next.Delivery != inboxSteer || next.ID == item.ID {
+					continue
+				}
+				if next.Type == "move" {
+					break
+				}
+				if err := turn.deliverPrompt(ctx, next); err != nil {
+					return 0, err
+				}
+				batchSize++
+			}
+		}
+		return batchSize, nil
 	}
+}
+
+func (turn *promptExecution) deliverMove(ctx context.Context, item session.InboxItem) error {
+	var move session.V2Move
+	if err := json.Unmarshal(item.Payload, &move); err != nil {
+		return err
+	}
+	writer := turn.runtime.writer
+	events, err := writer.sessions.ApplyV2Move(ctx, turn.row.ID, move, item.ID, turn.directory())
+	if err != nil {
+		return err
+	}
+	writer.publishMutations(events)
+	turn.row.Directory = move.Location.Directory
+	turn.row.ProjectID = move.ProjectID
+	turn.row.Path = move.Subpath
+	return nil
+}
+
+func (turn *promptExecution) deliverPrompt(ctx context.Context, item session.InboxItem) error {
+	writer := turn.runtime.writer
 	var record map[string]any
 	if err := json.Unmarshal(item.Payload, &record); err != nil {
-		return "", err
+		return err
 	}
 	now := time.Now().UnixMilli()
 	record["id"], record["type"], record["time"] = item.ID, item.Type, session.InboxTime{Created: now}
 	native, err := json.Marshal(record)
 	if err != nil {
-		return "", err
+		return err
 	}
 	delivered, seq, err := writer.sessions.DeliverInboxV2(ctx, turn.row.ID, item.ID, native)
 	if err != nil || !delivered {
-		return "", err
+		return err
 	}
 	writer.events.publishSession("session.inbox.delivered", seq, 1, turn.directory(),
 		inboxEventData{SessionID: turn.row.ID, InboxID: item.ID}, turn.row.ID, now)
-	return item.Delivery, nil
+	return nil
 }
 
 func nextInboxItem(items []session.InboxItem, mode promptWake) (session.InboxItem, bool) {

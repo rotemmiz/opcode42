@@ -335,6 +335,7 @@ func New(opts Options) (*Server, error) {
 	mux.Post("/api/session/{sessionID}/agent", writer.selectAgent)
 	mux.Post("/api/session/{sessionID}/model", writer.selectModel)
 	mux.Post("/api/session/{sessionID}/view", writer.view)
+	mux.Post("/api/session/{sessionID}/move", prompts.move)
 	mux.Delete("/api/session/{sessionID}", writer.remove)
 	reverts := revertRoutes{writer: writer, history: opts.Transcript, prompts: prompts, state: opts.SnapshotDir}
 	mux.Post("/api/session/{sessionID}/revert/stage", reverts.stage)

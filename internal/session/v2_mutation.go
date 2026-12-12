@@ -26,7 +26,7 @@ type V2MutationEvent struct {
 	Sequence int64
 	Version  int
 	Data     V2MutationData
-	// Directory is retained internally when deleting a session's decision state.
+	// Directory scopes a location event or identifies the state to clear on deletion.
 	Directory string
 }
 
@@ -39,7 +39,9 @@ type V2ModelRef struct {
 
 // V2MutationData is the projected payload for a durable session change.
 type V2MutationData struct {
+	*V2Move
 	SessionID          string            `json:"sessionID,omitempty"`
+	InboxID            string            `json:"inboxID,omitempty"`
 	ParentID           string            `json:"parentID,omitempty"`
 	Boundary           *V2ForkBoundary   `json:"boundary,omitempty"`
 	Instructions       map[string]string `json:"instructions,omitempty"`

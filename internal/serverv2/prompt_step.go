@@ -100,7 +100,13 @@ func (turn *promptExecution) step(ctx context.Context, selectModel func(context.
 		if !continued || err != nil {
 			return err
 		}
-		if err := turn.observeContinuationInstructions(ctx); err != nil {
+		delivered, err := turn.deliverStep(ctx, wakeSteer)
+		if err != nil {
+			return err
+		}
+		if delivered > 0 {
+			batchSize = delivered
+		} else if err := turn.observeContinuationInstructions(ctx); err != nil {
 			return err
 		}
 	}

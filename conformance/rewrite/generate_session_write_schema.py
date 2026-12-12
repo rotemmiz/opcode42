@@ -78,6 +78,7 @@ def generate():
     include("command", request("/api/session/{sessionID}/command"))
     include("prompt", request("/api/session/{sessionID}/prompt"))
     include("generate", request("/api/session/{sessionID}/generate"))
+    include("sessionMove", request("/api/session/{sessionID}/move"))
     include("synthetic", request("/api/session/{sessionID}/synthetic"))
     include("sessionSkill", request("/api/experimental/session/{sessionID}/skill"))
     include("revertStage", request("/api/session/{sessionID}/revert/stage"))

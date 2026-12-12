@@ -124,6 +124,42 @@ func TestV2CommandAdmissionConflictRollsBackSelections(t *testing.T) {
 	}
 }
 
+func TestV2IdleMoveSupersedesOnlyMoveControls(t *testing.T) {
+	ctx := t.Context()
+	store := openV2WriteTestStore(t, filepath.Join(t.TempDir(), "inbox.db"))
+	seedV2WriteTestProjects(t, store)
+	row := v2WriteTestRow("ses_move")
+	if _, err := store.CreateV2(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []InboxItem{
+		{ID: "msg_move_first", Type: "move"}, {ID: "msg_keep", Type: "user"}, {ID: "msg_move_second", Type: "move"},
+	} {
+		item.SessionID, item.Delivery, item.Payload = row.ID, "queue", json.RawMessage(`{}`)
+		if _, changed, _, err := store.EnqueueV2(ctx, item); err != nil || !changed {
+			t.Fatalf("enqueue %s: changed=%t err=%v", item.ID, changed, err)
+		}
+	}
+	move := V2Move{Location: V2Location{Directory: "/two"}, ProjectID: "missing"}
+	if _, err := store.ApplyV2Move(ctx, row.ID, move, "msg_move_first", row.Directory); err == nil {
+		t.Fatal("moved to an unknown project")
+	}
+	move.ProjectID = "two"
+	events, err := store.ApplyV2Move(ctx, row.ID, move, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertV2MutationEvents(t, events, []V2MutationEvent{
+		{Type: "session.inbox.cancelled", Sequence: 4, Version: 1, Data: V2MutationData{SessionID: row.ID, InboxID: "msg_move_first"}},
+		{Type: "session.inbox.cancelled", Sequence: 5, Version: 1, Data: V2MutationData{SessionID: row.ID, InboxID: "msg_move_second"}},
+		{Type: "session.moved", Sequence: 6, Version: 1, Data: V2MutationData{SessionID: row.ID, V2Move: &move}},
+	})
+	items, err := store.ListInboxV2(ctx, row.ID)
+	if err != nil || len(items) != 1 || items[0].ID != "msg_keep" {
+		t.Fatalf("after move: items=%+v err=%v", items, err)
+	}
+}
+
 func TestV2InboxTransferRollsBackAndCancelFreesID(t *testing.T) {
 	ctx := context.Background()
 	store := openV2WriteTestStore(t, filepath.Join(t.TempDir(), "inbox.db"))

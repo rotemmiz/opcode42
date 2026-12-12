@@ -46,9 +46,7 @@ type sessionReadTime struct {
 	Viewed   *float64     `json:"viewed,omitempty"`
 }
 
-type sessionLocation struct {
-	Directory string `json:"directory"`
-}
+type sessionLocation = session.V2Location
 
 type sessionModel struct {
 	ID         string `json:"id"`
