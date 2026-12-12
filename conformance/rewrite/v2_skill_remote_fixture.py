@@ -15,6 +15,34 @@ from v2_session_reads_fixture import BASIC, difference, response
 
 
 @contextmanager
+def serve_handler(handler):
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as listener:
+        worker = threading.Thread(target=listener.serve_forever)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{listener.server_port}"
+        finally:
+            listener.shutdown()
+            worker.join()
+
+
+@contextmanager
+def skill_mirror(target):
+    class Redirect(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", target + self.path.removeprefix("/mirror"))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    with serve_handler(Redirect) as address:
+        yield address + "/mirror"
+
+
+@contextmanager
 def skill_source():
     settings = {"version": "v1", "failing": False,
                 "index_started": threading.Event(), "release_index": threading.Event()}
@@ -53,15 +81,11 @@ def skill_source():
             self.end_headers()
             self.wfile.write(body)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as listener:
-        worker = threading.Thread(target=listener.serve_forever)
-        worker.start()
+    with serve_handler(Handler) as address:
         try:
-            yield f"http://127.0.0.1:{listener.server_port}/skills", settings, requests
+            yield address + "/skills", settings, requests
         finally:
             settings["release_index"].set()
-            listener.shutdown()
-            worker.join()
 
 
 def check_remote_skills(port, directory, cache_home, check):
@@ -76,7 +100,7 @@ def check_remote_skills(port, directory, cache_home, check):
         check("remote-skill-evict-" + phase, debug, {"status": 204, "media_type": None},
               actual=request(port, debug, BASIC, method="DELETE"))
 
-    with skill_source() as (source, settings, requests):
+    with skill_source() as (target, settings, requests), skill_mirror(target) as source:
         digest = hashlib.sha1((source + "/").encode(), usedforsecurity=False).hexdigest()
         cache = Path(cache_home) / "opencode" / "skills" / digest
         (directory / "opencode.json").write_text(json.dumps({"skills": [source]}))

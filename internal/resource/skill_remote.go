@@ -130,19 +130,15 @@ func readSkillIndex(ctx context.Context, source *url.URL) ([]remoteSkill, error)
 		return nil, err
 	}
 	defer func() { _ = body.Close() }()
-	const maxIndexBytes = 4 << 20
-	data, err := io.ReadAll(io.LimitReader(body, maxIndexBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxIndexBytes {
-		return nil, errors.New("skill index exceeds 4 MiB")
-	}
 	var result struct {
 		Skills []remoteSkill `json:"skills"`
 	}
-	if err := json.Unmarshal(data, &result); err != nil {
+	decoder := json.NewDecoder(body)
+	if err := decoder.Decode(&result); err != nil {
 		return nil, err
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		return nil, errors.New("skill index must contain one JSON document")
 	}
 	if result.Skills == nil {
 		return nil, errors.New("skill index requires a skills array")
@@ -244,16 +240,7 @@ func downloadSkillFile(ctx context.Context, cache *os.Root, base *url.URL, direc
 	return cache.Rename(temp, target)
 }
 
-var skillHTTPClient = &http.Client{
-	Timeout: 5 * time.Second,
-	CheckRedirect: func(request *http.Request, via []*http.Request) error {
-		origin := via[0].URL
-		if len(via) >= 10 || request.URL.Scheme != origin.Scheme || request.URL.Host != origin.Host {
-			return http.ErrUseLastResponse
-		}
-		return nil
-	},
-}
+var skillHTTPClient = &http.Client{Timeout: 5 * time.Second}
 
 func requestSkillFile(ctx context.Context, endpoint *url.URL, accept string) (io.ReadCloser, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
