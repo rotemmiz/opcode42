@@ -262,7 +262,7 @@ func (s *Store) CancelInboxV2(ctx context.Context, sessionID, inboxID string) (b
 }
 
 // DeliverInboxV2 atomically removes a pending item, appends its native
-// transcript record, and reserves the delivery event sequence.
+// transcript record, and returns the last reserved event sequence.
 func (s *Store) DeliverInboxV2(ctx context.Context, sessionID, inboxID string, record json.RawMessage) (bool, int64, error) {
 	var envelope struct {
 		ID   string `json:"id"`
@@ -271,8 +271,8 @@ func (s *Store) DeliverInboxV2(ctx context.Context, sessionID, inboxID string, r
 	if err := json.Unmarshal(record, &envelope); err != nil {
 		return false, 0, fmt.Errorf("decode V2 inbox delivery record: %w", err)
 	}
-	if envelope.ID != inboxID || (envelope.Type != "user" && envelope.Type != "synthetic") {
-		return false, 0, errors.New("V2 inbox delivery requires a user or synthetic record matching the inbox ID")
+	if envelope.ID != inboxID || (envelope.Type != "user" && envelope.Type != "synthetic" && envelope.Type != "compaction") {
+		return false, 0, errors.New("V2 inbox delivery requires a user, synthetic, or compaction record matching the inbox ID")
 	}
 	return s.finishInboxV2(ctx, sessionID, inboxID, record, envelope.Type)
 }
@@ -297,21 +297,26 @@ func (s *Store) finishInboxV2(ctx context.Context, sessionID, inboxID string, re
 	if err != nil {
 		return false, 0, fmt.Errorf("finish V2 inbox item: %w", err)
 	}
+	seq++
 	if record != nil {
 		if itemType != recordType {
 			return false, 0, ErrInboxIDConflict
 		}
-		if err := transcript.AppendNativeEvent(ctx, tx, sessionID, record, seq+1); err != nil {
+		// Compaction also reserves a start event for the running checkpoint.
+		if recordType == "compaction" {
+			seq++
+		}
+		if err := transcript.AppendNativeEvent(ctx, tx, sessionID, record, seq); err != nil {
 			if errors.Is(err, transcript.ErrNativeRecordExists) {
 				return false, 0, ErrInboxIDConflict
 			}
 			return false, 0, err
 		}
 	}
-	if err := commitV2InboxChange(ctx, tx, sessionID, seq+1); err != nil {
+	if err := commitV2InboxChange(ctx, tx, sessionID, seq); err != nil {
 		return false, 0, err
 	}
-	return true, seq + 1, nil
+	return true, seq, nil
 }
 
 func scanV2Inbox(row interface{ Scan(...any) error }) (InboxItem, error) {

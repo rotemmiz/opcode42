@@ -88,21 +88,25 @@ func (runtime *promptRuntime) generateText(ctx context.Context, row session.Read
 		}
 		request.Tools = tools.definitions(ctx, scope)
 	}
-	completion, err := generateWithRetry(ctx, selected.Provider, request)
+	completion, err := generateWithRetry(ctx, selected.Provider, request, nil)
 	if err != nil {
 		return generatedSessionText{}, err
 	}
-	usage := completion.Usage
-	tokens := message.TokenCounts{Input: usage.Input, Output: usage.Output, Reasoning: usage.Reasoning}
-	tokens.Cache.Read, tokens.Cache.Write = usage.CacheRead, usage.CacheWrite
-	result := generatedSessionText{
-		Text: completion.Text, Cost: catalog.ModelCost(selected.Model, tokens),
-		Tokens: session.Tokens{Input: usage.Input, Output: usage.Output, Reasoning: usage.Reasoning,
-			Cache: session.Cache{Read: usage.CacheRead, Write: usage.CacheWrite}},
-	}
+	result := bufferedResult(selected.Model, completion)
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	return result, runtime.recordGenerationUsage(commitCtx, row, result)
+}
+
+func bufferedResult(model catalog.Model, completion llm.Completion) generatedSessionText {
+	usage := completion.Usage
+	tokens := message.TokenCounts{Input: usage.Input, Output: usage.Output, Reasoning: usage.Reasoning}
+	tokens.Cache.Read, tokens.Cache.Write = usage.CacheRead, usage.CacheWrite
+	return generatedSessionText{
+		Text: completion.Text, Cost: catalog.ModelCost(model, tokens),
+		Tokens: session.Tokens{Input: usage.Input, Output: usage.Output, Reasoning: usage.Reasoning,
+			Cache: session.Cache{Read: usage.CacheRead, Write: usage.CacheWrite}},
+	}
 }
 
 func textMessage(role llm.Role, text string) llm.ModelMessage {
@@ -126,10 +130,10 @@ func (runtime *promptRuntime) recordGenerationUsage(ctx context.Context, origina
 	return nil
 }
 
-func generateWithRetry(ctx context.Context, provider llm.Provider, request *llm.Request) (llm.Completion, error) {
+func generateWithRetry(ctx context.Context, provider llm.Provider, request *llm.Request, onDelta func(string) error) (llm.Completion, error) {
 	timeouts := 0
 	for attempt := 0; ; attempt++ {
-		result, err := llm.CollectCompletion(ctx, provider, request)
+		result, err := llm.CollectCompletion(ctx, provider, request, onDelta)
 		if err == nil || attempt == 10 {
 			return result, err
 		}

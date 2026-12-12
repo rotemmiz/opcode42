@@ -90,7 +90,7 @@ type openPromptSpan struct {
 	index int
 }
 
-func (turn *promptExecution) step(ctx context.Context, selectModel func(context.Context) (v2provider.Selection, error), batchSize int) error {
+func (turn *promptExecution) step(ctx context.Context, selectModel promptModelSelector, batchSize int) error {
 	for {
 		selected, err := selectModel(ctx)
 		if err != nil {
@@ -100,7 +100,7 @@ func (turn *promptExecution) step(ctx context.Context, selectModel func(context.
 		if !continued || err != nil {
 			return err
 		}
-		delivered, err := turn.deliverStep(ctx, wakeSteer)
+		delivered, err := turn.prepareStep(ctx, wakeSteer, selectModel)
 		if err != nil {
 			return err
 		}

@@ -39,6 +39,11 @@ const (
 
 const providerCheckpoint = `(json_type(native, '$.native.messages') IS NOT NULL OR json_type(native, '$.providerContext') IS 'object')`
 
+// RunningCompactions reads stale checkpoints newest first for worker recovery.
+func (s *Store) RunningCompactions(ctx context.Context, sessionID string) ([]Entry, error) {
+	return s.List(ctx, sessionID, Filter{Order: "desc", Type: "compaction", status: "running"})
+}
+
 // Context reads a window starting at the latest eligible completed compaction.
 func (s *Store) Context(ctx context.Context, sessionID string, boundary ContextBoundary) (ContextWindow, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})

@@ -12,8 +12,10 @@ import (
 
 // Completion is the text and usage from one buffered request.
 type Completion struct {
-	Text  string
-	Usage TokenUsage
+	Text     string
+	Reason   string
+	Usage    TokenUsage
+	HasUsage bool
 }
 
 // ProviderHTTPError preserves the status and retry hint of a failed completion.
@@ -26,7 +28,7 @@ type ProviderHTTPError struct {
 func (failure ProviderHTTPError) Error() string { return failure.Message }
 
 // CollectCompletion buffers a provider stream without dispatching tools.
-func CollectCompletion(ctx context.Context, provider Provider, request *Request) (Completion, error) {
+func CollectCompletion(ctx context.Context, provider Provider, request *Request, onDelta func(string) error) (Completion, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := provider.Stream(ctx, request)
@@ -40,10 +42,17 @@ func CollectCompletion(ctx context.Context, provider Provider, request *Request)
 		switch event.Type {
 		case EventTextDelta:
 			text.WriteString(event.Text)
+			if onDelta != nil {
+				if err := onDelta(event.Text); err != nil {
+					return Completion{}, err
+				}
+			}
 		case EventStepFinish:
 			finished = true
+			completion.Reason = event.Reason
 			if event.Usage != nil {
 				completion.Usage = *event.Usage
+				completion.HasUsage = true
 			}
 		case EventProviderError:
 			return Completion{}, completionFailure(event)

@@ -1,0 +1,259 @@
+package serverv2
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/rotemmiz/opcode42/internal/config"
+	"github.com/rotemmiz/opcode42/internal/engine/llm"
+	"github.com/rotemmiz/opcode42/internal/resource"
+	"github.com/rotemmiz/opcode42/internal/session"
+	"github.com/rotemmiz/opcode42/internal/transcript"
+	"github.com/rotemmiz/opcode42/internal/v2provider"
+)
+
+const compactionTemplate = `<template>
+## Objective
+## Requirements
+## Decisions
+## Work State
+### Completed
+### Active
+### Blocked
+## Next Move
+## Relevant Files
+## Important Context
+</template>`
+
+const compactionInstructions = `
+Return a concise Markdown handoff for another agent to resume the user's work. Use the applicable headings below and omit the template tags. Record the goal, user constraints, decisions and reasons, completed and pending work, blockers, and next actions. Keep exact paths, commands, identifiers, errors, and review or deployment state when needed. Carry unresolved requests forward in the user's own words. Include only files needed to continue.
+
+Summarize what the user and assistant said and did. The next agent receives current instructions and environment details separately. Return only the handoff. Do not execute tasks or call tools.
+
+` + compactionTemplate
+
+const compactionReminder = "Return only the summary using the exact headings from the template. Do not call tools."
+
+func (turn promptExecution) executeCompaction(ctx context.Context, work compactionRecord, selectModel promptModelSelector) error {
+	if err := turn.summarize(ctx, &work, selectModel); err != nil {
+		work.Error = new(promptFailure(err))
+	}
+	if ctx.Err() != nil {
+		work.Error = &promptFault{Type: "aborted", Message: "Compaction cancelled"}
+	}
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := turn.completeCompaction(settleCtx, work); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+func (turn promptExecution) summarize(ctx context.Context, work *compactionRecord, selectModel promptModelSelector) error {
+	runtime := turn.runtime
+	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, turn.row.ID,
+		runtime.instructionEnvironment(ctx, turn.row, turn.directory()))
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadV2(turn.directory())
+	if err != nil {
+		return err
+	}
+	keep := 15000
+	settings, _ := cfg["compaction"].(map[string]any)
+	if configured, ok := settings["keep"].(float64); ok && configured >= 0 {
+		keep = int(configured)
+	}
+	previous, err := previousCompaction(preview.Window)
+	if err != nil {
+		return err
+	}
+	keepID, err := compactionTail(preview.Window, previous, keep)
+	if err != nil {
+		return err
+	}
+	selected, err := selectModel(ctx)
+	if err != nil {
+		return err
+	}
+	agent := resource.Agent{Name: "compaction"}
+	if alternate := v2provider.AgentModel(agent, v2provider.AgentSettings(cfg, agent.Name)); alternate != nil {
+		override, err := runtime.resolver.Resolve(ctx, turn.directory(), selected.Agent,
+			alternate["providerID"], alternate["id"], alternate["variant"])
+		if err == nil {
+			selected = override
+		}
+	}
+	messages, err := modelMessages(preview.Window, 1, true)
+	if err != nil {
+		return err
+	}
+	prompt := compactionInstructions
+	if previous != nil {
+		prompt = "Update the prior checkpoint into a single handoff. Preserve still-relevant facts and unresolved work, and reconcile them with the newer conversation.\n" + prompt
+	}
+	request := &llm.Request{
+		Model: selected.WireModelID, Messages: append(messages, textMessage(llm.RoleUser, prompt)),
+		SystemPrompts: slices.Clone(selected.SystemPrompts), MaxOutputTokens: selected.Model.Limit.Output,
+		Temperature: selected.Temperature, TopP: selected.TopP,
+	}
+	if preview.Instructions != "" {
+		request.SystemPrompts = append(request.SystemPrompts, preview.Instructions)
+	}
+	text, err := turn.requestSummary(ctx, work, selected, request)
+	if err != nil {
+		return err
+	}
+	work.Model = &writeModel{ID: selected.ModelID, ProviderID: selected.ProviderID}
+	if selected.Variant != "" {
+		work.Model.Variant = &selected.Variant
+	}
+	work.Summary = &text
+	if keepID != "" {
+		work.Metadata = map[string]any{"keepID": keepID}
+	}
+	return nil
+}
+
+func (turn promptExecution) requestSummary(ctx context.Context, work *compactionRecord, selected v2provider.Selection, request *llm.Request) (string, error) {
+	onDelta := func(text string) error {
+		writer := turn.runtime.writer
+		defer writer.lockMutations()()
+		if !turn.current() {
+			return session.ErrNotFound
+		}
+		writer.events.publishVolatile("session.compaction.delta", turn.directory(),
+			map[string]string{"sessionID": turn.row.ID, "text": text})
+		return nil
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		done, err := generateWithRetry(ctx, selected.Provider, request, onDelta)
+		if err != nil {
+			return "", err
+		}
+		if done.HasUsage {
+			result := bufferedResult(selected.Model, done)
+			commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			err := turn.runtime.recordGenerationUsage(commitCtx, turn.row, result)
+			cancel()
+			if err != nil {
+				return "", err
+			}
+			work.addUsage(result)
+		}
+		switch done.Reason {
+		case "length":
+			return "", promptFault{Type: "compaction.failed", Message: "Compaction summary reached the output token limit"}
+		case "content-filter":
+			return "", promptFault{Type: "content-filter", Message: "Compaction summary was blocked by the provider"}
+		case "error":
+			return "", promptFault{Type: "compaction.failed", Message: "Compaction generation failed"}
+		}
+		if filledSummary(done.Text) {
+			return done.Text, nil
+		}
+		if attempt == 0 {
+			request.Messages = append(request.Messages, textMessage(llm.RoleUser, compactionReminder))
+		} else if strings.TrimSpace(done.Text) == "" {
+			return "", promptFault{Type: "compaction.failed", Message: "Compaction produced no summary"}
+		}
+	}
+	return "", promptFault{Type: "compaction.failed", Message: "Compaction summary did not match the required template"}
+}
+
+func (work *compactionRecord) addUsage(result generatedSessionText) {
+	if work.Tokens == nil {
+		work.Tokens, work.Cost = &result.Tokens, &result.Cost
+		return
+	}
+	work.Tokens.Input += result.Tokens.Input
+	work.Tokens.Output += result.Tokens.Output
+	work.Tokens.Reasoning += result.Tokens.Reasoning
+	work.Tokens.Cache.Read += result.Tokens.Cache.Read
+	work.Tokens.Cache.Write += result.Tokens.Cache.Write
+	*work.Cost += result.Cost
+}
+
+func filledSummary(text string) bool {
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "##") && strings.Contains(compactionTemplate, "\n"+line+"\n") {
+			return true
+		}
+	}
+	return false
+}
+
+func previousCompaction(window transcript.ContextWindow) (*compactionRecord, error) {
+	if len(window.Entries) == 0 || window.Entries[0].Type != "compaction" {
+		return nil, nil
+	}
+	var record compactionRecord
+	if err := json.Unmarshal(window.Entries[0].Native, &record); err != nil {
+		return nil, err
+	}
+	if record.Status != "completed" {
+		return nil, nil
+	}
+	return &record, nil
+}
+
+func compactionTail(window transcript.ContextWindow, previous *compactionRecord, keep int) (string, error) {
+	type retainedEntry struct {
+		id   string
+		size int
+	}
+	var entries []retainedEntry
+	lastUser := -1
+	for _, entry := range window.Entries {
+		raw, err := projectHistoryEntry(entry, livePromptText{})
+		if err != nil {
+			return "", err
+		}
+		text, err := recentMessageText(raw)
+		if err != nil {
+			return "", err
+		}
+		if text == "" {
+			continue
+		}
+		if entry.Type == "user" {
+			lastUser = len(entries)
+		}
+		// The estimate rounds UTF-16 length to a quarter and budgets one token for the separator.
+		chars := 0
+		for _, char := range text {
+			chars++
+			if char > 0xFFFF {
+				chars++
+			}
+		}
+		entries = append(entries, retainedEntry{id: entry.ID, size: (chars+2)/4 + 1})
+	}
+	if len(entries) == 0 {
+		return "", promptFault{Type: "compaction.unavailable", Message: "Nothing to compact yet"}
+	}
+	start := len(entries)
+	for start > 0 && entries[start-1].size <= keep {
+		start--
+		keep -= entries[start].size
+	}
+	switch {
+	case start == len(entries):
+		return "", nil
+	case start > 0:
+		return entries[start].id, nil
+	case lastUser > 0:
+		return entries[lastUser].id, nil
+	case previous != nil:
+		recent, _ := previous.Metadata["recent"].(string)
+		if window.Kept != nil || recent != "" {
+			return entries[0].id, nil
+		}
+	}
+	return "", nil
+}

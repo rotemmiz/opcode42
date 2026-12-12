@@ -2184,6 +2184,33 @@
       "additionalProperties": false,
       "$comment": "directory,delivery"
     },
+    "sessionCompact": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Session.Message.ID"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Session.Inbox.Delivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "id,delivery"
+    },
     "synthetic": {
       "type": "object",
       "properties": {

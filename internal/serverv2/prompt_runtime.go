@@ -49,6 +49,7 @@ type promptWake uint8
 const (
 	wakeNone promptWake = iota
 	wakeSteer
+	wakeControls
 	wakeAll
 	wakeSkill
 )
@@ -245,13 +246,13 @@ func (runtime *promptRuntime) interrupt(w http.ResponseWriter, r *http.Request) 
 		// to resume. A later admission can request a fresh worker while this one drains.
 		active.next = wakeNone
 		if resume {
-			active.next = wakeSteer
+			active.next = wakeControls
 		}
 		active.cancel()
 	}
 	runtime.mu.Unlock()
 	if resume && !interrupted {
-		runtime.schedule(sessionID, wakeSteer)
+		runtime.schedule(sessionID, wakeControls)
 	}
 
 	writeJSON(w, http.StatusOK, struct {
@@ -308,7 +309,10 @@ type promptExecution struct {
 	runState            *promptRun
 	instructionBaseline session.V2InstructionBaseline
 	environment         string
+	modelReady          bool
 }
+
+type promptModelSelector func(context.Context) (v2provider.Selection, error)
 
 func (turn promptExecution) directory() string {
 	if turn.row.Directory != "" {
@@ -318,19 +322,15 @@ func (turn promptExecution) directory() string {
 }
 
 func (turn *promptExecution) run(ctx context.Context, mode promptWake, standalone bool) error {
+	if err := turn.recoverCompactions(ctx); err != nil {
+		return err
+	}
 	if err := turn.recoverUnfinished(ctx); err != nil {
 		return err
 	}
-	if turn.runtime.resolver == nil {
-		return errors.New("no model provider is configured")
-	}
 	selectModel := turn.modelSelector()
-	// Validate the first selection before consuming an inbox item.
-	if _, err := selectModel(ctx); err != nil {
-		return err
-	}
 	for ctx.Err() == nil {
-		batchSize, err := turn.deliverStep(ctx, mode)
+		batchSize, err := turn.prepareStep(ctx, mode, selectModel)
 		if err != nil {
 			return err
 		}
@@ -352,11 +352,14 @@ func (turn *promptExecution) run(ctx context.Context, mode promptWake, standalon
 
 // Resolve the current selection before each provider call. The adapter can be
 // reused until the session changes location, agent, model, or variant.
-func (turn *promptExecution) modelSelector() func(context.Context) (v2provider.Selection, error) {
+func (turn *promptExecution) modelSelector() promptModelSelector {
 	type modelKey struct{ directory, agent, provider, model, variant string }
 	var last modelKey
 	var selection v2provider.Selection
 	return func(ctx context.Context) (v2provider.Selection, error) {
+		if turn.runtime.resolver == nil {
+			return v2provider.Selection{}, errors.New("no model provider is configured")
+		}
 		row, err := turn.runtime.writer.sessions.GetV2(ctx, turn.row.ID)
 		if err != nil {
 			return v2provider.Selection{}, err
@@ -374,32 +377,69 @@ func (turn *promptExecution) modelSelector() func(context.Context) (v2provider.S
 	}
 }
 
-func (turn *promptExecution) deliverStep(ctx context.Context, mode promptWake) (int, error) {
+type stepAdmission struct {
+	batchSize  int
+	compaction *compactionRecord
+	needsModel bool
+}
+
+func (turn *promptExecution) prepareStep(ctx context.Context, mode promptWake, selectModel promptModelSelector) (int, error) {
+	for ctx.Err() == nil {
+		next, err := turn.deliverStep(ctx, mode)
+		if err != nil {
+			return 0, err
+		}
+		switch {
+		case next.compaction != nil:
+			if err := turn.executeCompaction(ctx, *next.compaction, selectModel); err != nil {
+				return 0, err
+			}
+		case next.needsModel:
+			// Preflight before consuming prompts, outside the mutation lock.
+			if _, err := selectModel(ctx); err != nil {
+				return 0, err
+			}
+			turn.modelReady = true
+		default:
+			return next.batchSize, nil
+		}
+	}
+	return 0, ctx.Err()
+}
+
+func (turn *promptExecution) deliverStep(ctx context.Context, mode promptWake) (stepAdmission, error) {
 	writer := turn.runtime.writer
 	defer writer.lockMutations()()
 	if !turn.current() {
-		return 0, session.ErrNotFound
+		return stepAdmission{}, session.ErrNotFound
 	}
 	for {
 		items, err := writer.sessions.ListInboxV2(ctx, turn.row.ID)
 		if err != nil {
-			return 0, err
+			return stepAdmission{}, err
 		}
 		item, found := nextInboxItem(items, mode)
 		if !found {
-			return 0, nil
+			return stepAdmission{}, nil
 		}
-		if item.Type == "move" {
+		switch item.Type {
+		case "move":
 			if err := turn.deliverMove(ctx, item); err != nil {
-				return 0, err
+				return stepAdmission{}, err
 			}
 			continue
+		case "compaction":
+			record, err := turn.startCompaction(ctx, item)
+			return stepAdmission{compaction: record}, err
+		}
+		if !turn.modelReady {
+			return stepAdmission{needsModel: true}, nil
 		}
 		if err := turn.observeInstructions(ctx); err != nil {
-			return 0, err
+			return stepAdmission{}, err
 		}
 		if err := turn.deliverPrompt(ctx, item); err != nil {
-			return 0, err
+			return stepAdmission{}, err
 		}
 		batchSize := 1
 		if item.Delivery == inboxSteer {
@@ -407,16 +447,16 @@ func (turn *promptExecution) deliverStep(ctx context.Context, mode promptWake) (
 				if next.Delivery != inboxSteer || next.ID == item.ID {
 					continue
 				}
-				if next.Type == "move" {
+				if next.Type == "move" || next.Type == "compaction" {
 					break
 				}
 				if err := turn.deliverPrompt(ctx, next); err != nil {
-					return 0, err
+					return stepAdmission{}, err
 				}
 				batchSize++
 			}
 		}
-		return batchSize, nil
+		return stepAdmission{batchSize: batchSize}, nil
 	}
 }
 
@@ -435,6 +475,7 @@ func (turn *promptExecution) deliverMove(ctx context.Context, item session.Inbox
 	turn.row.ProjectID = move.ProjectID
 	turn.row.Path = move.Subpath
 	turn.environment = ""
+	turn.modelReady = false
 	return nil
 }
 
@@ -460,13 +501,30 @@ func (turn *promptExecution) deliverPrompt(ctx context.Context, item session.Inb
 }
 
 func nextInboxItem(items []session.InboxItem, mode promptWake) (session.InboxItem, bool) {
+	var first session.InboxItem
 	for _, item := range items {
-		if item.Delivery == inboxSteer {
+		if item.Delivery != inboxSteer {
+			continue
+		}
+		if first.ID == "" {
+			first = item
+		}
+		// Compact ahead of steered prompts in the current location.
+		if item.Type == "compaction" {
 			return item, true
 		}
+		if item.Type == "move" {
+			break
+		}
 	}
-	if len(items) > 0 && mode >= wakeAll {
-		return items[0], true
+	if first.ID != "" {
+		return first, true
+	}
+	if len(items) > 0 {
+		head := items[0]
+		if mode >= wakeAll || mode >= wakeControls && (head.Type == "move" || head.Type == "compaction") {
+			return head, true
+		}
 	}
 	return session.InboxItem{}, false
 }
@@ -503,6 +561,10 @@ func (turn promptExecution) commit(ctx context.Context, kind, directory string, 
 }
 
 func (turn promptExecution) commitVersion(ctx context.Context, kind string, version int, directory string, created int64, fields map[string]any, change session.V2TurnChange) error {
+	return turn.commitEvent(ctx, wireEvent{Type: kind, Created: created}, version, directory, fields, change)
+}
+
+func (turn promptExecution) commitEvent(ctx context.Context, event wireEvent, version int, directory string, fields map[string]any, change session.V2TurnChange) error {
 	writer := turn.runtime.writer
 	defer writer.lockMutations()()
 	if !turn.current() {
@@ -523,7 +585,8 @@ func (turn promptExecution) commitVersion(ctx context.Context, kind string, vers
 		fields = make(map[string]any, 1)
 	}
 	fields["sessionID"] = turn.row.ID
-	writer.events.publishSession(kind, seq, version, directory, fields, turn.row.ID, created)
+	event.Data = fields
+	writer.events.publishDurable(event, turn.row.ID, seq, version, directory)
 	return nil
 }
 

@@ -32,6 +32,7 @@ type Filter struct {
 	Type               string
 	Limit              int
 	Anchor             *Anchor
+	status             string
 	fromSequence       int64
 	beforeSequence     int64
 	minSystemPosition  int64
@@ -269,6 +270,10 @@ func ListInTx(ctx context.Context, tx *sql.Tx, sessionID string, filter Filter) 
 	if filter.Type != "" {
 		where += " AND type = ?"
 		args = append(args, filter.Type)
+	}
+	if filter.status != "" {
+		where += " AND json_extract(native, '$.status') = ?"
+		args = append(args, filter.status)
 	}
 	if filter.fromSequence > 0 {
 		where += " AND sequence >= ?"

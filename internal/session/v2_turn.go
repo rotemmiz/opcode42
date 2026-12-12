@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/rotemmiz/opcode42/internal/transcript"
@@ -12,14 +13,15 @@ import (
 // V2TurnChange projects a durable turn event and its transcript or session state
 // in the same transaction that advances the session sequence.
 type V2TurnChange struct {
-	Append    []json.RawMessage
-	Update    json.RawMessage
-	Started   *int64
-	Completed *int64
-	Updated   *int64
-	Outcome   string
-	Tokens    *Tokens
-	Cost      float64
+	Append                  []json.RawMessage
+	Update                  json.RawMessage
+	Started                 *int64
+	Completed               *int64
+	Updated                 *int64
+	Outcome                 string
+	Tokens                  *Tokens
+	Cost                    float64
+	AdvanceInstructionEpoch bool
 }
 
 // CommitV2TurnEvent is called before publishing each durable turn event.
@@ -85,6 +87,18 @@ func (s *Store) CommitV2TurnEvent(ctx context.Context, sessionID string, change 
 	if change.Updated != nil {
 		if _, err := tx.ExecContext(ctx, "UPDATE session SET time_updated = MAX(time_updated, ?) WHERE id = ?", *change.Updated, sessionID); err != nil {
 			return 0, fmt.Errorf("update V2 session activity: %w", err)
+		}
+	}
+	if change.AdvanceInstructionEpoch {
+		_, observed, err := readV2InstructionState(ctx, tx, sessionID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+		if err == nil {
+			baseline := V2InstructionBaseline{Text: baselineV2Instructions(observed), Sequence: seq}
+			if err := writeV2InstructionState(ctx, tx, sessionID, baseline, observed, seq); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if err := recordV2Sequence(ctx, tx, sessionID, seq); err != nil {

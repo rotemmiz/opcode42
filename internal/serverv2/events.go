@@ -74,14 +74,18 @@ func (feed *eventFeed) publishSession(kind string, seq int64, version int, direc
 }
 
 func (feed *eventFeed) publishSessionID(eventID, kind string, seq int64, version int, directory string, data any, sessionID string, created int64) {
-	event := wireEvent{
-		ID: eventID, Created: created, Type: kind, Data: data,
-		Durable: &eventSequence{AggregateID: sessionID, Seq: seq, Version: version},
+	feed.publishDurable(wireEvent{ID: eventID, Created: created, Type: kind, Data: data},
+		sessionID, seq, version, directory)
+}
+
+func (feed *eventFeed) publishDurable(event wireEvent, sessionID string, seq int64, version int, directory string) {
+	if event.ID == "" {
+		event.ID = id.Ascending(id.Event)
 	}
-	if directory != "" || kind == "session.created" {
+	event.Durable = &eventSequence{AggregateID: sessionID, Seq: seq, Version: version}
+	if directory != "" || event.Type == "session.created" {
 		event.Location = &sessionLocation{Directory: directory}
 	}
-
 	feed.publish(event)
 }
 
