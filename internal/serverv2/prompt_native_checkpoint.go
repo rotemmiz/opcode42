@@ -26,21 +26,11 @@ func (turn promptExecution) writeNativeCheckpoint(ctx context.Context, work *com
 	if !ok {
 		return promptFault{Type: "provider.unsupported-operation", Message: "The selected provider cannot produce native checkpoints"}
 	}
-	capability := selected.Provider.Capability()
-	users, err := turn.retainedNativeUsers(ctx, keep, capability)
-	if err != nil {
-		return err
-	}
-	type nativeReply struct {
-		checkpoint llm.CompactionPart
-		usage      *llm.TokenUsage
-	}
-	var result nativeReply
-	err = deliverCompaction(selected, request, history, "", buffer, 0, overflowInput, func(request llm.Request, _ int) error {
+	var result llm.NativeCheckpoint
+	err := deliverCompaction(selected, request, history, "", buffer, 0, overflowInput, func(request llm.Request, _ int) error {
 		var err error
-		result, err = retryProvider(ctx, func() (nativeReply, error) {
-			checkpoint, usage, err := provider.Compact(ctx, &request)
-			return nativeReply{checkpoint: checkpoint, usage: usage}, err
+		result, err = retryProvider(ctx, func() (llm.NativeCheckpoint, error) {
+			return provider.Compact(ctx, &request)
 		})
 		return err
 	})
@@ -57,12 +47,20 @@ func (turn promptExecution) writeNativeCheckpoint(ctx context.Context, work *com
 		}
 		return err
 	}
-	if result.usage != nil {
-		if err := turn.recordCompactionUsage(ctx, work, selected, *result.usage); err != nil {
+	if result.Usage != nil {
+		if err := turn.recordCompactionUsage(ctx, work, selected, *result.Usage); err != nil {
 			return err
 		}
 	}
-	window, err := transcript.EncodeNativeWindow(users, result.checkpoint)
+	messages := result.Messages
+	if result.RetainLocalUsers {
+		users, err := turn.retainedNativeUsers(ctx, keep, selected.Provider.Capability())
+		if err != nil {
+			return err
+		}
+		messages = append(users, messages...)
+	}
+	window, err := transcript.EncodeModelMessages(messages, nil)
 	if err != nil {
 		return err
 	}

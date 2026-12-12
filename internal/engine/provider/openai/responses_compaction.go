@@ -8,8 +8,24 @@ import (
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
 )
 
-// Compact requests and validates a single encrypted, stateless checkpoint.
-func (c *ResponsesClient) Compact(ctx context.Context, req *llm.Request) (llm.CompactionPart, *llm.TokenUsage, error) {
+// Compact requests provider-native replacement context.
+func (c *ResponsesClient) Compact(ctx context.Context, req *llm.Request) (llm.NativeCheckpoint, error) {
+	checkpoint, usage, err := c.compactTrigger(ctx, req)
+	if err != nil {
+		return llm.NativeCheckpoint{}, err
+	}
+	return llm.NativeCheckpoint{
+		Messages: []llm.ModelMessage{checkpointMessage(checkpoint)}, RetainLocalUsers: true, Usage: usage,
+	}, nil
+}
+
+func checkpointMessage(checkpoint llm.CompactionPart) llm.ModelMessage {
+	return llm.ModelMessage{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+		{Kind: llm.ContentCompaction, Checkpoint: &checkpoint},
+	}}
+}
+
+func (c *ResponsesClient) compactTrigger(ctx context.Context, req *llm.Request) (llm.CompactionPart, *llm.TokenUsage, error) {
 	body, err := c.build(req)
 	if err != nil {
 		return llm.CompactionPart{}, nil, err

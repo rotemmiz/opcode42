@@ -83,7 +83,8 @@ type ContentPart struct {
 // content parts. ToolCallID on a RoleTool message ties its single tool-result
 // part back to the assistant tool-call that produced it.
 type ModelMessage struct {
-	SourceID string        `json:"-"`
-	Role     Role          `json:"role"`
-	Content  []ContentPart `json:"content"`
+	SourceID         string         `json:"-"`
+	Role             Role           `json:"role"`
+	Content          []ContentPart  `json:"content"`
+	ProviderMetadata map[string]any `json:"providerMetadata,omitempty"`
 }

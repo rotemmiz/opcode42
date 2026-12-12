@@ -4,17 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
 )
 
 type nativeMessage struct {
-	ID       string          `json:"id,omitempty"`
-	Role     llm.Role        `json:"role"`
-	Content  []nativePart    `json:"content"`
-	Metadata json.RawMessage `json:"metadata,omitempty"`
+	ID               string          `json:"id,omitempty"`
+	Role             llm.Role        `json:"role"`
+	Content          []nativePart    `json:"content"`
+	Metadata         json.RawMessage `json:"metadata,omitempty"`
+	ProviderMetadata map[string]any  `json:"providerMetadata,omitempty"`
 }
 
 type nativePart struct {
@@ -45,20 +45,12 @@ type nativeMedia struct {
 	} `json:"source"`
 }
 
-// EncodeNativeWindow writes the OpenCode user and encrypted checkpoint form.
-func EncodeNativeWindow(users []llm.ModelMessage, checkpoint llm.CompactionPart) (json.RawMessage, error) {
-	window := append(slices.Clip(users), llm.ModelMessage{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-		{Kind: llm.ContentCompaction, Checkpoint: &checkpoint},
-	}})
-	return EncodeModelMessages(window, nil)
-}
-
-// EncodeModelMessages projects the request into OpenCode's plugin message shape.
+// EncodeModelMessages projects a request or checkpoint into OpenCode's message shape.
 func EncodeModelMessages(messages []llm.ModelMessage, metadata map[string]json.RawMessage) (json.RawMessage, error) {
 	window := make([]nativeMessage, 0, len(messages))
 	for _, message := range messages {
 		row := nativeMessage{ID: message.SourceID, Role: message.Role, Content: make([]nativePart, 0, len(message.Content)),
-			Metadata: metadata[message.SourceID]}
+			Metadata: metadata[message.SourceID], ProviderMetadata: message.ProviderMetadata}
 		for _, part := range message.Content {
 			encoded, err := encodeModelPart(part)
 			if err != nil {
@@ -124,7 +116,7 @@ func DecodeModelMessages(raw []byte, providerID string) ([]llm.ModelMessage, err
 		if row.Content == nil || row.Role != llm.RoleUser && row.Role != llm.RoleAssistant && row.Role != llm.RoleTool && row.Role != llm.RoleSystem {
 			return nil, errors.New("unsupported native checkpoint message")
 		}
-		message := llm.ModelMessage{Role: row.Role, SourceID: row.ID}
+		message := llm.ModelMessage{Role: row.Role, SourceID: row.ID, ProviderMetadata: row.ProviderMetadata}
 		for _, part := range row.Content {
 			decoded, err := decodeModelPart(part, row.Role, providerID)
 			if err != nil {

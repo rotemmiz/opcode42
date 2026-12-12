@@ -58,5 +58,13 @@ type Provider interface {
 // NativeCompactor is implemented by transports that can produce and replay a
 // provider-owned checkpoint.
 type NativeCompactor interface {
-	Compact(context.Context, *Request) (CompactionPart, *TokenUsage, error)
+	Compact(context.Context, *Request) (NativeCheckpoint, error)
+}
+
+// NativeCheckpoint is the provider's replacement context. A streamed trigger
+// returns only its opaque item and asks the runner to retain recent user input.
+type NativeCheckpoint struct {
+	Messages         []ModelMessage
+	RetainLocalUsers bool
+	Usage            *TokenUsage
 }
