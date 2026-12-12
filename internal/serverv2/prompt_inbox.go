@@ -79,9 +79,9 @@ func (inbox promptInbox) admit(w http.ResponseWriter, r *http.Request) {
 	delete(value, "id")
 	delete(value, "delivery")
 	delete(value, "resume")
-	if invalid := prepareInboxPayload(directory, value); invalid != nil {
+	if invalid := inbox.preparePayload(r.Context(), directory, value); invalid != nil {
 		if !inbox.replay(w, r, item, resume) {
-			writeJSON(w, http.StatusBadRequest, invalid)
+			writeJSON(w, invalid.status, invalid)
 		}
 		return
 	}

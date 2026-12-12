@@ -1,6 +1,7 @@
 package serverv2
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -29,8 +30,9 @@ type skillLayers struct {
 }
 
 type skillSnapshot struct {
-	rows []resource.V2Skill
-	mcp  map[string]mcp.Skill
+	rows  []resource.V2Skill
+	mcp   map[string]mcp.Skill
+	ready bool
 }
 
 func (routes *configRoutes) skills(directory string) (*skillSnapshot, error) {
@@ -38,8 +40,11 @@ func (routes *configRoutes) skills(directory string) (*skillSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	skills := scope.skills.Load()
-	if skills != nil {
+	return routes.activateSkills(directory, scope)
+}
+
+func (routes *configRoutes) activateSkills(directory string, scope *configLocation) (*skillSnapshot, error) {
+	if skills := scope.skills.Load(); skills != nil {
 		return skills, nil
 	}
 	empty := &skillSnapshot{rows: []resource.V2Skill{}}
@@ -112,7 +117,7 @@ func (routes *configRoutes) publishSkills(directory string, scope *configLocatio
 		}
 	}
 	skills = resource.MergeV2Skills(skills, layers.browser, layers.local)
-	snapshot := skillSnapshot{rows: skills}
+	snapshot := skillSnapshot{rows: skills, ready: true}
 	if layers.mcp {
 		if location, err := routes.runtime.scope(directory); err == nil {
 			snapshot.addMCPSkills(location.manager.SkillCatalog())
@@ -243,13 +248,7 @@ func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
 	}
 	var data []byte
 	if skill, ok := skills.mcp[id]; ok {
-		var loaded bool
-		var err error
-		data, loaded, err = skill.Read(r.Context(), file)
-		if errors.Is(err, mcp.ErrSkillOffline) {
-			replacement := routes.runtime.reconnectSkill(r.Context(), directory, skill, err)
-			data, loaded, err = replacement.Read(r.Context(), file)
-		}
+		data, err = routes.readMCPSkill(r.Context(), directory, skill, file)
 		switch {
 		case errors.Is(err, mcp.ErrSkillFileNotFound):
 			writeSkillFileNotFound(w, file)
@@ -261,9 +260,6 @@ func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		if loaded && file == "SKILL.md" {
-			routes.refreshSkillSnapshot(directory)
-		}
 	} else if file != "SKILL.md" {
 		writeSkillFileNotFound(w, file)
 		return
@@ -272,6 +268,18 @@ func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	_, _ = w.Write(data)
+}
+
+func (routes *configRoutes) readMCPSkill(ctx context.Context, directory string, skill mcp.Skill, file string) ([]byte, error) {
+	data, loaded, err := skill.Read(ctx, file)
+	if errors.Is(err, mcp.ErrSkillOffline) {
+		replacement := routes.runtime.reconnectSkill(ctx, directory, skill, err)
+		data, loaded, err = replacement.Read(ctx, file)
+	}
+	if loaded && file == "SKILL.md" {
+		routes.refreshSkillSnapshot(directory)
+	}
+	return data, err
 }
 
 func writeSkillFileNotFound(w http.ResponseWriter, path string) {

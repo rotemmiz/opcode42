@@ -78,8 +78,8 @@ func (inbox promptInbox) command(w http.ResponseWriter, r *http.Request) {
 			file["name"] = filepath.Base(uri.Path)
 		}
 	}
-	if invalid := prepareInboxPayload(directory, value); invalid != nil {
-		writeJSON(w, http.StatusBadRequest, invalid)
+	if invalid := inbox.preparePayload(r.Context(), directory, value); invalid != nil {
+		writeJSON(w, invalid.status, invalid)
 		return
 	}
 	payload, err := json.Marshal(value)

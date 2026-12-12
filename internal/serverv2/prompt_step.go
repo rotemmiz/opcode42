@@ -473,7 +473,9 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 			msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: record.Text})
 		case "user":
 			for _, skill := range record.Skills {
-				msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: skill.Text})
+				if skill.Text != "" {
+					msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: skill.Text})
+				}
 			}
 			msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: record.Text})
 			for _, file := range record.Files {

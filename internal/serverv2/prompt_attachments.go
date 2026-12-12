@@ -2,6 +2,7 @@ package serverv2
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"image"
@@ -15,23 +16,22 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/rotemmiz/opcode42/internal/config"
-	"github.com/rotemmiz/opcode42/internal/resource"
 )
 
 const maxPromptFileBytes = 20 << 20
 
 type promptFieldError struct {
 	apiError
-	Field string `json:"field"`
+	Field  string `json:"field,omitempty"`
+	Skill  string `json:"skill,omitempty"`
+	status int
 }
 
 func invalidPromptField(field, message string) *promptFieldError {
-	return &promptFieldError{apiError: apiError{Tag: "InvalidRequestError", Message: message}, Field: field}
+	return &promptFieldError{apiError: apiError{Tag: "InvalidRequestError", Message: message}, Field: field, status: http.StatusBadRequest}
 }
 
-func prepareInboxPayload(directory string, payload map[string]any) *promptFieldError {
+func (inbox promptInbox) preparePayload(ctx context.Context, directory string, payload map[string]any) *promptFieldError {
 	if files, ok := payload["files"].([]any); ok {
 		for index, file := range files {
 			prepared, invalid := preparePromptFile(file.(map[string]any))
@@ -44,7 +44,7 @@ func prepareInboxPayload(directory string, payload map[string]any) *promptFieldE
 	if skills, ok := payload["skills"].([]any); ok {
 		if len(skills) == 0 {
 			delete(payload, "skills")
-		} else if invalid := preparePromptSkills(directory, skills); invalid != nil {
+		} else if invalid := inbox.plugins.config.preparePromptSkills(ctx, directory, skills); invalid != nil {
 			return invalid
 		}
 	}
@@ -158,27 +158,4 @@ func readPromptFile(uri *url.URL) ([]byte, string, error) {
 		return nil, "", err
 	}
 	return data, mediaType, nil
-}
-
-func preparePromptSkills(directory string, requested []any) *promptFieldError {
-	cfg, err := config.LoadV2(directory)
-	if err != nil {
-		return invalidPromptField("skills", "Unable to load skills")
-	}
-	skills := make(map[string]resource.Skill)
-	for _, skill := range resource.LoadSkills(directory, cfg) {
-		skills[skill.Name] = skill
-	}
-	for index, entry := range requested {
-		item := entry.(map[string]any)
-		id := item["id"].(string)
-		skill, ok := skills[id]
-		if !ok {
-			return invalidPromptField("skills", "Skill not found: "+id)
-		}
-		item["name"] = skill.Name
-		item["text"] = skill.Content
-		requested[index] = item
-	}
-	return nil
 }

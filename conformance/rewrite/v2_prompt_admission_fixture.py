@@ -18,6 +18,8 @@ from capture_v2_crash_restart import closed_stream, event_stream, require
 from restart_process_fixture import available_port, crash_server, restart_environment, restart_server
 from restart_provider_fixture import restart_model
 from v2_daemon import select_daemon
+from v2_mcp_fixture import scoped
+from v2_skill_mcp_fixture import skill_fixture, until
 
 
 API = "/api/session"
@@ -159,6 +161,17 @@ def exercise(daemon, state, report, wake):
 
     with restart_model(state / "model", state / "provider.log", HELD_TEXT) as model:
         env = restart_environment(state / "home", workspace, daemon.settings, model.config, password)
+        behavior, trace, config, settings = skill_fixture(workspace)
+        settings["policies"] = [{"action": "skill.use", "resource": "blocked-skill", "effect": "deny"}]
+        config.write_text(json.dumps(settings))
+        local_skill = workspace / ".opencode/skills/prompt-fixture"
+        local_skill.mkdir(parents=True)
+        (local_skill / "SKILL.md").write_text("---\nname: Fixture Display\n---\n\n# Local skill\n")
+        (local_skill / "notes.txt").write_text("Prompt fixture notes")
+        (local_skill / "node_modules").mkdir()
+        (local_skill / "node_modules/ignored.txt").write_text("Ignored dependency")
+        (local_skill.parent / "blocked-skill").mkdir()
+        (local_skill.parent / "blocked-skill/SKILL.md").write_text("# A skill blocked by policy\n")
 
         def start(log):
             return restart_server(daemon.binary, daemon.settings, port, workspace, env, password, state / log)
@@ -301,7 +314,64 @@ def exercise(daemon, state, report, wake):
                 wait_checks(request, model)
                 require(model.calls() == [queue["payload"]["text"], HELD_TEXT],
                         f"Wait changed provider activity: {model.calls()}")
+            check_skill_attachments(request, prompt, inbox, retry, workspace, local_skill, behavior, trace)
             report["provider_calls"] = model.calls()
+
+
+def check_skill_attachments(request, prompt, inbox, retry, workspace, local_skill, behavior, trace):
+    session = "ses_prompt_skill"
+    request("create-skill-session", "POST", API, {"id": session, "location": {"directory": str(workspace)}})
+
+    def content(name, instructions, directory, files):
+        return "\n".join([
+            f'<skill_content name="{name}">', f"# Skill: {name}", "", instructions, "",
+            f"Base directory for this skill: {directory}",
+            "Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.",
+            "Note: file list is sampled.", "", "<skill_files>", *(f"<file>{file}</file>" for file in files),
+            "</skill_files>", "</skill_content>",
+        ])
+
+    ident = "prompt-fixture"
+    mentions = [{"id": ident, "mention": {"start": start, "end": start + 8, "text": "@fixture"}} for start in (0, 13)]
+    local = prompt("cold-workspace-skill-id", session, {
+        "id": "msg_local_skill", "text": "@fixture and @fixture", "skills": mentions,
+    }, stored={"text": "@fixture and @fixture", "skills": [
+        {**mentions[0], "name": "Fixture Display",
+         "text": content("Fixture Display", "# Local skill", local_skill, [local_skill / "notes.txt"])},
+        {**mentions[1], "name": "Fixture Display"},
+    ]})
+    for label, rejected in (("skill-display-name-is-not-id", "Fixture Display"), ("prompt-skill-denied", "blocked-skill")):
+        request(label, "POST", path(session, "prompt"), {
+            "text": "Missing skill ID", "skills": [{"id": rejected}], "resume": False,
+        }, status=400, expected={"_tag": "InvalidRequestError", "message": f"Skill not found: {rejected}", "field": "skills"})
+
+    ident = "team:deploy"
+    catalog = scoped("/api/skill", workspace)
+
+    def listed(rows):
+        return any(row["id"] == ident for row in rows["data"])
+
+    require(listed(until(lambda: request("mcp-catalog-for-prompt", "GET", catalog), listed)),
+            "MCP skill did not activate")
+    attachment = {"id": "msg_remote_skill", "text": "Apply the deployment skill", "skills": [{"id": ident}]}
+    behavior.write_text('{"SKILL.md":"unavailable"}')
+    request("prompt-skill-resource-unavailable", "POST", path(session, "prompt"), {**attachment, "resume": False},
+            status=502, expected={"_tag": "SkillLoadError", "skill": ident,
+                                  "message": f"Failed to load SKILL.md of skill {ident}: Fixture resource unavailable"})
+    inbox("prompt-skill-failure-did-not-enqueue", session, [local])
+    behavior.write_text("{}")
+    uri = f"skill://{ident}"
+    remote = prompt("listed-mcp-skill-id", session, attachment, stored={
+        "text": attachment["text"], "skills": [{"id": ident, "name": ident, "text": content(
+            ident, 'This skill comes from MCP server "team", not from this machine.\n\n# Deploy',
+            uri, [uri + "/notes.txt", uri + "/sample.bin"],
+        )}],
+    })
+    require(retry("replay-prompt-skill-receipt", remote, delivery="steer") == remote, "Skill receipt changed on retry")
+    reads = [json.loads(row)["params"]["uri"] for row in trace.read_text().splitlines()
+             if json.loads(row)["method"] == "resources/read"]
+    require(reads == ["skill://fixture/deploy/SKILL.md"] * 2, f"Unexpected prompt skill reads {reads}")
+    inbox("stored-skill-prompt-receipts", session, [local, remote])
 
 
 def wait_path(session):

@@ -250,7 +250,7 @@ func (inbox promptInbox) pluginPrompt(ctx context.Context, directory string, raw
 	delete(input, "id")
 	delete(input, "delivery")
 	delete(input, "resume")
-	if invalid := prepareInboxPayload(directory, input); invalid != nil {
+	if invalid := inbox.preparePayload(ctx, directory, input); invalid != nil {
 		return nil, errors.New(invalid.Message)
 	}
 	payload, err := json.Marshal(input)

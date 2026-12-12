@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
+	"slices"
 	"syscall"
 
 	"github.com/mark3labs/mcp-go/client/transport"
@@ -30,6 +32,11 @@ type skillCacheKey struct {
 func (skill Skill) ManifestContent() string {
 	data, _ := skill.cached(skill.files[skillManifest])
 	return string(data)
+}
+
+// Files lists the validated relative paths advertised by the server.
+func (skill Skill) Files() []string {
+	return slices.Sorted(maps.Keys(skill.files))
 }
 
 func (skill Skill) cached(file skillResource) ([]byte, bool) {
