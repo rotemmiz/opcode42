@@ -80,6 +80,8 @@ async function activate(params: { directory: string; name?: string; options: unk
     handlers.set(name, execute)
   }
   const operation = (name: string) => (...args: unknown[]) => callback(name, { pluginID: plugin.id, args })
+  type SessionHook = { execute: (event: object) => unknown; providerID?: string }
+  const sessionHooks = new Map<string, SessionHook[]>()
   const skillTransforms = new Set<{ apply: (editor: SkillEditor) => void }>()
   const skillChanged = async () => {
     if (pluginID) await callback("skill.changed", null)
@@ -164,11 +166,23 @@ async function activate(params: { directory: string; name?: string; options: unk
       },
       session: {
         prompt: (input: unknown) => callback("session.prompt", { pluginID: plugin.id, args: [input, commandOwner.getStore()] }),
-        async hook(name: string, hook: (event: object) => unknown) {
-          register(`session.hook.${name}`, async (event) => {
-            await hook(event)
-            return event
-          })
+        async hook(name: string, execute: SessionHook["execute"], options?: { providerID?: string }) {
+          const method = `session.hook.${name}`
+          if (!handlers.has(method)) {
+            register(method, async (event) => {
+              for (const hook of sessionHooks.get(name) ?? []) {
+                if (hook.providerID === undefined || hook.providerID === event.model?.providerID) await hook.execute(event)
+              }
+              return event
+            })
+          }
+          const entry = { execute, providerID: options?.providerID }
+          sessionHooks.set(name, [...(sessionHooks.get(name) ?? []), entry])
+          return {
+            async dispose() {
+              sessionHooks.set(name, sessionHooks.get(name)?.filter((hook) => hook !== entry) ?? [])
+            },
+          }
         },
       },
       storage: {

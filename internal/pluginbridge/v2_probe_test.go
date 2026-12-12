@@ -308,6 +308,16 @@ func TestV2PluginProbe(t *testing.T) {
 	if hook.Prompt.Text != "probe: original" {
 		t.Fatalf("unexpected prompt mutation %q", hook.Prompt.Text)
 	}
+	for provider, want := range map[string]string{
+		"fixture": "## Objective\n- Resume the probe.\n- Provider-specific detail.",
+		"other":   "## Objective\n- Resume the probe.",
+	} {
+		var compaction struct{ Result struct{ Summary string } }
+		call("session.hook.compaction", map[string]any{"model": map[string]string{"providerID": provider}}, &compaction)
+		if compaction.Result.Summary != want {
+			t.Fatalf("compaction summary for %s = %q, want %q", provider, compaction.Result.Summary, want)
+		}
+	}
 	var echo struct{ Content string }
 	call("tool.echo", map[string]string{"text": "first"}, &echo)
 	if echo.Content != "probe: first" {
