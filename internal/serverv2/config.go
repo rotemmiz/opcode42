@@ -43,7 +43,7 @@ type configLocation struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	entries      atomic.Pointer[[]config.Entry]
-	skills       atomic.Pointer[[]resource.V2Skill]
+	skills       atomic.Pointer[skillSnapshot]
 	skillLayers  *skillLayers
 	configWatch  configWatchSet
 	skillWatch   configWatchSet

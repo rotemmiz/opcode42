@@ -1,6 +1,8 @@
 package serverv2
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -10,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/rotemmiz/opcode42/internal/config"
+	"github.com/rotemmiz/opcode42/internal/mcp"
 	"github.com/rotemmiz/opcode42/internal/resource"
 )
 
@@ -22,19 +25,25 @@ type skillLayers struct {
 	core    []resource.V2Skill
 	browser []resource.V2Skill
 	local   []resource.V2Skill
+	mcp     bool
 }
 
-func (routes *configRoutes) skills(directory string) ([]resource.V2Skill, error) {
+type skillSnapshot struct {
+	rows []resource.V2Skill
+	mcp  map[string]mcp.Skill
+}
+
+func (routes *configRoutes) skills(directory string) (*skillSnapshot, error) {
 	scope, err := routes.location(directory)
 	if err != nil {
 		return nil, err
 	}
 	skills := scope.skills.Load()
 	if skills != nil {
-		return *skills, nil
+		return skills, nil
 	}
-	empty := []resource.V2Skill{}
-	if scope.skills.CompareAndSwap(nil, &empty) {
+	empty := &skillSnapshot{rows: []resource.V2Skill{}}
+	if scope.skills.CompareAndSwap(nil, empty) {
 		if plugins := routes.plugins; plugins != nil && plugins.host != nil {
 			if err := plugins.host.Start(directory, plugins.callbacks(directory)); err != nil {
 				routes.changed()
@@ -67,11 +76,13 @@ func (routes *configRoutes) reloadSkills(directory string, scope *configLocation
 	routes.releaseWatches(scope.skillWatch)
 	scope.skillWatch = watch
 	core, browser := builtinSkills(routes.version, entries)
-	scope.skillLayers = &skillLayers{core: core, browser: browser, local: local}
+	scope.skillLayers = &skillLayers{
+		core: core, browser: browser, local: local, mcp: mcpSkillFlag(config.EntryDocuments(entries)),
+	}
 	routes.publishSkills(directory, scope)
 }
 
-func (routes *configRoutes) pluginSkillsChanged(directory string) {
+func (routes *configRoutes) refreshSkillSnapshot(directory string) {
 	routes.mu.Lock()
 	scope := routes.scopes[directory]
 	routes.mu.Unlock()
@@ -101,10 +112,38 @@ func (routes *configRoutes) publishSkills(directory string, scope *configLocatio
 		}
 	}
 	skills = resource.MergeV2Skills(skills, layers.browser, layers.local)
+	snapshot := skillSnapshot{rows: skills}
+	if layers.mcp {
+		if location, err := routes.runtime.scope(directory); err == nil {
+			snapshot.addMCPSkills(location.manager.SkillCatalog())
+		}
+	}
 	previous := scope.skills.Load()
-	if !reflect.DeepEqual(*previous, skills) {
-		scope.skills.Store(&skills)
+	scope.skills.Store(&snapshot)
+	if !reflect.DeepEqual(previous.rows, snapshot.rows) {
 		routes.runtime.events.publishVolatile("skill.updated", directory, struct{}{})
+	}
+}
+
+func (snapshot *skillSnapshot) addMCPSkills(skills []mcp.Skill) {
+	if len(skills) == 0 {
+		return
+	}
+	registered := make(map[string]bool, len(snapshot.rows))
+	for _, row := range snapshot.rows {
+		registered[row.ID] = true
+	}
+	snapshot.mcp = make(map[string]mcp.Skill)
+	for _, skill := range skills {
+		if registered[skill.ID] {
+			continue
+		}
+		registered[skill.ID] = true
+		snapshot.mcp[skill.ID] = skill
+		snapshot.rows = append(snapshot.rows, resource.V2Skill{
+			ID: skill.ID, Name: skill.ID, Description: &skill.Description,
+			Path: "skill://" + skill.ID + "/SKILL.md", Content: skill.ManifestContent(),
+		})
 	}
 }
 
@@ -165,7 +204,7 @@ func (routes *configRoutes) listSkills(w http.ResponseWriter, r *http.Request) {
 		writeUnexpected(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, scopedCatalog{location, skills})
+	writeJSON(w, http.StatusOK, scopedCatalog{location, skills.rows})
 }
 
 func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
@@ -195,19 +234,40 @@ func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
 		writeUnexpected(w, r, err)
 		return
 	}
-	index := slices.IndexFunc(skills, func(skill resource.V2Skill) bool { return skill.ID == id })
+	index := slices.IndexFunc(skills.rows, func(skill resource.V2Skill) bool { return skill.ID == id })
 	if index < 0 {
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"_tag": "SkillNotFoundError", "skill": id, "message": "Skill not found: " + id,
 		})
 		return
 	}
-	if file != "SKILL.md" {
+	var data []byte
+	if skill, ok := skills.mcp[id]; ok {
+		var loaded bool
+		var err error
+		data, loaded, err = skill.Read(r.Context(), file)
+		switch {
+		case errors.Is(err, mcp.ErrSkillFileNotFound):
+			writeSkillFileNotFound(w, file)
+			return
+		case err != nil:
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"_tag": "SkillLoadError", "skill": id,
+				"message": fmt.Sprintf("Failed to load %s of skill %s: %s", file, id, err),
+			})
+			return
+		}
+		if loaded && file == "SKILL.md" {
+			routes.refreshSkillSnapshot(directory)
+		}
+	} else if file != "SKILL.md" {
 		writeSkillFileNotFound(w, file)
 		return
+	} else {
+		data = []byte(skills.rows[index].Content)
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	_, _ = w.Write([]byte(skills[index].Content))
+	_, _ = w.Write(data)
 }
 
 func writeSkillFileNotFound(w http.ResponseWriter, path string) {

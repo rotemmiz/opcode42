@@ -61,9 +61,12 @@ func (routes *pluginRoutes) callbacks(directory string) pluginbridge.V2PluginCal
 		},
 		ReadSkills: func() (any, error) {
 			skills, err := routes.config.skills(directory)
-			return scopedCatalog{sessionLocation{Directory: directory}, skills}, err
+			if err != nil {
+				return nil, err
+			}
+			return scopedCatalog{sessionLocation{Directory: directory}, skills.rows}, nil
 		},
-		SkillsChanged: func() { routes.config.pluginSkillsChanged(directory) },
+		SkillsChanged: func() { routes.config.refreshSkillSnapshot(directory) },
 	}
 }
 
