@@ -45,6 +45,7 @@ type configLocation struct {
 	entries      atomic.Pointer[[]config.Entry]
 	skills       atomic.Pointer[skillSnapshot]
 	skillLayers  *skillLayers
+	pluginReady  <-chan struct{}
 	configWatch  configWatchSet
 	skillWatch   configWatchSet
 	skillSources []resource.V2SkillSource

@@ -15,7 +15,7 @@ import (
 )
 
 func (routes *configRoutes) preparePromptSkills(ctx context.Context, directory string, requested []any) *promptFieldError {
-	catalog, err := routes.sessionSkills(directory)
+	catalog, err := routes.sessionSkills(ctx, directory)
 	if err != nil {
 		return invalidPromptField("skills", "Unable to load skills")
 	}
@@ -79,12 +79,12 @@ func (catalog sessionSkillCatalog) allows(id string) bool {
 	return permissionRuleEffect(catalog.policies, "skill.use", id) != permissionDeny
 }
 
-func (routes *configRoutes) sessionSkills(directory string) (sessionSkillCatalog, error) {
+func (routes *configRoutes) sessionSkills(ctx context.Context, directory string) (sessionSkillCatalog, error) {
 	scope, err := routes.location(directory)
 	if err != nil {
 		return sessionSkillCatalog{}, err
 	}
-	snapshot, err := routes.promptSkillSnapshot(directory, scope)
+	snapshot, err := routes.promptSkillSnapshot(ctx, directory, scope)
 	if err != nil {
 		return sessionSkillCatalog{}, err
 	}
@@ -124,22 +124,46 @@ func promptSkillLoadError(id, message string) *promptFieldError {
 	}
 }
 
-// Catalog reads can return before discovery starts. A first prompt still
-// needs the skills that are already available in its workspace.
-func (routes *configRoutes) promptSkillSnapshot(directory string, scope *configLocation) (*skillSnapshot, error) {
+// A session resolves attachments against the first complete catalog. The
+// background watcher and the request share the same in-flight source loads.
+func (routes *configRoutes) promptSkillSnapshot(ctx context.Context, directory string, scope *configLocation) (*skillSnapshot, error) {
 	snapshot, err := routes.activateSkills(directory, scope)
-	if err != nil || snapshot.ready {
-		return snapshot, err
-	}
-	scope.reload.Lock()
-	defer scope.reload.Unlock()
-	if err := scope.ctx.Err(); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	if scope.skillLayers == nil {
-		routes.reloadSkills(directory, scope, *scope.entries.Load())
+	fromPlugin := ctx.Value(pluginPromptContextKey{}) != nil
+	for !snapshot.initialized || (!fromPlugin && len(snapshot.pending) != 0) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if fromPlugin {
+			// Setup and transform callbacks can call session.prompt themselves.
+			if !scope.reload.TryLock() {
+				return snapshot, nil
+			}
+		} else {
+			for _, ready := range snapshot.pending {
+				select {
+				case <-ready:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-scope.ctx.Done():
+					return nil, scope.ctx.Err()
+				}
+			}
+			scope.reload.Lock()
+		}
+		if err := scope.ctx.Err(); err != nil {
+			scope.reload.Unlock()
+			return nil, err
+		}
+		if scope.skills.Load() == snapshot {
+			routes.reloadSkills(directory, scope, *scope.entries.Load())
+		}
+		snapshot = scope.skills.Load()
+		scope.reload.Unlock()
 	}
-	return scope.skills.Load(), nil
+	return snapshot, nil
 }
 
 func promptSkillText(ctx context.Context, skill resource.V2Skill, files []string) string {

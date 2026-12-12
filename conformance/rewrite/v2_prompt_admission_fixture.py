@@ -21,6 +21,7 @@ from restart_provider_fixture import restart_model
 from v2_daemon import select_daemon
 from v2_mcp_fixture import scoped
 from v2_skill_mcp_fixture import skill_fixture, until
+from v2_skill_prompt_fixture import skill_prompt_text
 
 
 API = "/api/session"
@@ -428,22 +429,13 @@ def check_skill_attachments(request, prompt, inbox, retry, workspace, local_skil
     session = "ses_prompt_skill"
     request("create-skill-session", "POST", API, {"id": session, "location": {"directory": str(workspace)}})
 
-    def content(name, instructions, directory, files):
-        return "\n".join([
-            f'<skill_content name="{name}">', f"# Skill: {name}", "", instructions, "",
-            f"Base directory for this skill: {directory}",
-            "Relative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.",
-            "Note: file list is sampled.", "", "<skill_files>", *(f"<file>{file}</file>" for file in files),
-            "</skill_files>", "</skill_content>",
-        ])
-
     ident = "prompt-fixture"
     mentions = [{"id": ident, "mention": {"start": start, "end": start + 8, "text": "@fixture"}} for start in (0, 13)]
     local = prompt("cold-workspace-skill-id", session, {
         "id": "msg_local_skill", "text": "@fixture and @fixture", "skills": mentions,
     }, stored={"text": "@fixture and @fixture", "skills": [
         {**mentions[0], "name": "Fixture Display",
-         "text": content("Fixture Display", "# Local skill", local_skill, [local_skill / "notes.txt"])},
+         "text": skill_prompt_text("Fixture Display", "# Local skill", local_skill, [local_skill / "notes.txt"])},
         {**mentions[1], "name": "Fixture Display"},
     ]})
     for label, rejected in (("skill-display-name-is-not-id", "Fixture Display"), ("prompt-skill-denied", "blocked-skill")):
@@ -468,7 +460,7 @@ def check_skill_attachments(request, prompt, inbox, retry, workspace, local_skil
     behavior.write_text("{}")
     uri = f"skill://{ident}"
     remote = prompt("listed-mcp-skill-id", session, attachment, stored={
-        "text": attachment["text"], "skills": [{"id": ident, "name": ident, "text": content(
+        "text": attachment["text"], "skills": [{"id": ident, "name": ident, "text": skill_prompt_text(
             ident, 'This skill comes from MCP server "team", not from this machine.\n\n# Deploy',
             uri, [uri + "/notes.txt", uri + "/sample.bin"],
         )}],
@@ -478,10 +470,10 @@ def check_skill_attachments(request, prompt, inbox, retry, workspace, local_skil
              if json.loads(row)["method"] == "resources/read"]
     require(reads == ["skill://fixture/deploy/SKILL.md"] * 2, f"Unexpected prompt skill reads {reads}")
     inbox("stored-skill-prompt-receipts", session, [local, remote])
-    check_skill_uris(request, prompt, inbox, retry, content, session, catalog, behavior, trace, local, remote)
+    check_skill_uris(request, prompt, inbox, retry, session, catalog, behavior, trace, local, remote)
 
 
-def check_skill_uris(request, prompt, inbox, retry, content, session, catalog, behavior, trace, local, remote):
+def check_skill_uris(request, prompt, inbox, retry, session, catalog, behavior, trace, local, remote):
     listed_uri = "team:skill://fixture/deploy/SKILL.md"
     listed_id = "team:deploy"
     alias = prompt("listed-mcp-skill-uri", session, {
@@ -527,7 +519,7 @@ def check_skill_uris(request, prompt, inbox, retry, content, session, catalog, b
     behavior.write_text("{}")
 
     prompt_data = {"text": "Apply the unlisted skill", "skills": [{"id": address}]}
-    stored = {"text": prompt_data["text"], "skills": [{"id": ident, "name": ident, "text": content(
+    stored = {"text": prompt_data["text"], "skills": [{"id": ident, "name": ident, "text": skill_prompt_text(
         ident, 'This skill comes from MCP server "team", not from this machine.\n\n# Disputes', f"skill://{ident}", [],
     )}]}
     confirmed = prompt("unlisted-mcp-skill-uri", session, {**prompt_data, "id": "msg_unlisted_skill_uri"}, stored=stored)

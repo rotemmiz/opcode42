@@ -217,6 +217,8 @@ type pluginCommandOwner struct {
 	Created int64  `json:"created"`
 }
 
+type pluginPromptContextKey struct{}
+
 func (inbox promptInbox) pluginPrompt(ctx context.Context, directory string, raw, rawOwner json.RawMessage) (any, error) {
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	if err != nil {
@@ -250,7 +252,7 @@ func (inbox promptInbox) pluginPrompt(ctx context.Context, directory string, raw
 	delete(input, "id")
 	delete(input, "delivery")
 	delete(input, "resume")
-	if invalid := inbox.preparePayload(ctx, directory, input); invalid != nil {
+	if invalid := inbox.preparePayload(context.WithValue(ctx, pluginPromptContextKey{}, true), directory, input); invalid != nil {
 		return nil, errors.New(invalid.Message)
 	}
 	payload, err := json.Marshal(input)

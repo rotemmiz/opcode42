@@ -110,10 +110,13 @@ func (host *V2Host) Current(directory string) []*V2Plugin {
 	return nil
 }
 
-// Start requests activation without waiting for plugin setup.
-func (host *V2Host) Start(directory string, callbacks V2PluginCallbacks) error {
-	_, err := host.startScope(directory, callbacks)
-	return err
+// Start requests activation and returns the completion signal if plugins are configured.
+func (host *V2Host) Start(directory string, callbacks V2PluginCallbacks) (<-chan struct{}, error) {
+	scope, err := host.startScope(directory, callbacks)
+	if err != nil || scope == nil {
+		return nil, err
+	}
+	return scope.ready, nil
 }
 
 // Load waits for activation before dispatching a command in the location.

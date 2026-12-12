@@ -21,6 +21,7 @@ from v2_bootstrap_fixture import HOST, credential, request as fixture_request
 from v2_daemon import select_daemon
 from v2_session_reads_fixture import difference, response
 from v2_session_write_fixture import post
+from v2_skill_prompt_fixture import normalize_prompt_receipt, skill_prompt_text
 
 
 COMMAND = "fixture-extension"
@@ -87,6 +88,19 @@ def check_skill_plugin(port, directory, neighbor, environment, check):
     disposed = ["opencode", "report", "browser", "removed", "shared"]
     missing = response({"_tag": "SkillNotFoundError", "skill": "virtual", "message": "Skill not found: virtual"}, 404)
     cold = response({"location": {"directory": str(directory)}, "data": []})
+    session = "ses_cold_plugin_skill"
+    created = post(port, "/api/session", {"id": session, "location": {"directory": str(directory)}}, AUTHORIZATION)
+    check("skill-cold-prompt-session", created.get("body", {}).get("data", {}).get("id"), session)
+    submitted = {"id": "msg_cold_plugin_skill", "text": "Apply the plugin skill", "resume": False, "skills": [{"id": "virtual"}]}
+    receipt = post(port, f"/api/session/{session}/prompt", submitted, AUTHORIZATION)
+    check("skill-cold-prompt", normalize_prompt_receipt(receipt), response({"data": {
+        "id": submitted["id"], "sessionID": session, "type": "user", "delivery": "steer",
+        "payload": {"text": submitted["text"], "skills": [{
+            "id": "virtual", "name": "Plugin skill",
+            "text": skill_prompt_text("Plugin skill", "Plugin revision 1", "skill://virtual"),
+        }]},
+    }}))
+    check("skill-evict-after-first-prompt", get("/api/debug/location", method="DELETE"), {"status": 204, "media_type": None})
     check("skill-cold", get("/api/skill"), cold)
     ready("active", active, revision=1)
     check("skill-neighbor-manifest", get(SKILL_FILE, neighbor), missing)

@@ -20,6 +20,7 @@ import (
 type remoteSkillLocation struct {
 	loaded bool
 	roots  []string
+	done   chan struct{}
 }
 
 type skillLayers struct {
@@ -27,12 +28,14 @@ type skillLayers struct {
 	browser []resource.V2Skill
 	local   []resource.V2Skill
 	mcp     bool
+	pending []<-chan struct{}
 }
 
 type skillSnapshot struct {
-	rows  []resource.V2Skill
-	mcp   map[string]mcp.Skill
-	ready bool
+	rows        []resource.V2Skill
+	mcp         map[string]mcp.Skill
+	initialized bool
+	pending     []<-chan struct{}
 }
 
 func (snapshot *skillSnapshot) skill(id string) (resource.V2Skill, bool) {
@@ -61,24 +64,26 @@ func (routes *configRoutes) activateSkills(directory string, scope *configLocati
 	if skills := scope.skills.Load(); skills != nil {
 		return skills, nil
 	}
-	empty := &skillSnapshot{rows: []resource.V2Skill{}}
-	if scope.skills.CompareAndSwap(nil, empty) {
-		if plugins := routes.plugins; plugins != nil && plugins.host != nil {
-			if err := plugins.host.Start(directory, plugins.callbacks(directory)); err != nil {
-				routes.changed()
-				return nil, err
-			}
-		}
-		routes.changed()
+	scope.reload.Lock()
+	defer scope.reload.Unlock()
+	if skills := scope.skills.Load(); skills != nil {
+		return skills, nil
 	}
-	return empty, nil
+	empty := &skillSnapshot{rows: []resource.V2Skill{}}
+	var err error
+	if plugins := routes.plugins; plugins != nil && plugins.host != nil {
+		scope.pluginReady, err = plugins.host.Start(directory, plugins.callbacks(directory))
+	}
+	scope.skills.Store(empty)
+	routes.changed()
+	return empty, err
 }
 
 func (routes *configRoutes) reloadSkills(directory string, scope *configLocation, entries []config.Entry) {
 	if scope.skills.Load() == nil {
 		return
 	}
-	roots := routes.skillRoots(directory, scope, entries)
+	roots, pending := routes.skillRoots(directory, scope, entries)
 	if scope.ctx.Err() != nil {
 		return
 	}
@@ -96,7 +101,7 @@ func (routes *configRoutes) reloadSkills(directory string, scope *configLocation
 	scope.skillWatch = watch
 	core, browser := builtinSkills(routes.version, entries)
 	scope.skillLayers = &skillLayers{
-		core: core, browser: browser, local: local, mcp: mcpSkillFlag(config.EntryDocuments(entries)),
+		core: core, browser: browser, local: local, mcp: mcpSkillFlag(config.EntryDocuments(entries)), pending: pending,
 	}
 	routes.publishSkills(directory, scope)
 }
@@ -117,6 +122,14 @@ func (routes *configRoutes) refreshSkillSnapshot(directory string) {
 
 func (routes *configRoutes) publishSkills(directory string, scope *configLocation) {
 	layers := scope.skillLayers
+	pending := layers.pending
+	if ready := scope.pluginReady; ready != nil {
+		select {
+		case <-ready:
+		default:
+			pending = append(slices.Clone(pending), ready)
+		}
+	}
 	// The pinned daemon installs the core skills before configured plugins,
 	// then adds the browser skill and discovers filesystem sources.
 	skills := layers.core
@@ -131,7 +144,7 @@ func (routes *configRoutes) publishSkills(directory string, scope *configLocatio
 		}
 	}
 	skills = resource.MergeV2Skills(skills, layers.browser, layers.local)
-	snapshot := skillSnapshot{rows: skills, ready: true}
+	snapshot := skillSnapshot{rows: skills, initialized: true, pending: pending}
 	if layers.mcp {
 		if location, err := routes.runtime.scope(directory); err == nil {
 			snapshot.addMCPSkills(location.manager.SkillCatalog())
@@ -166,13 +179,14 @@ func (snapshot *skillSnapshot) addMCPSkills(skills []mcp.Skill) {
 	}
 }
 
-func (routes *configRoutes) skillRoots(directory string, scope *configLocation, entries []config.Entry) []string {
+func (routes *configRoutes) skillRoots(directory string, scope *configLocation, entries []config.Entry) ([]string, []<-chan struct{}) {
 	sources := resource.V2SkillSources(directory, entries)
 	if !slices.Equal(sources, scope.skillSources) {
 		scope.skillSources = sources
 		clear(scope.remoteSkills)
 	}
 	var roots []string
+	var pending []<-chan struct{}
 	for _, source := range sources {
 		if !source.Remote {
 			roots = append(roots, source.Target)
@@ -183,16 +197,20 @@ func (routes *configRoutes) skillRoots(directory string, scope *configLocation, 
 			if scope.remoteSkills == nil {
 				scope.remoteSkills = make(map[string]*remoteSkillLocation)
 			}
-			remote = &remoteSkillLocation{}
+			remote = &remoteSkillLocation{done: make(chan struct{})}
 			scope.remoteSkills[source.Target] = remote
 			routes.pulls.Go(func() { routes.pullSkills(scope, source.Target, remote) })
 		}
+		if !remote.loaded {
+			pending = append(pending, remote.done)
+		}
 		roots = append(roots, remote.roots...)
 	}
-	return roots
+	return roots, pending
 }
 
 func (routes *configRoutes) pullSkills(scope *configLocation, source string, remote *remoteSkillLocation) {
+	defer close(remote.done)
 	roots, err := routes.puller.Pull(scope.ctx, source)
 	if scope.ctx.Err() != nil {
 		return

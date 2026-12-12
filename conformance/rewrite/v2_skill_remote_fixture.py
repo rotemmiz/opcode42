@@ -1,6 +1,7 @@
 """Verify configured skill source discovery and cache updates on localhost."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +13,8 @@ import time
 from v2_bootstrap_fixture import request
 from v2_mcp_fixture import scoped
 from v2_session_reads_fixture import BASIC, difference, response
+from v2_session_write_fixture import post
+from v2_skill_prompt_fixture import normalize_prompt_receipt, skill_prompt_text
 
 
 @contextmanager
@@ -111,23 +114,43 @@ def check_remote_skills(port, directory, cache_home, check):
         config_endpoint = scoped("/api/config", config_directory)
         request(port, config_endpoint, BASIC)
 
-        request(port, listed, BASIC)
-        started = settings["index_started"].wait(timeout=8)
-        assert_value("index-requested", source, True, started)
-        document.write_text('{"username":"While the index is pending"}')
-        deadline = time.monotonic() + 6
-        try:
-            username = None
-            while started and time.monotonic() < deadline:
-                reply = request(port, config_endpoint, BASIC)
-                username = next((entry["info"].get("username") for entry in reply["body"]
-                                 if entry.get("path") == str(document)), None)
-                if username == "While the index is pending":
-                    break
-                time.sleep(0.08)
-            assert_value("unrelated-config-refresh", config_endpoint, "While the index is pending", username)
-        finally:
-            settings["release_index"].set()
+        session = "ses_cold_remote_skill"
+        created = post(port, "/api/session", {"id": session, "location": {"directory": str(directory)}})
+        assert_value("create-prompt-session", "/api/session", session, created.get("body", {}).get("data", {}).get("id"))
+        prompt = f"/api/session/{session}/prompt"
+        text = "Apply the remote skill"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            prompts = {}
+            for ident in ("msg_cold_http_skill_a", "msg_cold_http_skill_b"):
+                prompts[ident] = pool.submit(post, port, prompt, {
+                    "id": ident, "text": text, "resume": False, "skills": [{"id": "remote"}],
+                })
+            try:
+                started = settings["index_started"].wait(timeout=8)
+                assert_value("index-requested", source, True, started)
+                document.write_text('{"username":"While the index is pending"}')
+                deadline = time.monotonic() + 6
+                username = None
+                while started and time.monotonic() < deadline:
+                    reply = request(port, config_endpoint, BASIC)
+                    username = next((entry["info"].get("username") for entry in reply["body"]
+                                     if entry.get("path") == str(document)), None)
+                    if username == "While the index is pending":
+                        break
+                    time.sleep(0.08)
+                assert_value("unrelated-config-refresh", config_endpoint, "While the index is pending", username)
+                assert_value("prompts-wait-for-source", prompt, True, all(not future.done() for future in prompts.values()))
+            finally:
+                settings["release_index"].set()
+            folder = cache / "remote"
+            attached = {"id": "remote", "name": "Remote", "text": skill_prompt_text(
+                "Remote", "Manifest v1", folder, [folder / ".opencode-version", folder / "notes.md"],
+            )}
+            for ident, future in prompts.items():
+                check("remote-skill-" + ident, prompt, response({"data": {
+                    "id": ident, "sessionID": session, "type": "user", "delivery": "steer",
+                    "payload": {"text": text, "skills": [attached]},
+                }}), actual=normalize_prompt_receipt(future.result(timeout=8)))
 
         def catalog(phase, version):
             expected = response({"location": {"directory": str(directory)}, "data": [
