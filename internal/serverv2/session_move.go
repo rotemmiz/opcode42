@@ -77,6 +77,10 @@ func writeMoveDestinationError(w http.ResponseWriter, message string) {
 	writeJSON(w, http.StatusBadRequest, apiError{Tag: "InvalidRequestError", Message: message})
 }
 
+func workingDirectoryNotice(directory string) string {
+	return "The working directory has been changed to " + directory + "."
+}
+
 // moveTree runs under the session mutation lock. Children that have moved
 // independently keep their workspace. Each active child owns its own handoff.
 func (runtime *promptRuntime) moveTree(ctx context.Context, source session.ReadRow, move session.V2Move, delivery string) error {

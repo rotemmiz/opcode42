@@ -477,7 +477,7 @@ func modelMessages(history []transcript.Entry, batchSize int, settledOnly bool) 
 		switch entry.Type {
 		case "location-switched":
 			msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText,
-				Text: "The working directory has been changed to " + record.Location.Directory + "."})
+				Text: workingDirectoryNotice(record.Location.Directory)})
 		case "system":
 			var metadata struct {
 				Notice string `json:"notice"`

@@ -343,6 +343,7 @@ func New(opts Options) (*Server, error) {
 	mux.Delete("/api/session/{sessionID}/revert", reverts.clear)
 	mux.Post("/api/session/{sessionID}/revert/commit", reverts.commit)
 	mux.Get("/api/session/{sessionID}/diff", sessionDiffHandler(opts.Sessions, opts.Transcript, prompts, opts.SnapshotDir, opts.Cwd))
+	mux.Get("/api/session/{sessionID}/context", sessionContextHandler(opts.Transcript))
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
 	mux.Get("/api/session/{sessionID}/message/{messageID}", sessionMessageHandler(opts.Transcript, prompts))
 	return &Server{
@@ -445,6 +446,10 @@ type unexpectedError struct {
 }
 
 func writeUnexpected(w http.ResponseWriter, r *http.Request, err error) {
+	writeUnexpectedMessage(w, r, err, "Server failed to handle the request. Check server logs for details.")
+}
+
+func writeUnexpectedMessage(w http.ResponseWriter, r *http.Request, err error, message string) {
 	var bytes [4]byte
 	_, _ = rand.Read(bytes[:])
 	ref := "err_" + hex.EncodeToString(bytes[:])
@@ -452,7 +457,7 @@ func writeUnexpected(w http.ResponseWriter, r *http.Request, err error) {
 	writeJSON(w, http.StatusInternalServerError, unexpectedError{
 		apiError: apiError{
 			Tag:     "UnknownError",
-			Message: "Server failed to handle the request. Check server logs for details.",
+			Message: message,
 		},
 		Ref: ref,
 	})
