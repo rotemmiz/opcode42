@@ -445,7 +445,9 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 				Text string `json:"text"`
 			} `json:"skills"`
 		}
-		if entry.Type != "user" && entry.Type != "assistant" && entry.Type != "synthetic" && entry.Type != "system" {
+		switch entry.Type {
+		case "user", "assistant", "synthetic", "system", "skill":
+		default:
 			continue
 		}
 		native := entry.Native
@@ -470,6 +472,8 @@ func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]
 			}
 		case "synthetic":
 			synthetic[len(messages)] = true
+			msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: record.Text})
+		case "skill":
 			msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: record.Text})
 		case "user":
 			for _, skill := range record.Skills {

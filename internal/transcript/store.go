@@ -211,6 +211,19 @@ func insertNativeRecord(ctx context.Context, tx *sql.Tx, sessionID string, entry
 	return n == 1, err
 }
 
+// HasUnansweredSkill reports whether an activation follows the last assistant message.
+func (s *Store) HasUnansweredSkill(ctx context.Context, sessionID string) (bool, error) {
+	var latest string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT type FROM session_transcript
+		WHERE session_id = ? AND type IN ('skill', 'assistant')
+		ORDER BY sequence DESC LIMIT 1`, sessionID).Scan(&latest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return latest == "skill", err
+}
+
 // List resolves the session and anchor and loads legacy parts in the same
 // snapshot. An anchor outside the session returns an empty page.
 func (s *Store) List(ctx context.Context, sessionID string, filter Filter) ([]Entry, error) {

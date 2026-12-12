@@ -15,44 +15,32 @@ import (
 )
 
 func (routes *configRoutes) preparePromptSkills(ctx context.Context, directory string, requested []any) *promptFieldError {
-	scope, err := routes.location(directory)
+	catalog, err := routes.sessionSkills(directory)
 	if err != nil {
 		return invalidPromptField("skills", "Unable to load skills")
 	}
-	snapshot, err := routes.promptSkillSnapshot(directory, scope)
-	if err != nil {
-		return invalidPromptField("skills", "Unable to load skills")
-	}
-	documents := config.EntryDocuments(*scope.entries.Load())
-	permission, err := loadPermissionConfig(documents)
-	if err != nil {
-		return invalidPromptField("skills", "Unable to load skills")
-	}
-	useMCP := mcpSkillFlag(documents)
-	allowed := func(id string) bool {
-		return permissionRuleEffect(permission.policies, "skill.use", id) != permissionDeny
-	}
+	snapshot := catalog.snapshot
 	seen := make(map[string]bool, len(requested))
 	for _, entry := range requested {
 		item := entry.(map[string]any)
 		reference := item["id"].(string)
 		skill, found := snapshot.skill(reference)
 		remote := snapshot.mcp[reference]
-		if !found && useMCP {
+		if !found && catalog.mcpEnabled {
 			var invalid *promptFieldError
-			remote, invalid = routes.resolvePromptSkillURI(ctx, directory, reference, allowed)
+			remote, invalid = routes.resolvePromptSkillURI(ctx, directory, reference, catalog.allows)
 			if invalid != nil {
 				return invalid
 			}
 			if remote.ID != "" && !snapshot.hasMCPSkill(remote) {
 				routes.refreshSkillSnapshot(directory)
-				snapshot = scope.skills.Load()
+				snapshot = catalog.scope.skills.Load()
 			}
 			if remote.ID != "" && snapshot.hasMCPSkill(remote) {
 				skill, found = snapshot.skill(remote.ID)
 			}
 		}
-		if !found || !allowed(skill.ID) {
+		if !found || !catalog.allows(skill.ID) {
 			return invalidPromptField("skills", "Skill not found: "+reference)
 		}
 		id := skill.ID
@@ -62,13 +50,13 @@ func (routes *configRoutes) preparePromptSkills(ctx context.Context, directory s
 			continue
 		}
 		seen[id] = true
+		content, invalid := routes.skillInstructions(ctx, directory, skill, remote)
+		if invalid != nil {
+			return invalid
+		}
+		skill.Content = content
 		var files []string
 		if remote.ID != "" {
-			data, err := routes.readMCPSkill(ctx, directory, remote, "SKILL.md")
-			if err != nil {
-				return promptSkillLoadError(id, fmt.Sprintf("Failed to load SKILL.md of skill %s: %s", id, err))
-			}
-			skill.Content = fmt.Sprintf("This skill comes from MCP server %q, not from this machine.\n\n%s", remote.ServerName(), data)
 			for _, file := range remote.Files() {
 				if file != "SKILL.md" {
 					files = append(files, "skill://"+id+"/"+file)
@@ -78,6 +66,42 @@ func (routes *configRoutes) preparePromptSkills(ctx context.Context, directory s
 		item["text"] = promptSkillText(ctx, skill, files)
 	}
 	return nil
+}
+
+type sessionSkillCatalog struct {
+	scope      *configLocation
+	snapshot   *skillSnapshot
+	policies   []permissionRule
+	mcpEnabled bool
+}
+
+func (catalog sessionSkillCatalog) allows(id string) bool {
+	return permissionRuleEffect(catalog.policies, "skill.use", id) != permissionDeny
+}
+
+func (routes *configRoutes) sessionSkills(directory string) (sessionSkillCatalog, error) {
+	scope, err := routes.location(directory)
+	if err != nil {
+		return sessionSkillCatalog{}, err
+	}
+	snapshot, err := routes.promptSkillSnapshot(directory, scope)
+	if err != nil {
+		return sessionSkillCatalog{}, err
+	}
+	documents := config.EntryDocuments(*scope.entries.Load())
+	permission, err := loadPermissionConfig(documents)
+	return sessionSkillCatalog{scope, snapshot, permission.policies, mcpSkillFlag(documents)}, err
+}
+
+func (routes *configRoutes) skillInstructions(ctx context.Context, directory string, skill resource.V2Skill, remote mcp.Skill) (string, *promptFieldError) {
+	if remote.ID == "" {
+		return skill.Content, nil
+	}
+	data, err := routes.readMCPSkill(ctx, directory, remote, "SKILL.md")
+	if err != nil {
+		return "", promptSkillLoadError(skill.ID, fmt.Sprintf("Failed to load SKILL.md of skill %s: %s", skill.ID, err))
+	}
+	return fmt.Sprintf("This skill comes from MCP server %q, not from this machine.\n\n%s", remote.ServerName(), data), nil
 }
 
 func (routes *configRoutes) resolvePromptSkillURI(ctx context.Context, directory, reference string, allowed func(string) bool) (mcp.Skill, *promptFieldError) {

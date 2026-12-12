@@ -49,6 +49,7 @@ const (
 	wakeNone promptWake = iota
 	wakeSteer
 	wakeAll
+	wakeSkill
 )
 
 type livePromptSpan struct {
@@ -74,6 +75,10 @@ func newPromptRuntime(parent context.Context, writer sessionWriter, history *tra
 
 func (runtime *promptRuntime) wake(sessionID string) {
 	runtime.schedule(sessionID, wakeAll)
+}
+
+func (runtime *promptRuntime) wakeSkill(sessionID string) {
+	runtime.schedule(sessionID, wakeSkill)
 }
 
 func (runtime *promptRuntime) schedule(sessionID string, mode promptWake) {
@@ -263,7 +268,14 @@ func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run
 	if err != nil {
 		return err
 	}
-	if _, found := nextInboxItem(pending, mode); !found {
+	var standalone bool
+	if mode == wakeSkill {
+		standalone, err = runtime.history.HasUnansweredSkill(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+	}
+	if _, found := nextInboxItem(pending, mode); !found && !standalone {
 		return nil
 	}
 	turn := promptExecution{runtime: runtime, row: row, runState: run}
@@ -276,7 +288,7 @@ func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run
 		session.V2TurnChange{Started: &now}); err != nil {
 		return err
 	}
-	err = turn.run(ctx, mode)
+	err = turn.run(ctx, mode, standalone)
 	if err != nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -303,7 +315,7 @@ func (turn promptExecution) directory() string {
 	return turn.runtime.writer.cwd
 }
 
-func (turn *promptExecution) run(ctx context.Context, mode promptWake) error {
+func (turn *promptExecution) run(ctx context.Context, mode promptWake, standalone bool) error {
 	if err := turn.recoverUnfinished(ctx); err != nil {
 		return err
 	}
@@ -317,9 +329,18 @@ func (turn *promptExecution) run(ctx context.Context, mode promptWake) error {
 	}
 	for ctx.Err() == nil {
 		delivery, err := turn.deliver(ctx, mode, true)
-		if err != nil || delivery == "" {
+		if err != nil {
 			return err
 		}
+		if delivery == "" {
+			if !standalone {
+				return nil
+			}
+			if err := turn.observeContinuationInstructions(ctx); err != nil {
+				return err
+			}
+		}
+		standalone = false
 		batchSize := 1
 		if delivery == inboxSteer {
 			for {
@@ -408,7 +429,7 @@ func nextInboxItem(items []session.InboxItem, mode promptWake) (session.InboxIte
 			return item, true
 		}
 	}
-	if len(items) > 0 && mode == wakeAll {
+	if len(items) > 0 && mode >= wakeAll {
 		return items[0], true
 	}
 	return session.InboxItem{}, false
