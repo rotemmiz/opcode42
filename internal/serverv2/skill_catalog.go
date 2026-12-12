@@ -34,7 +34,7 @@ func (routes *configRoutes) reloadSkills(directory string, scope *configLocation
 		return
 	}
 	var watch configWatchSet
-	skills := resource.LoadLocalV2Skills(directory, entries, func(path string) {
+	skills := resource.LoadV2Skills(directory, entries, builtinSkills(routes.version, entries), func(path string) {
 		if routes.watcher == nil {
 			return
 		}

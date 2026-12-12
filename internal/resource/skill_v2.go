@@ -22,11 +22,14 @@ type V2Skill struct {
 	Content     string  `json:"content"`
 }
 
-// LoadLocalV2Skills reads configured and compatibility skill folders. Watching
-// a directory before reading it lets the caller observe concurrent edits.
-func LoadLocalV2Skills(dir string, entries []config.Entry, observeDirectory func(string)) []V2Skill {
-	skills := []V2Skill{}
-	positions := map[string]int{}
+// LoadV2Skills overlays configured and compatibility folders on the built-in
+// catalog. Observing a directory before reading it covers concurrent edits.
+func LoadV2Skills(dir string, entries []config.Entry, builtins []V2Skill, observeDirectory func(string)) []V2Skill {
+	skills := append([]V2Skill{}, builtins...)
+	positions := make(map[string]int, len(builtins))
+	for i, skill := range skills {
+		positions[skill.ID] = i
+	}
 	for _, root := range v2SkillDirectories(dir, entries) {
 		for _, path := range v2SkillFiles(root, observeDirectory) {
 			skill, ok := readV2Skill(root, path)

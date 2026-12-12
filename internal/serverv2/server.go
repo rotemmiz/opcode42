@@ -248,7 +248,7 @@ func New(opts Options) (*Server, error) {
 		mux.Get("/api/shell/{id}/output", routes.output)
 	}
 	mcpRuntime := newNativeMCP(opts.PromptContext, opts.Cwd, events)
-	configRoutes := newConfigRoutes(opts.Cwd, mcpRuntime)
+	configRoutes := newConfigRoutes(opts.Cwd, opts.Version, mcpRuntime)
 	mcpRuntime.config = configRoutes
 	mux.Get("/api/config", configRoutes.get)
 	mux.Get("/api/config/shell", configRoutes.shells)

@@ -20,6 +20,7 @@ import (
 
 type configRoutes struct {
 	cwd     string
+	version string
 	runtime *nativeMCP
 
 	writer  sync.Mutex
@@ -53,9 +54,9 @@ type configWatchInput struct {
 	children bool
 }
 
-func newConfigRoutes(cwd string, runtime *nativeMCP) *configRoutes {
+func newConfigRoutes(cwd, version string, runtime *nativeMCP) *configRoutes {
 	return &configRoutes{
-		cwd: cwd, runtime: runtime, scopes: make(map[string]*configLocation),
+		cwd: cwd, version: version, runtime: runtime, scopes: make(map[string]*configLocation),
 		inputs: make(map[configWatchInput]int), watches: make(map[string]int), changes: make(chan struct{}, 1), done: make(chan struct{}),
 	}
 }

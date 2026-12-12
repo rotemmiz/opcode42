@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Compare native V2 catalog details and local skills with OpenCode 2.4.5."""
+"""Compare native V2 catalog details and skills with OpenCode 2.4.5."""
 
 import argparse
+import hashlib
 import http.client
 import json
 from pathlib import Path
@@ -61,7 +62,7 @@ def unix_shells(search_path):
     return rows
 
 
-def check_local_skills(port, directory, check):
+def check_skills(port, directory, check):
     def write(path, content):
         file = directory / path
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -90,6 +91,10 @@ def check_local_skills(port, directory, check):
                 check(label, listed, expected, actual=reply)
                 return
             time.sleep(0.08)
+
+    def builtin_rows():
+        return [row for row in request(port, listed, BASIC)["body"]["data"]
+                if row["path"].startswith("skill://")]
 
     def check_file(label, skill_id, file, expected):
         check(label, scoped(f"{SKILL_FILE}/{quote(skill_id, safe='')}/file/{file}", directory), expected)
@@ -120,6 +125,32 @@ def check_local_skills(port, directory, check):
     }, 400))
     check("skill-cold", listed, json_catalog([]))
     wait_for_catalog("skill-defaults", defaults)
+    builtin_ids = ["opencode", "report", "browser"]
+    deadline = time.monotonic() + 8
+    while True:
+        rows = builtin_rows()
+        ids = [row["id"] for row in rows]
+        if ids == builtin_ids or time.monotonic() >= deadline:
+            check("skill-builtin-order", listed, response(builtin_ids), actual=response(ids))
+            break
+        time.sleep(0.08)
+    builtins = []
+    for row in rows:
+        ident, body = row["id"], row["content"]
+        check_file("skill-builtin-file-" + ident, ident, "SKILL.md", file_body(body))
+        if ident == "report":
+            body, heading, snapshot = body.partition("\n\n## Runtime Diagnostics Snapshot\n")
+            version = request(port, "/api/info", BASIC)["body"]["version"]
+            snapshot_lines = snapshot.splitlines()
+            diagnostics = bool(heading) and any(
+                line in snapshot_lines for line in (f"- opencode version: {version}", f"- server version: {version}")
+            ) and all(any(line.startswith(prefix) for line in snapshot_lines)
+                      for prefix in ("- OS: ", "- Terminal: ", "- Shell: "))
+            check("skill-report-runtime-diagnostics", listed, response(True), actual=response(diagnostics))
+        builtins.append({**row, "content": hashlib.sha256(body.encode()).hexdigest()})
+    check_file("skill-release-extra-file", "opencode", "api.md", response({
+        "_tag": "FileNotFoundError", "path": "api.md", "message": "File not found: api.md",
+    }, 404))
     write("opencode.json", json.dumps({"skills": ["extras"]}))
     wait_for_catalog("skill-source-added", [*defaults, manual])
 
@@ -143,6 +174,15 @@ def check_local_skills(port, directory, check):
     check("skill-evicted", "/api/debug/location", {"status": 204, "media_type": None}, actual=evicted)
     check("skill-cold-after-eviction", listed, json_catalog([]))
     wait_for_catalog("skill-rewarmed", [*defaults, alternate])
+    override_path = write(".opencode/skills/opencode/SKILL.md", "Local OpenCode instructions\n")
+    override = skill("opencode", override_path, "Local OpenCode instructions\n")
+    wait_for_catalog("skill-local-overrides-builtin", [override, *defaults, alternate])
+    check_file("skill-overridden-manifest", "opencode", "SKILL.md", file_body(override["content"]))
+    Path(override_path).unlink()
+    wait_for_catalog("skill-local-override-removed", [*defaults, alternate])
+    check("skill-builtin-restored", listed, response(builtin_ids),
+          actual=response([row["id"] for row in builtin_rows()]))
+    return builtins
 
 
 def collect(daemon, state, report):
@@ -304,7 +344,7 @@ def collect(daemon, state, report):
             failures.append("configured shell did not return its fixture exit code")
         skill_directory = state / "skill fixture λ"
         initialize_repository(skill_directory, env)
-        check_local_skills(port, skill_directory, check)
+        report["builtin_skills"] = check_skills(port, skill_directory, check)
 
 
 def main():
@@ -332,6 +372,8 @@ def main():
             except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
                 failures.append(f"{label}: {error}")
             failures.extend(f"{label}: {problem}" for problem in report.get("expectation_failures", []))
+    if (problem := difference(results["candidate"].get("builtin_skills"), results["oracle"].get("builtin_skills"))) is not None:
+        failures.append(f"built-in skill metadata or content differs: {problem}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps({**results, "failures": failures}, ensure_ascii=False, indent=2) + "\n")
     if failures:
