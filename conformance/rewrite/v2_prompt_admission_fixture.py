@@ -18,6 +18,7 @@ from capture_event_filters import read_event
 from capture_v2_crash_restart import closed_stream, event_stream, require
 from restart_process_fixture import available_port, crash_server, restart_environment, restart_server
 from restart_provider_fixture import restart_model
+from v2_bootstrap_fixture import git, initialize_repository
 from v2_daemon import select_daemon
 from v2_mcp_fixture import scoped
 from v2_skill_mcp_fixture import skill_fixture, until
@@ -651,6 +652,136 @@ def wait_path(session):
     return f"/api/experimental/session/{session}/wait"
 
 
+def exercise_moves(daemon, state, report):
+    workspace, destination = state / "source", state / "destination"
+    removed = workspace / "removed"
+    steered, queued = destination / "steered", destination / "queued"
+    idle, child, other, active = (f"ses_move_{name}" for name in ("idle", "child", "other", "active"))
+    port, password = available_port(), secrets.token_urlsafe(24)
+
+    def request(label, method, route, body=None, *, status=200, expected=None, user="opencode"):
+        response = probe(port, method, route, user, body, password=password)
+        report["http"]["move-" + label] = {"method": method, "path": route, "request": body, **response}
+        require(response["status"] == status and response["media_type"] == (None if status == 204 else "application/json"),
+                f"move {label}: unexpected response {response}")
+        if expected is not None:
+            require(response["body"] == expected, f"move {label}: wrong payload {response}")
+        return response.get("body", {}).get("data")
+
+    def location(directory):
+        return {"directory": str(directory)}
+
+    def target(directory):
+        return {"location": location(directory), "projectID": project, "subpath": directory.name}
+
+    def expect_location(label, session, directory, *, moved=False):
+        row = request(label, "GET", f"{API}/{session}")
+        require(row["location"] == location(directory), f"move {label}: wrong directory {row}")
+        if moved:
+            require({key: row.get(key) for key in target(directory)} == target(directory), f"move {label}: wrong project {row}")
+        return row
+
+    with restart_model(state / "model", state / "provider.log", HELD_TEXT) as model:
+        env = restart_environment(state / "home", workspace, daemon.settings, model.config, password)
+        env.update(GIT_AUTHOR_NAME="Move Fixture", GIT_AUTHOR_EMAIL="move@example.invalid",
+                   GIT_COMMITTER_NAME="Move Fixture", GIT_COMMITTER_EMAIL="move@example.invalid")
+        initialize_repository(destination, env)
+        project = git(destination, env, "rev-parse", "HEAD")
+        for directory in (steered, queued, removed):
+            directory.mkdir()
+        (destination / "regular").touch()
+
+        def start(log):
+            return restart_server(daemon.binary, daemon.settings, port, workspace, env, password, state / log)
+
+        with start("moves.log"), event_stream(port, password) as (events, _):
+            for session, directory, parent in ((idle, removed, None), (child, removed, idle),
+                                               (other, removed, idle), (active, workspace, None)):
+                request(f"create-{session}", "POST", API, {"id": session, "title": "Move fixture", "parentID": parent,
+                                                             "location": location(directory)})
+            request("move-child-independently", "POST", path(other, "move"), {"directory": str(queued)}, status=204)
+            for label, route, body, expected in (
+                ("invalid-id", path("bad", "move"), {"directory": str(steered)}, invalid(
+                    'Expected a string starting with "ses"', '["sessionID"]', kind="Params")),
+                ("invalid-delivery", path(idle, "move"), {"directory": str(steered), "delivery": "bad"},
+                 invalid("Expected Session.Inbox.Delivery", '["delivery"]')),
+                ("missing-directory", path(idle, "move"), {"directory": "missing"},
+                 {"_tag": "InvalidRequestError", "message": f"Directory does not exist: {removed / 'missing'}"}),
+                ("regular-file", path(idle, "move"), {"directory": str(destination / 'regular')},
+                 {"_tag": "InvalidRequestError", "message": f"Not a directory: {destination / 'regular'}"}),
+            ):
+                request(label, "POST", route, body, status=400, expected=expected)
+            request("missing-session", "POST", path(MISSING, "move"), {"directory": str(steered)},
+                    status=404, expected=missing(MISSING))
+            request("unauthenticated", "POST", path(idle, "move"), {"directory": str(steered)}, status=401, user=None)
+            pending = request("park-input", "POST", path(idle, "synthetic"),
+                              {"id": "msg_move_parked", "text": "Keep queued", "delivery": "queue", "resume": False})
+            removed.rmdir()
+            request("idle", "POST", path(idle, "move"), {"directory": " ../../destination/steered ", "delivery": "queue"}, status=204)
+            expect_location("idle-destination", idle, steered, moved=True)
+            expect_location("child-destination", child, steered, moved=True)
+            expect_location("independent-child", other, queued, moved=True)
+            require(request("idle-inbox", "GET", path(idle, "inbox")) == [pending] and not model.calls(),
+                    "Idle move changed queued work or woke the model")
+
+            prompt_ids = ["msg_move_held", "msg_move_before", "msg_move_after", "msg_move_queued"]
+            texts = [HELD_TEXT, "Before steering", "After steering", "Queued after the move"]
+            request("held-turn", "POST", path(active, "prompt"), {"id": prompt_ids[0], "text": texts[0]})
+            require(model.blocked.wait(8), "The move fixture provider never held the active turn")
+            request("active-queued", "POST", path(active, "move"), {"directory": str(queued), "delivery": "queue"}, status=204)
+            request("input-before", "POST", path(active, "prompt"), {"id": prompt_ids[1], "text": texts[1], "resume": False})
+            request("active-steered", "POST", path(active, "move"), {"directory": str(steered), "delivery": None}, status=204)
+            request("input-after", "POST", path(active, "prompt"), {"id": prompt_ids[2], "text": texts[2], "resume": False})
+            request("input-queued", "POST", path(active, "prompt"),
+                    {"id": prompt_ids[3], "text": texts[3], "delivery": "queue", "resume": False})
+            controls = [row for row in request("active-inbox", "GET", path(active, "inbox")) if row["type"] == "move"]
+            require([(row["delivery"], row["payload"]) for row in controls] == [("queue", target(queued)), ("steer", target(steered))],
+                    f"Wrong pending move controls {controls}")
+            expect_location("still-at-source", active, workspace)
+            model.release(complete=True)
+
+            trace = report["move_events"] = []
+            for _ in range(256):
+                row = read_event(events)
+                session = row.get("data", {}).get("sessionID")
+                if row["type"] in ("session.moved", "project.updated") or (session == active and row["type"] in {
+                    ENQUEUED, DELIVERED, STARTED, "session.step.started", SUCCEEDED,
+                }):
+                    trace.append(row)
+                if session == active and row["type"] == SUCCEEDED:
+                    break
+            else:
+                raise RuntimeError("The moved turn did not finish")
+            require(any(row["type"] == "project.updated" and row.get("location") == location(queued) and
+                        row["data"]["id"] == project and row["data"]["canonical"] == str(destination) for row in trace),
+                    "The new destination project was not announced")
+            moves = [row for row in trace if row["type"] == "session.moved"]
+            expected_moves = [(other, None, queued), (idle, None, steered), (child, None, steered),
+                              (active, workspace, steered), (active, steered, queued)]
+            require(len(moves) == len(expected_moves), f"Wrong number of move events {moves}")
+            for row, (session, origin, folder) in zip(moves, expected_moves):
+                require(row["data"] == {"sessionID": session, **target(folder)} and
+                        row.get("location") == (location(origin) if origin else None) and
+                        row["durable"] == {"aggregateID": session, "version": 1, "seq": row["durable"]["seq"]},
+                        f"Invalid move event {row}")
+            for moved, control in zip(moves[-2:], reversed(controls)):
+                delivered = trace[trace.index(moved) - 1]
+                require(delivered["type"] == DELIVERED and delivered["data"]["inboxID"] == control["id"] and
+                        delivered["durable"]["seq"] + 1 == moved["durable"]["seq"], f"Move did not settle its durable inbox control {control}")
+            require([row["location"] for row in trace if row["type"] == "session.step.started"] ==
+                    list(map(location, (workspace, workspace, steered, queued))) and
+                    sum(row["type"] == STARTED for row in trace) == 1 and model.calls() == texts,
+                    f"Move changed step order, workspace, or provider inputs {model.calls()}")
+            expect_location("active-destination", active, queued, moved=True)
+            require(request("settled-inbox", "GET", path(active, "inbox")) == [], "Move left pending work")
+        with start("moved-restart.log"):
+            expect_location("restart-destination", active, queued, moved=True)
+            history = request("restart-history", "GET", path(active, "message?order=asc"))
+            require([row["id"] for row in history if row["type"] == "user"] == prompt_ids and
+                    sum(row["type"] == "assistant" for row in history) == 4 and
+                    not any(row["type"] == "move" for row in history), "Move did not preserve the transcript across restart")
+
+
 def wait_checks(request, model):
     request("start-held-turn", "POST", path(SESSION, "prompt"), {"id": "msg_wait_held", "text": HELD_TEXT})
     require(model.blocked.wait(8), "The local provider never held the active turn")
@@ -730,6 +861,8 @@ def main():
             report[label] = daemon.evidence()
             try:
                 exercise(daemon, state / label, report[label], not args.admission_only)
+                if not args.admission_only:
+                    exercise_moves(daemon, state / label / "moves", report[label])
             except (RuntimeError, OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
                 report["failures"].append(f"{label}: {error}")
         args.output.parent.mkdir(parents=True, exist_ok=True)

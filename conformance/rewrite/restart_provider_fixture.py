@@ -53,14 +53,16 @@ class _RestartModel:
         self._calls = []
         self._blocked_prompt = blocked_prompt
         self._claimed = False
+        self._complete = False
 
     def calls(self):
         """Snapshot the last user text of each request in observed order."""
         with self._lock:
             return list(self._calls)
 
-    def release(self):
-        """Drop the held response without forwarding any more frames."""
+    def release(self, *, complete=False):
+        """Release the held response, optionally forwarding its remaining frames."""
+        self._complete = complete
         self._released.set()
 
     def _observe(self, prompt):
@@ -74,6 +76,7 @@ class _RestartModel:
     def _hold(self):
         self.blocked.set()
         self._released.wait()
+        return self._complete
 
 
 @contextmanager
@@ -81,7 +84,7 @@ def restart_model(state, log, blocked_prompt):
     """Proxy the scripted model and hold only the first call with this exact prompt.
 
     All requests are recorded, including repeated calls with the same prompt.
-    Cleanup and release both close the held response without a completion frame.
+    Cleanup and default release close the held response without a completion frame.
     """
     if not isinstance(blocked_prompt, str) or not blocked_prompt:
         raise ValueError("The blocked prompt must be a nonempty string")
@@ -133,17 +136,12 @@ def restart_model(state, log, blocked_prompt):
                         self.send_header("Content-Type", response.headers.get_content_type())
                         self.send_header("Connection", "close")
                         self.end_headers()
-                        if hold and response.headers.get_content_type() == "text/event-stream":
-                            if self._forward_first_text(response):
-                                # The Go provider may already have sent further frames upstream.
-                                # Drop that connection and keep only the downstream response open.
-                                response.close()
-                                connection.close()
-                                model._hold()
-                        else:
-                            while chunk := response.read1(65536):
-                                self.wfile.write(chunk)
-                                self.wfile.flush()
+                        if hold and response.headers.get_content_type() == "text/event-stream" and \
+                                self._forward_first_text(response) and not model._hold():
+                            return
+                        while chunk := response.read1(65536):
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
                 except (OSError, HTTPException):
                     # The daemon may disconnect any active provider request when killed.
                     pass
