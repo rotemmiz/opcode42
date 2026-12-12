@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -110,6 +111,7 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 		"permissionSavedUpdate": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/permissionSavedUpdate"),
 		"shellCreate":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/shellCreate"),
 		"sessionShell":          compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/sessionShell"),
+		"sessionEnvironment":    compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/sessionEnvironment"),
 		"ptyCreate":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/ptyCreate"),
 		"ptyUpdate":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/ptyUpdate"),
 		"persistentPTYCreate":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/persistentPTYCreate"),
@@ -244,6 +246,13 @@ func decodeSessionWriteValue(schema *jsonschema.Schema, value any, path string) 
 				return nil, sessionWriteValidationError(schema, path, err)
 			}
 			return projected, nil
+		}
+		if items, ok := schema.AdditionalProperties.(*jsonschema.Schema); ok && len(schema.Properties) == 0 {
+			for _, key := range slices.Sorted(maps.Keys(value)) {
+				if err := validateSessionWriteValue(items, value[key], writePropertyPath(path, key)); err != nil {
+					return nil, err
+				}
+			}
 		}
 	case []any:
 		if len(value) < len(schema.PrefixItems) && schema.MinItems != nil && len(value) < *schema.MinItems {

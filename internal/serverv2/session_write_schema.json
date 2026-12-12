@@ -3092,6 +3092,22 @@
       "additionalProperties": false,
       "$comment": "id,command"
     },
+    "sessionEnvironment": {
+      "type": "object",
+      "properties": {
+        "variables": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "variables"
+      ],
+      "additionalProperties": false,
+      "$comment": "variables"
+    },
     "ptyCreate": {
       "type": "object",
       "properties": {

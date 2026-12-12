@@ -92,6 +92,7 @@ def generate():
     include("permissionSavedUpdate", request("/api/permission/saved/{id}", "patch"))
     include("shellCreate", request("/api/shell"))
     include("sessionShell", request("/api/session/{sessionID}/shell"))
+    include("sessionEnvironment", request("/api/session/{sessionID}/environment", "put"))
     include("ptyCreate", request("/api/pty"))
     include("ptyUpdate", request("/api/pty/{ptyID}", "put"))
     include("persistentPTYCreate", request("/api/experimental/session/{sessionID}/terminal"))

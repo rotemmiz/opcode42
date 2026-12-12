@@ -22,7 +22,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/v2provider"
 )
 
-const fixtureShellCommand = "printf 'shell output\\n'; printf 'side effect' > result.txt"
+const fixtureShellCommand = "printf '%s\\n' \"$FIXTURE_OUTPUT\"; printf 'side effect' > result.txt"
 
 type permissionShellProvider struct{ permitted bool }
 
@@ -122,6 +122,7 @@ func TestPromptShellWaitsForOwningPermission(t *testing.T) {
 			const route = "/api/session/ses_tool"
 			callPromptAPI(t, server, "POST", "/api/session", `{"id":"ses_tool","title":"shell","permissions":[
 				{"action":"shell","resource":"*","effect":"ask"}]}`, http.StatusOK)
+			callPromptAPI(t, server, "PUT", route+"/environment", `{"variables":{"FIXTURE_OUTPUT":"shell output"}}`, http.StatusNoContent)
 			callPromptAPI(t, server, "POST", route+"/prompt", `{"text":"Run the fixture"}`, http.StatusOK)
 			request := waitForShellPermission(t, server, route)
 			resultPath := filepath.Join(dir, "result.txt")

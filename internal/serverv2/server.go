@@ -242,6 +242,7 @@ func New(opts Options) (*Server, error) {
 		}
 		sessionShell = newSessionShellRoutes(writer, shells, opts.Stopping)
 		mux.Post("/api/session/{sessionID}/shell", sessionShell.execute)
+		mux.Put("/api/session/{sessionID}/environment", sessionShell.setEnvironment)
 		routes := shellRoutes{manager: shells, events: events, cwd: opts.Cwd}
 		mux.Get("/api/shell", routes.list)
 		mux.Post("/api/shell", routes.create)

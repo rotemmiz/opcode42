@@ -327,6 +327,79 @@ def collect_shell_selection(daemon, root, records):
                               'history_count': len(rows), 'pending_count': len(pending)}
 
 
+def collect_environment(daemon, state, records):
+    env = isolated_environment(state)
+    env.update(SHELL='/bin/sh', OPENCODE_CONFIG_CONTENT='{"shell":"/bin/sh"}', FIXTURE_INHERITED='inherited')
+    workspace, *_ = prepare(state, env)
+    second = 'ses_environment_second'
+    endpoint = PATH + '/environment'
+    command = ('printf "%s|%s|%s|%s|%s" "$FIXTURE_VALUE" "$FIXTURE_OLD" '
+               '"$FIXTURE_INHERITED" "$TERM" "$OPENCODE_TERMINAL"')
+
+    def call(method, path, body=None, *, status=200, user=USER, label=None):
+        response = probe(port, method, path, user, body, password=PASSWORD)
+        require(response['status'] == status, f'{label or path}: expected {status}, got {response!r}')
+        if label:
+            records['environment-' + label] = response
+        return response.get('body', {}).get('data')
+
+    def create(session_id):
+        call('POST', '/api/session', {'id': session_id})
+
+    def replace(label, variables, path=endpoint):
+        call('PUT', path, {'variables': variables}, status=204, label=label)
+
+    def assert_output(label, actual, expected):
+        require(actual == expected, f'{label}: got {actual!r}, want {expected!r}')
+        records['environment-' + label] = actual
+
+    def direct(label, expected, path=PATH):
+        call('POST', path + '/shell', {'command': command}, status=204)
+        messages = call('GET', path + '/message?order=asc')
+        assert_output(label, messages[-1]['output']['output'], expected)
+
+    def retained(label, expected, metadata):
+        run = call('POST', '/api/shell', {'command': command, 'metadata': metadata})
+        path = '/api/shell/' + run['id']
+        deadline = time.monotonic() + 5
+        while call('GET', path)['status'] == 'running':
+            require(time.monotonic() < deadline, 'environment command did not finish')
+            time.sleep(.01)
+        assert_output(label, call('GET', path + '/output')['output'], expected)
+
+    with server(daemon, state, workspace, env) as (port, _, _):
+        create(SESSION)
+        create(second)
+        for label, path, body, status, user in (
+            ('invalid-id', '/api/session/bad/environment', {'variables': {}}, 400, USER),
+            ('missing-session', '/api/session/ses_missing/environment', {'variables': {}}, 404, USER),
+            ('missing-map', endpoint, {}, 400, USER),
+            ('invalid-map', endpoint, {'variables': []}, 400, USER),
+            ('invalid-value', endpoint, {'variables': {'A/B': 1}}, 400, USER),
+            ('unauthenticated', endpoint, {'variables': {}}, 401, None),
+        ):
+            call('PUT', path, body, status=status, user=user, label=label)
+        inherited = '||inherited|xterm-256color|1'
+        direct('inherited', inherited)
+        replace('initial', {'FIXTURE_VALUE': 'λ=value', 'FIXTURE_OLD': 'present',
+                            'TERM': 'other', 'OPENCODE_TERMINAL': 'other'})
+        direct('replacement', 'λ=value|present||xterm-256color|1')
+        retained('linked-shell', 'λ=value|present||xterm-256color|1', {'sessionID': SESSION})
+        retained('unlinked-shell', inherited, {})
+        direct('other-session', inherited, '/api/session/' + second)
+        replace('update', {'FIXTURE_VALUE': 'updated'})
+        direct('updated-output', 'updated|||xterm-256color|1')
+        replace('empty', {})
+        direct('empty-output', '|||xterm-256color|1')
+        replace('before-delete', {'FIXTURE_VALUE': 'removed'})
+        call('DELETE', PATH, status=204)
+        create(SESSION)
+        direct('reused-id', inherited)
+        replace('before-restart', {'FIXTURE_VALUE': 'ephemeral'})
+    with server(daemon, state, workspace, env) as (port, _, _):
+        direct('after-restart', inherited)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--oracle', type=Path, required=True)
@@ -349,6 +422,7 @@ def main():
             try:
                 collect(daemon, root / label, records, duplicate)
                 collect_shell_selection(daemon, root / label, records)
+                collect_environment(daemon, root / label / 'environment', records)
             except Exception as error:
                 failures.append(f'{label}: {type(error).__name__}: {error}')
     if 'candidate' in results and not failures:

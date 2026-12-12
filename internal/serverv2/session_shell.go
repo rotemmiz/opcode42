@@ -61,6 +61,28 @@ func newSessionShellRoutes(writer sessionWriter, shells *v2shell.Manager, stoppi
 	return &sessionShellRoutes{writer: writer, shells: shells, stopping: stopping, runs: make(map[*sessionShellRun]struct{})}
 }
 
+func (routes *sessionShellRoutes) setEnvironment(w http.ResponseWriter, r *http.Request) {
+	sessionID, ok := sessionPathID(w, r)
+	if !ok || !acceptJSON(w, r) {
+		return
+	}
+	payload, ok := readV2Payload(w, r, "sessionEnvironment")
+	if !ok {
+		return
+	}
+	values := payload["variables"].(map[string]any)
+	variables := make(map[string]string, len(values))
+	for name, value := range values {
+		variables[name] = value.(string)
+	}
+	defer routes.writer.lockMutations()()
+	_, err := routes.writer.sessions.GetV2(r.Context(), sessionID)
+	if err == nil {
+		routes.shells.SetSessionEnvironment(sessionID, variables)
+	}
+	writeMutationResult(w, r, sessionID, err)
+}
+
 func (routes *sessionShellRoutes) execute(w http.ResponseWriter, r *http.Request) {
 	sessionID, ok := fieldSessionPathID(w, r)
 	if !ok || !acceptJSON(w, r) {

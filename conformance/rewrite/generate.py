@@ -52,7 +52,7 @@ CANDIDATE_FIXTURES = {
         "experimental.persistentPty.handoff experimental.persistentPty.shutdown"
     ),
     "capture_v2_persistent_restart.py": "experimental.persistentPty.connect",
-    "v2_session_shell_fixture.py": "session.shell",
+    "v2_session_shell_fixture.py": "session.shell session.environment",
     "v2_shell_fixture.py": "shell.list shell.create shell.get shell.remove shell.output",
     "v2_session_reads_fixture.py": "session.list session.get session.active",
     "v2_transcript_history_fixture.py": "session.message.list session.message.get",

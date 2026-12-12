@@ -79,14 +79,15 @@ type StartOptions struct {
 // Manager tracks active shells and retains completed command output until
 // explicit removal. The root is dedicated to this daemon's shell output.
 type Manager struct {
-	mu        sync.Mutex
-	output    *os.Root
-	outputDir string
-	processes map[string]*Process
-	onExit    func(string, Info)
-	closed    bool
-	done      chan struct{}
-	closeErr  error
+	mu          sync.Mutex
+	output      *os.Root
+	outputDir   string
+	processes   map[string]*Process
+	environment map[string][]string
+	onExit      func(string, Info)
+	closed      bool
+	done        chan struct{}
+	closeErr    error
 }
 
 // Process is a location-scoped handle. Wait does not change its lifetime.
@@ -130,8 +131,21 @@ func NewManager(outputRoot string, onExit func(location string, info Info)) (*Ma
 	}
 	return &Manager{
 		output: root, outputDir: directory, processes: make(map[string]*Process),
-		onExit: onExit, done: make(chan struct{}),
+		environment: make(map[string][]string),
+		onExit:      onExit, done: make(chan struct{}),
 	}, nil
+}
+
+// SetSessionEnvironment replaces the base environment for future local shells.
+// An empty replacement clears the inherited environment.
+func (m *Manager) SetSessionEnvironment(sessionID string, variables map[string]string) {
+	entries := make([]string, 0, len(variables))
+	for name, value := range variables {
+		entries = append(entries, name+"="+value)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.environment[sessionID] = entries
 }
 
 // Start launches a shell within the selected location. The start observer is
@@ -167,9 +181,6 @@ func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *out
 	}
 	cmd := exec.Command(shell, pty.NativeShellArgs(shell, input.Command)...) //nolint:gosec // the authorized shell command is user-supplied
 	cmd.Dir = cwd
-	if input.SessionID != "" {
-		cmd.Env = append(cmd.Environ(), "OPENCODE_SESSION_ID="+input.SessionID)
-	}
 	if err := configureProcessGroup(cmd); err != nil {
 		return nil, nil, time.Time{}, err
 	}
@@ -181,6 +192,16 @@ func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *out
 	if err := ctx.Err(); err != nil {
 		return nil, nil, time.Time{}, err
 	}
+	environmentSession := input.SessionID
+	if environmentSession == "" {
+		environmentSession, _ = input.Metadata["sessionID"].(string)
+	}
+	if entries, replaced := m.environment[environmentSession]; replaced {
+		cmd.Env = append(cmd.Env, entries...)
+	} else {
+		cmd.Env = cmd.Environ()
+	}
+	cmd.Env = append(cmd.Env, "TERM=xterm-256color", "OPENCODE_TERMINAL=1")
 	shellID := id.Ascending(shellIDPrefix)
 	dir := fmt.Sprintf("%x", sha256.Sum256([]byte(location)))
 	path := filepath.Join(dir, shellID+".out")
@@ -402,6 +423,7 @@ func (m *Manager) RemoveSession(ctx context.Context, sessionID string) error {
 		return nil
 	}
 	m.mu.Lock()
+	delete(m.environment, sessionID)
 	owned := make([]*Process, 0)
 	for _, p := range m.processes {
 		if p.session == sessionID {
