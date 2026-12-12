@@ -14,6 +14,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 
 	"github.com/rotemmiz/opcode42/internal/config"
+	"github.com/rotemmiz/opcode42/internal/pty"
 )
 
 type configRoutes struct {
@@ -83,6 +84,12 @@ func (routes *configRoutes) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, wireConfigEntries(*scope.entries.Load()))
+}
+
+func (routes *configRoutes) shells(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := catalogLocation(w, r, routes.cwd); ok {
+		writeJSON(w, http.StatusOK, pty.NativeShells())
+	}
 }
 
 func (routes *configRoutes) patch(w http.ResponseWriter, r *http.Request) {

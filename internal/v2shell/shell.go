@@ -161,8 +161,11 @@ func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *out
 	if !filepath.IsAbs(cwd) {
 		return nil, nil, time.Time{}, errors.New("shell working directory must be absolute")
 	}
-	shell := pty.PreferredShell(input.Shell)
-	cmd := exec.Command(shell, "-c", input.Command) //nolint:gosec // the authorized shell command is user-supplied
+	shell := input.Shell
+	if shell == "" {
+		shell = pty.ResolveNativeShell("", false)
+	}
+	cmd := exec.Command(shell, pty.NativeShellArgs(shell, input.Command)...) //nolint:gosec // the authorized shell command is user-supplied
 	cmd.Dir = cwd
 	if input.SessionID != "" {
 		cmd.Env = append(cmd.Environ(), "OPENCODE_SESSION_ID="+input.SessionID)

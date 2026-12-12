@@ -205,7 +205,7 @@ func (routes *persistentPTYRoutes) create(w http.ResponseWriter, r *http.Request
 	if body.Size != nil {
 		size = *body.Size
 	}
-	program := resolveSessionCommandShell("")
+	program := pty.ResolveNativeShell("", false)
 	if body.Command != nil {
 		program = *body.Command
 	}

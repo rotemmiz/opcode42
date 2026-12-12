@@ -3,9 +3,11 @@ package serverv2
 import (
 	"maps"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -27,9 +29,48 @@ type catalogRoutes struct {
 }
 
 func (routes catalogRoutes) providers(w http.ResponseWriter, r *http.Request) {
+	id, valid := catalogPathID(w, r, "providerID")
+	if !valid {
+		return
+	}
+	if id != "" {
+		location, directory, ok := routes.location(w, r)
+		if !ok || !validCatalogItemQuery(w, r) {
+			return
+		}
+		documents, err := config.LoadV2Documents(directory)
+		if err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+		permission, err := loadPermissionConfig(documents)
+		if err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+		if permissionRuleEffect(permission.policies, "provider.use", id) == permissionDeny {
+			writeCatalogNotFound(w, "provider", id)
+			return
+		}
+		item := routes.provider.Provider(r.Context(), config.MergeDocuments(documents), id)
+		if item == nil {
+			writeCatalogNotFound(w, "provider", id)
+			return
+		}
+		integration, _ := item["integrationID"].(string)
+		if integration == "" {
+			integration = id
+		}
+		if permissionRuleEffect(permission.policies, "integration.use", integration) == permissionDeny {
+			writeCatalogNotFound(w, "provider", id)
+			return
+		}
+		writeJSON(w, http.StatusOK, scopedCatalog{location, item})
+		return
+	}
 	location, inventory, ok := routes.inventory(w, r)
 	if ok {
-		writeCatalogItems(w, location, inventory.Providers, "provider", chi.URLParam(r, "providerID"))
+		writeJSON(w, http.StatusOK, scopedCatalog{location, inventory.Providers})
 	}
 }
 
@@ -73,8 +114,12 @@ func (routes catalogRoutes) inventory(w http.ResponseWriter, r *http.Request) (s
 }
 
 func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {
+	requested, valid := catalogPathID(w, r, "agentID")
+	if !valid {
+		return
+	}
 	location, directory, ok := routes.location(w, r)
-	if !ok {
+	if !ok || (requested != "" && !validCatalogItemQuery(w, r)) {
 		return
 	}
 	documents, err := config.LoadV2Documents(directory)
@@ -99,6 +144,9 @@ func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {
 	}
 	agents := make([]map[string]any, 0, len(profiles))
 	for _, id := range slices.Sorted(maps.Keys(profiles)) {
+		if requested != "" && requested != id {
+			continue
+		}
 		entry := v2provider.AgentSettings(cfg, id)
 		if entry["disable"] == true || entry["disabled"] == true {
 			continue
@@ -141,7 +189,13 @@ func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {
 		}
 		agents = append(agents, row)
 	}
-	writeCatalogItems(w, location, agents, "agent", chi.URLParam(r, "agentID"))
+	if requested == "" {
+		writeJSON(w, http.StatusOK, scopedCatalog{location, agents})
+	} else if len(agents) != 0 {
+		writeJSON(w, http.StatusOK, scopedCatalog{location, agents[0]})
+	} else {
+		writeCatalogNotFound(w, "agent", requested)
+	}
 }
 
 func (routes catalogRoutes) location(w http.ResponseWriter, r *http.Request) (sessionLocation, string, bool) {
@@ -237,17 +291,24 @@ func configModelRef(value any) any {
 	return ref
 }
 
-func writeCatalogItems(w http.ResponseWriter, location sessionLocation, items []map[string]any, kind, id string) {
-	if id == "" {
-		writeJSON(w, http.StatusOK, scopedCatalog{location, items})
-		return
+func catalogPathID(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
+	value, err := url.PathUnescape(chi.URLParam(r, key))
+	if err != nil || !utf8.ValidString(value) {
+		notFound(w, r)
+		return "", false
 	}
-	for _, item := range items {
-		if item["id"] == id {
-			writeJSON(w, http.StatusOK, scopedCatalog{location, item})
-			return
-		}
+	return value, true
+}
+
+func validCatalogItemQuery(w http.ResponseWriter, r *http.Request) bool {
+	for range formValues(r.URL.RawQuery, "location") {
+		writeJSON(w, http.StatusBadRequest, invalidRequest("Query", "location", "Expected object"))
+		return false
 	}
+	return true
+}
+
+func writeCatalogNotFound(w http.ResponseWriter, kind, id string) {
 	label := strings.ToUpper(kind[:1]) + kind[1:]
 	writeJSON(w, http.StatusNotFound, map[string]string{
 		"_tag": label + "NotFoundError", kind + "ID": id, "message": label + " not found: " + id,

@@ -8,9 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,6 +16,7 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/id"
+	"github.com/rotemmiz/opcode42/internal/pty"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/v2shell"
 )
@@ -112,27 +110,6 @@ func (routes *sessionShellRoutes) execute(w http.ResponseWriter, r *http.Request
 	}
 }
 
-func resolveSessionCommandShell(configured string) string {
-	if configured == "" {
-		configured = os.Getenv("SHELL")
-	}
-	if filepath.IsAbs(configured) {
-		// Stock selects an existing explicit file even if starting it will fail.
-		if info, err := os.Stat(configured); err == nil && info.Mode().IsRegular() {
-			return configured
-		}
-	} else if shell, err := exec.LookPath(configured); err == nil {
-		return shell
-	}
-	if runtime.GOOS == "darwin" {
-		return "/bin/zsh"
-	}
-	if shell, err := exec.LookPath("bash"); err == nil {
-		return shell
-	}
-	return "/bin/sh"
-}
-
 func sessionShellPathID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	sessionID, err := url.PathUnescape(chi.URLParam(r, "sessionID"))
 	if err != nil || !utf8.ValidString(sessionID) {
@@ -184,7 +161,7 @@ func (routes *sessionShellRoutes) admit(ctx context.Context, sessionID string, s
 		return nil, err
 	}
 	preferred, _ := cfg["shell"].(string)
-	shell := resolveSessionCommandShell(preferred)
+	shell := pty.ResolveNativeShell(preferred, false)
 	run := &sessionShellRun{sessionID: sessionID, directory: directory, valid: true, done: make(chan struct{})}
 	var projectionErr error
 	process, err := routes.shells.Start(ctx, v2shell.StartOptions{

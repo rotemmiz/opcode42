@@ -1,9 +1,9 @@
 oracle	operation_id	method	path	owner	scope	declared_responses	declared_auth	oracle_fixtures	candidate_fixtures	opcode_binding
 v2.4.5	agent.list	GET	/api/agent	Tools	standard	200,400,401,404			../../android/e2e/v2_fixture.py	v2-native-opt-in
-v2.4.5	agent.get	GET	/api/agent/{agentID}	Tools	standard	200,400,401,404				v2-listener-pending
+v2.4.5	agent.get	GET	/api/agent/{agentID}	Tools	standard	200,400,401,404			v2_catalog_details_fixture.py	v2-native-opt-in
 v2.4.5	command.list	GET	/api/command	Tools	standard	200,400,401,404			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	config.get	GET	/api/config	Core	standard	200,400,401,404			v2_config_fixture.py	v2-native-opt-in
-v2.4.5	config.shells	GET	/api/config/shell	Core	standard	200,400,401,404				v2-listener-pending
+v2.4.5	config.shells	GET	/api/config/shell	Core	standard	200,400,401,404			v2_catalog_details_fixture.py	v2-native-opt-in
 v2.4.5	credential.list	GET	/api/credential	Providers	standard	200,400,401				v2-listener-pending
 v2.4.5	credential.create	POST	/api/credential	Providers	standard	200,400,401,409				v2-listener-pending
 v2.4.5	credential.remove	DELETE	/api/credential/{credentialID}	Providers	standard	204,400,401				v2-listener-pending
@@ -136,7 +136,7 @@ v2.4.5	plugin.update	POST	/api/plugin/update	Plugins	standard	204,400,401,404,50
 v2.4.5	project.list	GET	/api/project	Workspace	standard	200,400,401			v2_project_catalog_fixture.py	v2-native-opt-in
 v2.4.5	project.update	PATCH	/api/project/{projectID}	Workspace	standard	200,400,401,404				v2-listener-pending
 v2.4.5	provider.list	GET	/api/provider	Providers	standard	200,400,401,404,503			../../android/e2e/v2_fixture.py	v2-native-opt-in
-v2.4.5	provider.get	GET	/api/provider/{providerID}	Providers	standard	200,400,401,404,503				v2-listener-pending
+v2.4.5	provider.get	GET	/api/provider/{providerID}	Providers	standard	200,400,401,404,503			v2_catalog_details_fixture.py	v2-native-opt-in
 v2.4.5	pty.list	GET	/api/pty	Terminal	standard	200,400,401,404			v2_pty_fixture.py	v2-native-opt-in
 v2.4.5	pty.create	POST	/api/pty	Terminal	standard	200,400,401,404,503			v2_pty_fixture.py	v2-native-opt-in
 v2.4.5	pty.remove	DELETE	/api/pty/{ptyID}	Terminal	standard	204,400,401,404			v2_pty_fixture.py	v2-native-opt-in

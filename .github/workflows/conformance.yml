@@ -481,7 +481,7 @@ jobs:
           name: v2-plugin-sdk
           path: ${{ runner.temp }}/v2-plugin-sdk/
           if-no-files-found: ignore
-      - name: Compare V2 MCP and verify the Go full-install workload
+      - name: Compare V2 catalogs and MCP and verify the Go full-install workload
         run: |
           archive="$RUNNER_TEMP/opencode-restart-v2.tar.gz"
           candidate="$RUNNER_TEMP/opcoded-v2-bootstrap"
@@ -493,6 +493,8 @@ jobs:
             --candidate "$candidate" --candidate-config "$settings" --output "$RUNNER_TEMP/v2-mcp-lifecycle.json"
           python3 -B conformance/rewrite/v2_config_fixture.py --oracle "$archive" \
             --candidate "$candidate" --candidate-config "$settings" --output "$RUNNER_TEMP/v2-config.json"
+          python3 -B conformance/rewrite/v2_catalog_details_fixture.py --oracle "$archive" \
+            --candidate "$candidate" --candidate-config "$settings" --output "$RUNNER_TEMP/v2-catalog-details.json"
           python3 -B bench/run_session_events_pilot.py "$candidate" "$RUNNER_TEMP/v2-full-install-go" \
             --full-install-components --candidate-config "$settings"
       - name: Upload Go V2 MCP and full-install evidence
@@ -504,5 +506,6 @@ jobs:
             ${{ runner.temp }}/v2-mcp-paired.json
             ${{ runner.temp }}/v2-mcp-lifecycle.json
             ${{ runner.temp }}/v2-config.json
+            ${{ runner.temp }}/v2-catalog-details.json
             ${{ runner.temp }}/v2-full-install-go/
           if-no-files-found: ignore

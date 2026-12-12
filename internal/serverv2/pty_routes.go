@@ -158,7 +158,7 @@ func (routes *ptyRoutes) create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		configured, _ := cfg["shell"].(string)
-		input.Command = pty.PreferredShell(configured)
+		input.Command = pty.ResolveNativeShell(configured, false)
 	}
 	if input.Cwd == "" {
 		input.Cwd = location.Directory

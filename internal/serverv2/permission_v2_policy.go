@@ -117,6 +117,7 @@ func (cfg permissionConfig) agentRules(name string, configured bool) []permissio
 	split := min(defaultCount, len(agent.rules))
 	rules := append(slices.Clone(agent.rules[:split]), cfg.common...)
 	rules = append(rules, agent.rules[split:]...)
+	rules = append(rules, permissionRule{"browser", "*", permissionDeny}, permissionRule{"skill", "browser", permissionDeny})
 	expandPermissionHome(rules)
 	return rules
 }
@@ -206,8 +207,8 @@ func builtinPermissionAgents() map[string]permissionAgent {
 			permissionRule{"subagent", "*", permissionDeny}), mode: "subagent"},
 		"explore":    {rules: explore, mode: "subagent"},
 		"compaction": {rules: defaults, mode: "primary", hidden: true},
-		"title":      {rules: []permissionRule{{"*", "*", permissionDeny}}, mode: "primary", hidden: true},
-		"summary":    {rules: []permissionRule{{"*", "*", permissionDeny}}, mode: "primary", hidden: true},
+		"title":      {rules: append(defaultPermissionRules(), permissionRule{"*", "*", permissionDeny}), mode: "primary", hidden: true},
+		"summary":    {rules: append(defaultPermissionRules(), permissionRule{"*", "*", permissionDeny}), mode: "primary", hidden: true},
 	}
 }
 

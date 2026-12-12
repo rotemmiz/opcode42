@@ -68,7 +68,7 @@ func (routes shellRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	configuredShell, _ := cfg["shell"].(string)
-	shell := pty.PreferredShell(configuredShell)
+	shell := pty.ResolveNativeShell(configuredShell, false)
 	cwd := resolveLocationPath(directory, input.Cwd)
 	if !filepath.IsAbs(cwd) {
 		writeShellSpawnError(w, input.Command, shell, syscall.ENOENT)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/credstore"
@@ -47,16 +48,9 @@ func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) Inventory 
 			!providerConnected(id, provider, entry, credentials) {
 			continue
 		}
-		pkg := firstNonempty(text(entry["package"]), text(entry["npm"]), provider.NPM, "@opencode/ai/providers/openai-compatible")
-		settings := make(map[string]any)
-		maps.Copy(settings, object(entry["options"]))
-		maps.Copy(settings, object(entry["settings"]))
-		row := map[string]any{"id": id, "name": firstNonempty(text(entry["name"]), provider.Name, id),
-			"package": pkg, "activation": "enabled"}
-		copyCatalogFields(row, entry, "canonical", "integrationID", "activation", "compatibility", "headers", "body")
-		if len(settings) != 0 {
-			row["settings"] = settings
-		}
+		row := providerDefinition(id, configured, metadata, nil)
+		pkg := firstNonempty(text(row["package"]), "@opencode/ai/providers/openai-compatible")
+		settings := object(row["settings"])
 		result.Providers = append(result.Providers, row)
 
 		models := object(entry["models"])
@@ -83,6 +77,137 @@ func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) Inventory 
 		return cmp.Compare(b["time"].(map[string]int64)["released"], a["time"].(map[string]int64)["released"])
 	})
 	return result
+}
+
+// Provider returns the definition by ID even if it requires activation.
+func (r *Resolver) Provider(ctx context.Context, cfg map[string]any, id string) map[string]any {
+	return providerDefinition(id, providerConfigs(cfg), r.loadCatalog(ctx), nil)
+}
+
+func providerDefinition(id string, configured map[string]any, metadata catalog.Catalog, seen map[string]bool) map[string]any {
+	if seen[id] {
+		return nil
+	}
+	entry := object(configured[id])
+	meta, known := metadata[id]
+	row := builtinProviderDefinition(id)
+	if row == nil {
+		if !known && entry == nil {
+			return nil
+		}
+		row = map[string]any{"id": id, "name": firstNonempty(meta.Name, id), "activation": "auto", "package": meta.NPM}
+		if len(meta.Env) != 0 {
+			row["integrationID"] = id
+		}
+		if meta.API != "" {
+			row["settings"] = map[string]any{"baseURL": meta.API}
+		}
+	}
+	if entry == nil {
+		return row
+	}
+	if canonical := text(entry["canonical"]); canonical != "" {
+		if seen == nil {
+			seen = make(map[string]bool)
+		}
+		seen[id] = true
+		if base := providerDefinition(canonical, configured, metadata, seen); base != nil {
+			// Canonical definitions supply transport settings. The alias owns
+			// its public identity and may select its own integration.
+			for _, field := range []string{"name", "package", "settings", "headers", "body", "compatibility"} {
+				if value, ok := base[field]; ok {
+					row[field] = value
+				}
+			}
+		}
+	}
+	row["activation"] = "enabled"
+	copyCatalogFields(row, entry, "canonical", "integrationID", "activation", "compatibility")
+	if name := text(entry["name"]); name != "" {
+		row["name"] = name
+	}
+	if pkg := firstNonempty(text(entry["package"]), text(entry["npm"])); pkg != "" {
+		row["package"] = nativeProviderPackage(pkg)
+	}
+	settings := object(row["settings"])
+	if api := text(entry["api"]); api != "" {
+		settings = mergeProviderObject(settings, map[string]any{"baseURL": api})
+	}
+	settings = mergeProviderObject(mergeProviderObject(settings, object(entry["options"])), object(entry["settings"]))
+	if settings != nil {
+		row["settings"] = settings
+	}
+	if body := mergeProviderObject(object(row["body"]), object(entry["body"])); body != nil {
+		row["body"] = body
+	}
+	if overlay := object(entry["headers"]); overlay != nil {
+		headers := make(map[string]any)
+		maps.Copy(headers, object(row["headers"]))
+		for _, key := range slices.Sorted(maps.Keys(overlay)) {
+			for original := range headers {
+				if strings.EqualFold(original, key) {
+					delete(headers, original)
+				}
+			}
+			headers[key] = overlay[key]
+		}
+		row["headers"] = headers
+	}
+	return row
+}
+
+func mergeProviderObject(base, overlay map[string]any) map[string]any {
+	if overlay == nil {
+		return base
+	}
+	merged := make(map[string]any, len(base)+len(overlay))
+	maps.Copy(merged, base)
+	for key, value := range overlay {
+		left, right := object(base[key]), object(value)
+		if left != nil && right != nil {
+			value = mergeProviderObject(left, right)
+		}
+		merged[key] = value
+	}
+	return merged
+}
+
+func nativeProviderPackage(pkg string) string {
+	if pkg == "@ai-sdk/openai-compatible" {
+		return "@opencode/ai/providers/openai-compatible"
+	}
+	return pkg
+}
+
+func builtinProviderDefinition(id string) map[string]any {
+	var name, pkg, baseURL string
+	switch id {
+	case "anthropic":
+		name, pkg, baseURL = "Anthropic", "anthropic", builtinBaseURL(id)+"/v1"
+	case "openai":
+		name, pkg, baseURL = "OpenAI", "openai/responses", builtinBaseURL(id)
+	case "opencode":
+		name, pkg, baseURL = "OpenCode", "openai-compatible", "https://opencode.ai/inference/openai/v1"
+	case "ollama":
+		name, pkg, baseURL = "Ollama", "openai-compatible", "http://127.0.0.1:11434/v1"
+	default:
+		return nil
+	}
+	settings := map[string]any{"baseURL": baseURL}
+	row := map[string]any{"id": id, "integrationID": id, "name": name, "activation": "auto",
+		"package": "@opencode/ai/providers/" + pkg, "settings": settings}
+	switch id {
+	case "openai":
+		settings["transport"] = "websocket"
+	case "opencode":
+		row["activation"] = "enabled"
+		settings["apiKey"] = "public"
+	case "ollama":
+		row["activation"] = "enabled"
+		delete(row, "integrationID")
+		settings["apiKey"], settings["provider"] = "", "ollama"
+	}
+	return row
 }
 
 func providerConnected(id string, provider catalog.Provider, entry map[string]any, credentials map[string]credstore.Record) bool {

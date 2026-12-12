@@ -104,7 +104,7 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, mes
 		return nil, nil, err
 	}
 	preferred, _ := cfg["shell"].(string)
-	shell := pty.PreferredShell(preferred)
+	shell := pty.ResolveNativeShell(preferred, true)
 	resources, save, external, err := deriveShellPermissions(input.Command, directory, cwd, shell)
 	if err != nil {
 		return nil, nil, shellToolFault("Cannot authorize shell command: %v", err)
