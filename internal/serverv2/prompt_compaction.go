@@ -38,8 +38,22 @@ Summarize what the user and assistant said and did. The next agent receives curr
 
 const compactionReminder = "Return only the summary using the exact headings from the template. Do not call tools."
 
-func (turn promptExecution) executeCompaction(ctx context.Context, work compactionRecord, selectModel promptModelSelector) (*promptFault, error) {
-	if err := turn.summarize(ctx, &work, selectModel); err != nil {
+func (turn *promptExecution) compactBeforeStep(ctx context.Context, selected v2provider.Selection, overflowInput int) (*promptFault, error) {
+	work, err := turn.startAutomaticCompaction(ctx)
+	if err != nil {
+		return nil, err
+	}
+	fault, err := turn.executeCompaction(ctx, work, func(context.Context) (v2provider.Selection, error) {
+		return selected, nil
+	}, overflowInput)
+	if err != nil || fault != nil {
+		return fault, err
+	}
+	return nil, turn.observeContinuationInstructions(ctx)
+}
+
+func (turn promptExecution) executeCompaction(ctx context.Context, work compactionRecord, selectModel promptModelSelector, overflowInput int) (*promptFault, error) {
+	if err := turn.summarize(ctx, &work, selectModel, overflowInput); err != nil {
 		work.Error = new(promptFailure(err))
 	}
 	if ctx.Err() != nil {
@@ -56,7 +70,7 @@ func (turn promptExecution) executeCompaction(ctx context.Context, work compacti
 	return work.Error, ctx.Err()
 }
 
-func (turn promptExecution) summarize(ctx context.Context, work *compactionRecord, selectModel promptModelSelector) error {
+func (turn promptExecution) summarize(ctx context.Context, work *compactionRecord, selectModel promptModelSelector, overflowInput int) error {
 	runtime := turn.runtime
 	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, turn.row.ID,
 		runtime.instructionEnvironment(ctx, turn.row, turn.directory()))
@@ -109,7 +123,7 @@ func (turn promptExecution) summarize(ctx context.Context, work *compactionRecor
 	if preview.Instructions != "" {
 		request.SystemPrompts = append(request.SystemPrompts, preview.Instructions)
 	}
-	text, err := turn.summarizeWindow(ctx, work, selected, request, preview.Window, keepID, prompt, settings["buffer"])
+	text, err := turn.summarizeWindow(ctx, work, selected, request, preview.Window, keepID, prompt, settings["buffer"], overflowInput)
 	if err != nil {
 		return err
 	}

@@ -57,7 +57,7 @@ func CollectCompletion(ctx context.Context, provider Provider, request *Request,
 				completion.HasUsage = true
 			}
 		case EventProviderError:
-			return Completion{}, completionFailure(event)
+			return Completion{}, ProviderFailure(event)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -70,7 +70,8 @@ func CollectCompletion(ctx context.Context, provider Provider, request *Request,
 	return completion, nil
 }
 
-func completionFailure(event Event) ProviderHTTPError {
+// ProviderFailure decodes the status and error envelope from a stream event.
+func ProviderFailure(event Event) ProviderHTTPError {
 	var envelope struct {
 		Error struct {
 			Message string `json:"message"`

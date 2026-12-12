@@ -40,6 +40,7 @@ ANTHROPIC_RESULT = {"text": "Anthropic fixture response.", "cost": 53e-6,
 COMPACTION_SUMMARY = "## Objective\n- Resume the manual compaction fixture."
 COMPACTION_TOOL_PROMPT = "Automatic compaction seed tool continuation."
 COMPACTION_TOOL_RESULT = "Tool result before automatic compaction."
+OVERFLOW_PROMPT = "Primary overflow input "
 
 
 @contextmanager
@@ -61,6 +62,10 @@ def provider(held, release):
             if self.path == "/v1/messages":
                 return self.anthropic_stream(value["model"])
             prompt = message_text(value["messages"][-1])
+            if prompt.startswith(OVERFLOW_PROMPT) or ("<conversation-checkpoint>" in prompt and OVERFLOW_PROMPT + "repeat" in prompt):
+                body = {"error": {"code": "context_length_exceeded", "message": "Maximum context length exceeded",
+                                  "type": "invalid_request_error"}}
+                return self.reply(json.dumps(body).encode(), "application/json", 400)
             if prompt == "Reject this generation.":
                 body = {"error": {"message": "Fixture rejected", "type": "invalid_request_error"}}
                 return self.reply(json.dumps(body).encode(), "application/json", 400)
@@ -78,6 +83,8 @@ def provider(held, release):
                 text = "Summary without a heading."
                 history = "\n".join(message_text(item) for item in value["messages"][:-1])
                 if "Automatic compaction seed" in history and "Automatic compaction seed rejected" not in history:
+                    text = COMPACTION_SUMMARY
+                if "Primary overflow seed" in history:
                     text = COMPACTION_SUMMARY
                 if "Sized compaction " in history:
                     image = any(part.get("type") == "image_url" for item in value["messages"]
@@ -718,6 +725,48 @@ def capture(daemon, state, report):
         if not all(proof.values()):
             failures.append(f"automatic-tool: {proof!r}, events={order!r}")
 
+    def primary_overflow_cases(stream):
+        events = {"session.compaction.started", "session.compaction.ended", "session.step.started",
+                  "session.step.failed", "session.step.ended", "session.execution.succeeded", "session.execution.failed"}
+        for case in ("recover", "repeat", "disabled"):
+            sid = "ses_primary_overflow_" + case
+            directory = workspace / sid
+            directory.mkdir()
+            settings = {"auto": case != "disabled", "background": False}
+            (directory / "opencode.json").write_text(json.dumps({"compaction": settings}))
+            model = {"providerID": "fixture", "id": "sized"}
+            clock = 1_730_000_000_000
+            messages = [
+                {"id": "msg_" + sid + "_user", "type": "user", "text": "Primary overflow seed.", "time": {"created": clock}},
+                {"id": "msg_" + sid + "_reply", "type": "assistant", "agent": "build", "model": model,
+                 "time": {"created": clock, "completed": clock + 1}, "content": [{"type": "text", "text": "Seed reply."}]},
+            ]
+            import_history("primary-overflow-" + case, sid, sid, model, directory, messages)
+            offset = len(model_requests)
+            path = SESSION.format(sid)
+            call("overflow-" + case + "-prompt", "POST", path + "/prompt",
+                 {"id": "msg_overflow_" + case, "text": OVERFLOW_PROMPT + case}, expect=200)
+            call("overflow-" + case + "-wait", "POST", f"/api/experimental/session/{sid}/wait", expect=(204, None))
+            history = data(call("overflow-" + case + "-history", "GET", path + "/message?order=asc", expect=200))
+            trace = [event for event in drain("overflow-" + case, stream) if event.get("data", {}).get("sessionID") == sid]
+            order = [event["type"] for event in trace if event["type"] in events]
+            recent = history[len(messages):]
+            attempts = ["\n".join(message_text(item) for item in request["messages"]) for request in model_requests[offset:]]
+            tail = ["session.step.started", "session.step.ended", "session.execution.succeeded"] if case == "recover" else [
+                "session.step.started", "session.step.failed", "session.execution.failed",
+            ]
+            proof = checks["primary-overflow-" + case] = {
+                "event-order": order == (["session.compaction.started", "session.compaction.ended"] if case != "disabled" else []) + tail,
+                "history": [row["type"] for row in recent] == (
+                    ["user", "compaction", "assistant", "idle"] if case != "disabled" else ["user", "assistant", "idle"]),
+                "one-retry": len(attempts) == (3 if case != "disabled" else 1),
+            }
+            if case != "disabled":
+                proof.update(text_compaction=len(attempts) > 1 and "[User]: Primary overflow seed." in attempts[1] and "<template>" in attempts[1],
+                             replay=len(attempts) == 3 and COMPACTION_SUMMARY in attempts[2] and OVERFLOW_PROMPT + case in attempts[2])
+            if not all(proof.values()):
+                failures.append(f"primary-overflow-{case}: {proof!r}, events={order!r}")
+
     held, release = Event(), Event()
     with provider(held, release) as (config, model_requests):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
@@ -798,6 +847,7 @@ def capture(daemon, state, report):
             sized_compactions()
             automatic_compactions(stream)
             compact_during_tool_turn(stream)
+            primary_overflow_cases(stream)
     report["provider_requests"] = model_requests
 
 

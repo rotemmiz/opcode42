@@ -19,10 +19,14 @@ import (
 )
 
 func (turn promptExecution) summarizeWindow(ctx context.Context, work *compactionRecord, selected v2provider.Selection,
-	request llm.Request, window transcript.ContextWindow, keepID, prompt string, buffer any) (string, error) {
+	request llm.Request, window transcript.ContextWindow, keepID, prompt string, buffer any, overflowInput int) (string, error) {
 	overhead := compactionTokens(prompt) + compactionTokens(compactionReminder)
 	ceiling, summaryRoom := compactionBudget(selected.Model.Limit, buffer)
 	target, fit := ceiling-overhead, max(ceiling, summaryRoom)-overhead
+	if overflowInput > 0 {
+		target = min(ceiling, overflowInput*85/100) - overhead
+		fit = target
+	}
 	full := request.Messages
 	prefix := full
 	if index := slices.IndexFunc(full, func(message llm.ModelMessage) bool {
@@ -41,7 +45,7 @@ func (turn promptExecution) summarizeWindow(ctx context.Context, work *compactio
 	}
 	var transcriptText *summaryTranscript
 	var rejectedSize int
-	round, forceText := 0, false
+	round, forceText := 0, overflowInput > 0
 	for {
 		size := fullSize
 		flat, atPrefix, usedMeasurement := false, len(prefix) == len(full), hasMeasurement && round == 0
@@ -193,12 +197,16 @@ func compactionMessageTokens(messages []llm.ModelMessage) int {
 	return size
 }
 
-func compactionDue(window transcript.ContextWindow, selected v2provider.Selection, request *llm.Request) bool {
+func automaticCompactionEnabled(selected v2provider.Selection) bool {
 	if enabled, configured := selected.Compaction["auto"].(bool); configured && !enabled {
 		return false
 	}
+	return true
+}
+
+func compactionDue(window transcript.ContextWindow, selected v2provider.Selection, request *llm.Request) bool {
 	limit := selected.Model.Limit
-	if limit.Context <= 0 && limit.Input <= 0 {
+	if !automaticCompactionEnabled(selected) || limit.Context <= 0 && limit.Input <= 0 {
 		return false
 	}
 	// A continuation may have just applied a manual compaction. Its new
@@ -208,6 +216,10 @@ func compactionDue(window transcript.ContextWindow, selected v2provider.Selectio
 		return false
 	}
 	ceiling, _ := compactionBudget(limit, selected.Compaction["buffer"])
+	return primaryPromptTokens(window, selected, request) >= ceiling
+}
+
+func primaryPromptTokens(window transcript.ContextWindow, selected v2provider.Selection, request *llm.Request) int {
 	size, _ := measuredCompactionPrompt(window, selected, request.Messages)
 	if size == 0 {
 		size = compactionMessageTokens(request.Messages)
@@ -219,7 +231,7 @@ func compactionDue(window transcript.ContextWindow, selected v2provider.Selectio
 			size += compactionTokens(tool.Name + tool.Description + string(schema))
 		}
 	}
-	return size >= ceiling
+	return size
 }
 
 // The measured size is useful across models from the same provider. The

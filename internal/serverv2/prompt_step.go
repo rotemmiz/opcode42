@@ -34,11 +34,18 @@ func (fault promptFault) Error() string { return fault.Message }
 
 func promptFailure(err error) promptFault {
 	var fault promptFault
+	var failure llm.ProviderHTTPError
 	switch {
 	case errors.As(err, &fault):
 		return fault
 	case errors.Is(err, context.Canceled):
 		return promptFault{Type: "aborted", Message: "Step interrupted"}
+	case errors.As(err, &failure):
+		if _, overflow, _ := compactionSizeError(err); overflow {
+			return promptFault{Type: "provider.invalid-request", Message: failure.Message, Status: failure.Status,
+				Response: &promptFaultResponse{Body: failure.Body}}
+		}
+		return promptFault{Type: "api", Message: failure.Body, Status: failure.Status}
 	default:
 		return promptFault{Type: "unknown", Message: err.Error()}
 	}
@@ -89,6 +96,7 @@ type promptStep struct {
 	toolCalls []promptToolCall
 	checkout  snapshotCheckout
 	mcp       *mcpLocation
+	started   bool
 }
 
 type openPromptSpan struct {
@@ -101,7 +109,7 @@ func (turn *promptExecution) step(ctx context.Context, selectModel promptModelSe
 		if err != nil {
 			return err
 		}
-		continued, err := turn.runStep(ctx, selected, batchSize)
+		continued, err := turn.runStep(ctx, selected, batchSize, true)
 		if !continued || err != nil {
 			return err
 		}
@@ -117,28 +125,19 @@ func (turn *promptExecution) step(ctx context.Context, selectModel promptModelSe
 	}
 }
 
-func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Selection, batchSize int) (bool, error) {
+func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Selection, batchSize int, allowRecovery bool) (bool, error) {
 	step := &promptStep{turn: *turn}
 	window, request, requestErr := step.prepareRequest(ctx, selected, batchSize)
-	if requestErr == nil && compactionDue(window, selected, request) {
-		work, err := turn.startAutomaticCompaction(ctx)
-		if err != nil {
-			return false, err
-		}
-		fault, err := turn.executeCompaction(ctx, work, func(context.Context) (v2provider.Selection, error) {
-			return selected, nil
-		})
+	if allowRecovery && requestErr == nil && compactionDue(window, selected, request) {
+		fault, err := turn.compactBeforeStep(ctx, selected, 0)
 		if err != nil {
 			return false, err
 		}
 		if fault != nil {
 			return false, *fault
 		}
-		if err := turn.observeContinuationInstructions(ctx); err != nil {
-			return false, err
-		}
 		step.turn = *turn
-		_, request, requestErr = step.prepareRequest(ctx, selected, batchSize)
+		window, request, requestErr = step.prepareRequest(ctx, selected, batchSize)
 	}
 	now := time.Now().UnixMilli()
 	model := writeModel{ID: selected.ModelID, ProviderID: selected.ProviderID}
@@ -149,22 +148,23 @@ func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Se
 		ID: id.Ascending(id.Message), Type: "assistant", Time: assistantTurnTime{Created: now},
 		Agent: selected.Agent, Model: model, Content: []assistantSpan{},
 	}
-	fields := map[string]any{"assistantMessageID": step.assistant.ID, "agent": selected.Agent, "model": model, "started": now}
-	step.captureStart(ctx, fields)
-	initial, err := json.Marshal(step.assistant)
-	if err != nil {
-		return false, err
-	}
-	if err := turn.commit(ctx, "session.step.started", turn.directory(), now, fields,
-		session.V2TurnChange{Append: []json.RawMessage{initial}}); err != nil {
-		return false, err
-	}
-
-	err = requestErr
+	err := requestErr
 	if err == nil {
 		err = step.stream(ctx, selected, request)
 	}
 	if err != nil {
+		if allowRecovery && !step.started && ctx.Err() == nil && request != nil && automaticCompactionEnabled(selected) {
+			if _, overflow, _ := compactionSizeError(err); overflow {
+				input := max(1, primaryPromptTokens(window, selected, request))
+				fault, compactErr := turn.compactBeforeStep(ctx, selected, input)
+				if compactErr != nil {
+					return false, compactErr
+				}
+				if fault == nil {
+					return turn.runStep(ctx, selected, batchSize, false)
+				}
+			}
+		}
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
@@ -174,6 +174,28 @@ func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Se
 	}
 	interrupted := step.assistant.Error != nil && step.assistant.Error.Type == "aborted"
 	return (step.assistant.Finish == "tool-calls" || interrupted) && len(step.toolCalls) > 0, nil
+}
+
+// Start the durable assistant only once response output or a terminal
+// outcome needs a row. A rejected request can compact without creating one.
+func (step *promptStep) start(ctx context.Context) error {
+	if step.started {
+		return nil
+	}
+	record := &step.assistant
+	fields := map[string]any{"assistantMessageID": record.ID, "agent": record.Agent, "model": record.Model,
+		"started": record.Time.Created}
+	step.captureStart(ctx, fields)
+	initial, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	if err := step.turn.commit(ctx, "session.step.started", step.turn.directory(), record.Time.Created, fields,
+		session.V2TurnChange{Append: []json.RawMessage{initial}}); err != nil {
+		return err
+	}
+	step.started = true
+	return nil
 }
 
 func (step *promptStep) prepareRequest(ctx context.Context, selected v2provider.Selection, batchSize int) (transcript.ContextWindow, *llm.Request, error) {
@@ -237,7 +259,7 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 		case llm.EventStepFinish:
 			finish, rawFinish, usage, finished = event.Reason, event.RawReason, event.Usage, true
 		case llm.EventProviderError:
-			return promptFault{Type: "api", Message: event.Message, Status: event.StatusCode}
+			return llm.ProviderFailure(event)
 		case llm.EventToolInputStart, llm.EventToolInputDelta, llm.EventToolInputEnd, llm.EventToolCall:
 			if step.turn.runtime.tools == nil {
 				return promptFault{Type: "unknown", Message: "This V2 turn received an unavailable tool call"}
@@ -271,6 +293,9 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 }
 
 func (step *promptStep) firstToken(ctx context.Context) error {
+	if err := step.start(ctx); err != nil {
+		return err
+	}
 	now := time.Now().UnixMilli()
 	if step.assistant.Time.FirstToken == nil {
 		step.assistant.Time.FirstToken = &now
@@ -384,6 +409,9 @@ func (step *promptStep) complete(ctx context.Context, selected v2provider.Select
 }
 
 func (step *promptStep) markStreamed(ctx context.Context) error {
+	if err := step.start(ctx); err != nil {
+		return err
+	}
 	now := time.Now().UnixMilli()
 	step.assistant.Time.Streamed = &now
 	if err := step.project(ctx, "session.step.streamed", now, nil); err != nil {
@@ -394,6 +422,9 @@ func (step *promptStep) markStreamed(ctx context.Context) error {
 }
 
 func (step *promptStep) flushAndFail(ctx context.Context, cause error) error {
+	if err := step.start(ctx); err != nil {
+		return err
+	}
 	if err := step.endSpan(ctx); err != nil {
 		return err
 	}
