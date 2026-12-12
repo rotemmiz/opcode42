@@ -57,7 +57,7 @@ COMPACTION_PLUGIN = Path(__file__).resolve().parent / "fixtures" / "plugin-compa
 
 @contextmanager
 def provider(held, release, summary_started, summary_release):
-    requests = []
+    requests, hook_requests = [], []
     rate_limited = False
 
     class Handler(BaseHTTPRequestHandler):
@@ -66,16 +66,22 @@ def provider(held, release, summary_started, summary_release):
 
         def do_POST(self):
             nonlocal rate_limited
-            if self.path not in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/responses/compact"):
+            path = self.path.replace("/v1/model-hook/", "/v1/", 1)
+            if path not in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/responses/compact"):
                 self.send_error(404)
                 return
             value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(value)
-            if self.path == "/v1/responses/compact":
+            if self.headers.get("x-fixture-kind"):
+                hook_requests.append({"path": self.path, "headers": {
+                    key.lower(): value for key, value in self.headers.items()
+                    if key.lower().startswith(("x-fixture-", "x-opencode-")) or key.lower() in ("x-session-affinity", "x-session-id")
+                }})
+            if path == "/v1/responses/compact":
                 return self.responses_compact(value)
-            if self.path == "/v1/responses":
+            if path == "/v1/responses":
                 return self.responses_stream(value)
-            if self.path == "/v1/messages":
+            if path == "/v1/messages":
                 return self.anthropic_stream(value["model"])
             prompt = message_text(value["messages"][-1])
             if prompt.startswith(OVERFLOW_PROMPT) or ("<conversation-checkpoint>" in prompt and OVERFLOW_PROMPT + "repeat" in prompt):
@@ -275,7 +281,7 @@ def provider(held, release, summary_started, summary_release):
                 "models": {"grok-4-1-fast": {**responses, "name": "xAI endpoint fixture",
                                             "capabilities": {"tools": True, "input": ["text", "image", "pdf"], "output": ["text"]}}},
             }
-            yield config, requests
+            yield config, requests, hook_requests
         finally:
             release.set()
             summary_release.set()
@@ -1205,11 +1211,67 @@ def capture(daemon, state, report):
         }
         if not all(proof.values()):
             failures.append(f"compaction-hook-background: {proof!r}")
+        return location
+
+    def model_request_cases(location):
+        models = (
+            ("chat", "fixture", "alternate", "chat/completions"),
+            ("messages", "fixture-anthropic", "fixture-messages", "messages"),
+            ("responses", "fixture-responses", "gpt-5.4-mini", "responses"),
+            ("endpoint", "fixture-xai", "grok-4-1-fast", "responses"),
+        )
+        for case, provider_id, model_id, route in models:
+            sid = "ses_model_request_" + case
+            path = SESSION.format(sid)
+            model = {"providerID": provider_id, "id": model_id}
+            seed = {"id": "msg_model_request_seed_" + case, "type": "user", "text": "Model request hook seed.",
+                    "time": {"created": 1_730_000_000_000}}
+            import_history("model-request-" + case, sid, sid, model, location, [seed])
+            proof = checks["model-request-" + case] = {}
+
+            def observed(offset, kind, expected_route, *, session_id=sid, count=1):
+                seen = hook_requests[offset:]
+                return len(seen) == count and all(
+                    row["path"] == "/v1/model-hook/" + expected_route and
+                    row["headers"].get("x-fixture-kind") == kind and
+                    row["headers"].get("x-fixture-model") == f"{provider_id}/{model_id}" and
+                    bool(row["headers"].get("x-fixture-agent")) and row["headers"].get("x-fixture-base") == "/v1" and
+                    row["headers"].get("x-opencode-session-id") == session_id and row["headers"].get("x-session-affinity") == sid and
+                    row["headers"].get("x-fixture-scoped") == ("chat" if case == "chat" else None) and
+                    "x-session-id" not in row["headers"] for row in seen
+                )
+
+            offset = len(hook_requests)
+            call(case + "-model-hook-generate", "POST", path + "/generate", {"prompt": "Generate through the model hook."}, expect=200)
+            proof["generate"] = observed(offset, "generate", route)
+            if case == "chat":
+                offset = len(hook_requests)
+                call("model-hook-primary-prompt", "POST", path + "/prompt", {"text": "Prompt through the model hook."}, expect=200)
+                call("model-hook-primary-wait", "POST", f"/api/experimental/session/{sid}/wait", expect=(204, None))
+                proof["primary"] = observed(offset, "primary", route)
+            if case != "messages":
+                offset = len(hook_requests)
+                mid = "msg_model_request_compact_" + case
+                call(case + "-model-hook-compact-receipt", "POST", path + "/compact", {"id": mid}, expect=200)
+                call(case + "-model-hook-compact-wait", "POST", f"/api/experimental/session/{sid}/wait", expect=(204, None))
+                history = data(call(case + "-model-hook-compact-history", "GET", path + "/message?order=asc", expect=200))
+                proof["compact"] = any(row["id"] == mid and row["status"] == "completed" for row in history) and observed(
+                    offset, "compaction", "responses/compact" if case == "endpoint" else route, count=2 if case == "chat" else 1)
+                if case == "chat":
+                    proof["retry"] = len({row["headers"].get("x-fixture-request") for row in hook_requests[offset:]}) == 1
+                    child = data(call("model-hook-fork-detail", "POST", path + "/fork", {}, expect=200))["id"]
+                    fork_offset = len(hook_requests)
+                    call("model-hook-fork-generate-detail", "POST", SESSION.format(child) + "/generate",
+                         {"prompt": "Generate in a fork."}, expect=200)
+                    proof["fork-affinity"] = observed(fork_offset, "generate", route, session_id=child)
+            if not all(proof.values()):
+                failures.append(f"model-request-{case}: {proof!r}")
 
     held, release, summary_started, summary_release = Event(), Event(), Event(), Event()
-    with provider(held, release, summary_started, summary_release) as (config, model_requests):
+    with provider(held, release, summary_started, summary_release) as (config, model_requests, hook_requests):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
         report["provider_requests"] = model_requests
+        report["model_request_hooks"] = hook_requests
         with server(daemon, state, workspace, env) as (port, _pid, _ready), ExitStack() as stack:
             stream = Stream(stack, port, "instruction fixture")
             frames.append(stream.frames)
@@ -1291,7 +1353,7 @@ def capture(daemon, state, report):
             native_checkpoint_cases(stream)
             endpoint_ciphertext = endpoint_compaction_cases()
             background_compaction_cases(stream)
-            plugin_compaction_cases(stream)
+            model_request_cases(plugin_compaction_cases(stream))
         with server(daemon, state, workspace, env) as (port, _pid, _ready):
             call("endpoint-restart-generate", "POST", SESSION.format(ENDPOINT_SESSION) + "/generate",
                  {"prompt": "Continue from the stored endpoint checkpoint."}, expect=200)
