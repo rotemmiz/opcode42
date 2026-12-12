@@ -255,9 +255,7 @@ func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
 	}
 	skill, found := skills.skill(id)
 	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]string{
-			"_tag": "SkillNotFoundError", "skill": id, "message": "Skill not found: " + id,
-		})
+		writeSkillNotFound(w, id)
 		return
 	}
 	var data []byte
@@ -282,6 +280,12 @@ func (routes *configRoutes) skillFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	_, _ = w.Write(data)
+}
+
+func writeSkillNotFound(w http.ResponseWriter, id string) {
+	writeJSON(w, http.StatusNotFound, map[string]string{
+		"_tag": "SkillNotFoundError", "skill": id, "message": "Skill not found: " + id,
+	})
 }
 
 func (routes *configRoutes) readMCPSkill(ctx context.Context, directory string, skill mcp.Skill, file string) ([]byte, error) {

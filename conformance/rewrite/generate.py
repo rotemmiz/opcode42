@@ -75,7 +75,7 @@ CANDIDATE_FIXTURES = {
     "v2_event_bootstrap_fixture.py": "event.subscribe session.update session.remove",
     "v2_prompt_admission_fixture.py": (
         "session.prompt session.inbox.list session.inbox.update session.inbox.cancel "
-        "session.interrupt experimental.session.wait"
+        "session.interrupt experimental.session.wait experimental.session.skill"
     ),
 }
 

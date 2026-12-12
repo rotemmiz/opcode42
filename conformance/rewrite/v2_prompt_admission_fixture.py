@@ -28,6 +28,10 @@ SESSION = "ses_inbox_fixture"
 OTHER = "ses_inbox_fixture_other"
 MISSING = "ses_inbox_fixture_missing"
 IMPORTED = "ses_inbox_fixture_imported"
+SKILL_SESSION = "ses_standalone_skill"
+SKILL_ID = "prompt-fixture"
+SKILL_TEXT = "\n# Local skill\n"
+SKILL_ACTIVATED = "session.skill.activated"
 ENQUEUED = "session.inbox.enqueued"
 CHANGED = "session.inbox.delivery.changed"
 CANCELLED = "session.inbox.cancelled"
@@ -278,7 +282,9 @@ def exercise(daemon, state, report, wake):
                         event(CHANGED, SESSION, default["id"], delivery="queue"), event(CANCELLED, SESSION, default["id"]),
                         enqueued(reclaimed), event(CANCELLED, OTHER, default["id"])]
             check_events(events, first_ready, "before_crash_events", expected)
-            last_id = report["before_crash_events"][-1]["id"]
+            activation, skill_message = check_skill_activation(request, events, inbox, workspace, model)
+            report["standalone_skill_event"] = activation
+            last_id = activation["id"]
             crash_server(first, port)
             report["closed_stream_bytes"] = closed_stream(events)
 
@@ -288,6 +294,9 @@ def exercise(daemon, state, report, wake):
             inbox("after-crash-primary-inbox", SESSION, [queue])
             inbox("after-crash-secondary-inbox", OTHER, [rich, attachment, generated, null_id])
             dormant("after-crash", model)
+            request("standalone-skill-message-after-crash", "GET", path(SKILL_SESSION, "message/" + skill_message["id"]),
+                    expected={"data": skill_message})
+            inbox("standalone-skill-inbox-after-crash", SKILL_SESSION, [])
             require(retry("after-crash-same-id-retry", queue) == queue, "Pending receipt changed after restart")
             prompt_conflict("after-crash-cross-session-conflict", OTHER, queue["id"])
             previous = prompt("after-crash-reuse-cancelled-id", OTHER, {"id": default["id"], "text": "New input after crash"})
@@ -321,7 +330,98 @@ def exercise(daemon, state, report, wake):
                 require(model.calls() == [queue["payload"]["text"], HELD_TEXT],
                         f"Wait changed provider activity: {model.calls()}")
             check_skill_attachments(request, prompt, inbox, retry, workspace, local_skill, behavior, trace)
+            check_skill_activation_mcp(request, behavior)
+            if wake:
+                check_skill_resume(request, prompt, inbox, model, skill_message)
             report["provider_calls"] = model.calls()
+
+
+def skill_path(session=SKILL_SESSION):
+    return f"/api/experimental/session/{session}/skill"
+
+
+def check_skill_activation(request, events, inbox, workspace, model):
+    skill = {"id": SKILL_ID, "resume": False}
+    request("anonymous-skill-activation", "POST", skill_path(), skill, user=None, status=401,
+            expected={"_tag": "UnauthorizedError", "message": "Authentication required"})
+    request("invalid-skill-session-id", "POST", skill_path("invalid"), skill, status=400,
+            expected={"_tag": "InvalidRequestError", "message": "Invalid session ID", "field": "sessionID"})
+    request("skill-session-not-found", "POST", skill_path(MISSING), {}, status=404, expected=missing(MISSING))
+    session = {"title": "Standalone skill fixture", "location": {"directory": str(workspace)}}
+    initial = request("create-standalone-skill-session", "POST", API, {**session, "id": SKILL_SESSION})["data"]
+    for label, payload, field, message in (
+        ("skill-id-missing", {}, "id", "Missing key"),
+        ("skill-id-invalid", {"id": 7}, "id", "Expected Skill.ID"),
+        ("skill-resume-invalid", {"id": SKILL_ID, "resume": "false"}, "resume", "Expected boolean | null"),
+    ):
+        request(label, "POST", skill_path(), payload, status=400, expected=invalid(message, f'["{field}"]'))
+    closed = "ses_standalone_skill_closed"
+    request("create-closed-skill-session", "POST", API, {**session, "id": closed, "metadata": {
+        "codemodeAgent": {"childID": closed, "structured": False, "closed": True},
+    }})
+    request("activate-skill-in-closed-session", "POST", skill_path(closed), skill, status=409,
+            expected=conflict("Session is closed and read-only", closed))
+    for label, ident in (
+        ("unknown-standalone-skill", "absent-skill"),
+        ("standalone-skill-denied", "blocked-skill"),
+        ("standalone-skill-uri-uses-exact-id", "team:skill://fixture/deploy/SKILL.md"),
+    ):
+        request(label, "POST", skill_path(), {**skill, "id": ident}, status=404,
+                expected={"_tag": "SkillNotFoundError", "skill": ident, "message": f"Skill not found: {ident}"})
+    request("standalone-validation-left-history-empty", "GET", path(SKILL_SESSION, "message?order=asc"),
+            expected={"data": [], "cursor": {"previous": None, "next": None}})
+    request("activate-standalone-skill-dormant", "POST", skill_path(), skill, status=204)
+    for _ in range(32):
+        activation = read_event(events)
+        if activation["type"] == SKILL_ACTIVATED:
+            break
+    else:
+        raise RuntimeError("Standalone skill event did not arrive")
+    require(activation["id"].startswith("evt_") and type(activation["created"]) is int and
+            activation["durable"] == {"aggregateID": SKILL_SESSION, "seq": 1, "version": 1} and
+            activation["location"] == {"directory": str(workspace)} and
+            activation["data"] == {"sessionID": SKILL_SESSION, "id": SKILL_ID, "name": "Fixture Display", "text": SKILL_TEXT},
+            f"Unexpected standalone skill event {activation}")
+    record = {"id": "msg_" + activation["id"].removeprefix("evt_"), "time": {"created": activation["created"]},
+              "type": "skill", "skill": SKILL_ID, "name": "Fixture Display", "text": SKILL_TEXT}
+    request("standalone-skill-message", "GET", path(SKILL_SESSION, "message/" + record["id"]), expected={"data": record})
+    request("standalone-skill-session-clock", "GET", f"{API}/{SKILL_SESSION}", expected={"data": initial})
+    inbox("standalone-skill-bypasses-inbox", SKILL_SESSION, [])
+    require(not model.calls(), "Dormant standalone skill unexpectedly started a model call")
+    return activation, record
+
+
+def check_skill_activation_mcp(request, behavior):
+    ident = "team:billing.deploy"
+    state = {"publish": 1, "catalog": "duplicates"}
+    behavior.write_text(json.dumps({**state, "SKILL.md": "unavailable"}))
+    request("standalone-mcp-skill-read-error", "POST", skill_path(), {"id": ident, "resume": False}, status=502,
+            expected={"_tag": "SkillLoadError", "skill": ident,
+                      "message": f"Failed to load SKILL.md of skill {ident}: Fixture resource unavailable"})
+    behavior.write_text(json.dumps(state))
+    request("activate-standalone-mcp-skill", "POST", skill_path(), {"id": ident, "resume": False}, status=204)
+    rows = request("standalone-mcp-skill-history", "GET", path(SKILL_SESSION, "message?order=asc"))["data"]
+    require([row["skill"] for row in rows] == [SKILL_ID, ident] and rows[1]["name"] == ident and
+            rows[1]["text"] == 'This skill comes from MCP server "team", not from this machine.\n\n# Deploy\n',
+            f"Unexpected standalone MCP skill projection {rows}")
+
+
+def check_skill_resume(request, prompt, inbox, model, original):
+    previous = model.calls()
+    request("resume-from-skill-without-pending-input", "POST", skill_path(), {"id": SKILL_ID}, status=204)
+    request("wait-for-standalone-skill-turn", "POST", wait_path(SKILL_SESSION), status=204)
+    require(model.calls() == previous + [SKILL_TEXT], f"Standalone skill model input changed {model.calls()}")
+    rows = request("standalone-skill-turn-history", "GET", path(SKILL_SESSION, "message?order=asc"))["data"]
+    require(rows[0] == original and [row["type"] for row in rows] == ["skill", "skill", "skill", "assistant", "idle"]
+            and rows[-2]["finish"] == "stop" and rows[-1]["outcome"] == "succeeded", f"Unexpected skill turn {rows}")
+    inbox("standalone-skill-resume-with-empty-inbox", SKILL_SESSION, [])
+    queued = prompt("queue-before-standalone-skill", SKILL_SESSION, {
+        "id": "msg_before_skill_resume", "text": "Deliver this pending prompt.", "delivery": "queue",
+    }, delivery="queue")
+    request("null-resume-delivers-pending-input", "POST", skill_path(), {"id": SKILL_ID, "resume": None}, status=204)
+    request("wait-for-skill-with-pending-input", "POST", wait_path(SKILL_SESSION), status=204)
+    require(model.calls() == previous + [SKILL_TEXT, queued["payload"]["text"]], "Skill resume did not deliver pending input")
+    inbox("standalone-skill-drains-pending-inbox", SKILL_SESSION, [])
 
 
 def check_skill_attachments(request, prompt, inbox, retry, workspace, local_skill, behavior, trace):

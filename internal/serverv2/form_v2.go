@@ -403,10 +403,7 @@ func (forms *v2Forms) sessionScope(w http.ResponseWriter, r *http.Request) (form
 	case sessionID == formGlobalSession:
 		scope.directory = normalizeRequestedDirectory(requestDirectory(r, forms.writer.cwd))
 	case !validSessionID(sessionID):
-		writeJSON(w, http.StatusBadRequest, struct {
-			apiError
-			Field string `json:"field"`
-		}{apiError{Tag: "InvalidRequestError", Message: "Invalid session ID"}, "sessionID"})
+		writeInvalidSessionID(w)
 		return scope, false
 	default:
 		owner, err := forms.writer.sessions.GetV2(r.Context(), sessionID)

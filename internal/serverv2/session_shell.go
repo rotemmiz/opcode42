@@ -6,13 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
-	"unicode/utf8"
-
-	"github.com/go-chi/chi/v5"
 
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/id"
@@ -66,7 +62,7 @@ func newSessionShellRoutes(writer sessionWriter, shells *v2shell.Manager, stoppi
 }
 
 func (routes *sessionShellRoutes) execute(w http.ResponseWriter, r *http.Request) {
-	sessionID, ok := sessionShellPathID(w, r)
+	sessionID, ok := fieldSessionPathID(w, r)
 	if !ok || !acceptJSON(w, r) {
 		return
 	}
@@ -108,22 +104,6 @@ func (routes *sessionShellRoutes) execute(w http.ResponseWriter, r *http.Request
 	case <-routes.stopping:
 		writeShellUnavailable(w, "Session shell service is stopping")
 	}
-}
-
-func sessionShellPathID(w http.ResponseWriter, r *http.Request) (string, bool) {
-	sessionID, err := url.PathUnescape(chi.URLParam(r, "sessionID"))
-	if err != nil || !utf8.ValidString(sessionID) {
-		notFound(w, r)
-		return "", false
-	}
-	if !validSessionID(sessionID) {
-		writeJSON(w, http.StatusBadRequest, struct {
-			apiError
-			Field string `json:"field"`
-		}{apiError{Tag: "InvalidRequestError", Message: "Invalid session ID"}, "sessionID"})
-		return "", false
-	}
-	return sessionID, true
 }
 
 func (routes *sessionShellRoutes) admit(ctx context.Context, sessionID string, supplied *string, command string) (*sessionShellRun, error) {

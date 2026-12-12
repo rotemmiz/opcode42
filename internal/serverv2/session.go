@@ -170,6 +170,26 @@ func sessionPathID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return id, true
 }
 
+func fieldSessionPathID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id, err := url.PathUnescape(chi.URLParam(r, "sessionID"))
+	if err != nil || !utf8.ValidString(id) {
+		notFound(w, r)
+		return "", false
+	}
+	if !validSessionID(id) {
+		writeInvalidSessionID(w)
+		return "", false
+	}
+	return id, true
+}
+
+func writeInvalidSessionID(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, struct {
+		apiError
+		Field string `json:"field"`
+	}{apiError{Tag: "InvalidRequestError", Message: "Invalid session ID"}, "sessionID"})
+}
+
 func writeSessionNotFound(w http.ResponseWriter, id string) {
 	writeJSON(w, http.StatusNotFound, struct {
 		apiError

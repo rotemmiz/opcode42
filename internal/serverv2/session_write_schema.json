@@ -2148,6 +2148,29 @@
       "additionalProperties": false,
       "$comment": "id,text,files,agents,skills,metadata,delivery,resume"
     },
+    "sessionSkill": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Skill.ID"
+        },
+        "resume": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false,
+      "$comment": "id,resume"
+    },
     "revertStage": {
       "type": "object",
       "properties": {

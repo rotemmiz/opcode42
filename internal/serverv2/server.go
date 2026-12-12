@@ -280,7 +280,7 @@ func New(opts Options) (*Server, error) {
 	}
 	plugins := &pluginRoutes{host: opts.Plugins, cwd: opts.Cwd, config: configRoutes}
 	configRoutes.plugins = plugins
-	inbox := promptInbox{writer: writer, wake: prompts.wake, plugins: plugins}
+	inbox := promptInbox{writer: writer, wake: prompts.wake, wakeSkill: prompts.wakeSkill, plugins: plugins}
 	plugins.inbox = inbox
 	plugins.events = events
 	worktrees.plugins = plugins
@@ -303,6 +303,7 @@ func New(opts Options) (*Server, error) {
 	mux.Delete("/api/session/{sessionID}/inbox/{inboxID}", inbox.cancel)
 	mux.Post("/api/session/{sessionID}/interrupt", prompts.interrupt)
 	mux.Post("/api/experimental/session/{sessionID}/wait", prompts.waitSession)
+	mux.Post("/api/experimental/session/{sessionID}/skill", inbox.activateSkill)
 	mux.Get("/api/form", forms.listGlobalForms)
 	mux.Get("/api/session/{sessionID}/form", forms.listForms)
 	mux.Post("/api/session/{sessionID}/form", forms.createForm)

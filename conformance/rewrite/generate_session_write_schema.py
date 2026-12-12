@@ -77,6 +77,7 @@ def generate():
     include("viewSession", request("/api/session/{sessionID}/view"))
     include("command", request("/api/session/{sessionID}/command"))
     include("prompt", request("/api/session/{sessionID}/prompt"))
+    include("sessionSkill", request("/api/experimental/session/{sessionID}/skill"))
     include("revertStage", request("/api/session/{sessionID}/revert/stage"))
     include("worktreeCreate", request("/api/worktree"))
     include("worktreeRemove", request("/api/worktree", "delete"))
