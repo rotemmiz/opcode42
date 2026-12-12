@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import time
 from urllib.parse import quote
 
@@ -37,10 +37,11 @@ GENERATION_RESULT = {"text": "Buffered fixture response.", "cost": 57e-6,
                      "tokens": {"input": 9, "output": 7, "reasoning": 2, "cache": {"read": 3, "write": 0}}}
 ANTHROPIC_RESULT = {"text": "Anthropic fixture response.", "cost": 53e-6,
                     "tokens": {"input": 9, "output": 7, "reasoning": 0, "cache": {"read": 3, "write": 2}}}
+COMPACTION_SUMMARY = "## Objective\n- Resume the manual compaction fixture."
 
 
 @contextmanager
-def provider():
+def provider(held, release):
     requests = []
     rate_limited = False
 
@@ -67,6 +68,14 @@ def provider():
                 return self.reply(json.dumps(body).encode(), "application/json", 429)
             generated = prompt in ("Generate from initial instructions.", "Retry this generation.")
             text = GENERATION_RESULT["text"] if generated else "Fixture response."
+            if prompt == "Hold before compaction.":
+                held.set()
+                if not release.wait(10):
+                    return self.reply(b"Compaction fixture timed out", "text/plain", 500)
+            if "<template>" in prompt:
+                text = "Summary without a heading."
+            elif len(value["messages"]) > 1 and "<template>" in message_text(value["messages"][-2]):
+                text = COMPACTION_SUMMARY
             common = {"id": "chatcmpl-fixture", "created": 1, "model": value["model"], "object": "chat.completion.chunk"}
             chunks = [
                 [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}],
@@ -128,6 +137,7 @@ def provider():
             }
             yield config, requests
         finally:
+            release.set()
             listener.shutdown()
             worker.join(timeout=5)
 
@@ -442,7 +452,86 @@ def capture(daemon, state, report):
         call("checkpoint-wait", "POST", f"/api/experimental/session/{sid}/wait", expect=(204, None))
         verify("checkpoint-prompt", model_requests[-1])
 
-    with provider() as (config, model_requests):
+    def compact_cases(stream):
+        sid = "ses_manual_compaction_fixture"
+        create(sid)
+        path = SESSION.format(sid)
+        wait_path = f"/api/experimental/session/{sid}/wait"
+        history_path = path + "/message?order=asc"
+        previous = len(model_requests)
+        empty_id, summary_id = "msg_compaction_empty", "msg_compaction_summary"
+        call("compact-empty-receipt", "POST", path + "/compact", {"id": empty_id}, expect=200)
+        call("compact-empty-wait", "POST", wait_path, expect=(204, None))
+        empty_history = data(call("compact-empty-history", "GET", history_path, expect=200))
+        empty_row = next(row for row in empty_history if row["id"] == empty_id)
+        empty_error = {"type": "compaction.unavailable", "message": "Nothing to compact yet"}
+        checks["compact-empty"] = {
+            "checkpoint": empty_row["status"] == "failed" and empty_row["error"] == empty_error and "summary" not in empty_row,
+            "no-provider-request": len(model_requests) == previous,
+        }
+        call("compact-id-conflict", "POST", path + "/compact", {"id": empty_id}, expect=(409, {
+            "_tag": "ConflictError", "message": "Compaction input ID conflicts with an existing durable record: " + empty_id,
+            "resource": empty_id,
+        }))
+
+        first_id, held_id = "msg_compaction_first", "msg_compaction_held"
+        put("compact-initial-entry", "compaction", "Initial manual compaction instructions.", sid=sid)
+        call("compact-first-prompt", "POST", path + "/prompt", {"id": first_id, "text": "Earlier exercise."}, expect=200)
+        call("compact-first-wait", "POST", wait_path, expect=(204, None))
+        call("compact-held-prompt", "POST", path + "/prompt", {"id": held_id, "text": "Hold before compaction."}, expect=200)
+        if not held.wait(8):
+            raise ValueError("the regular provider request did not start")
+        try:
+            put("compact-pending-entry", "compaction", "Pending manual compaction instructions.", sid=sid)
+            receipt = data(call("compact-pending-receipt", "POST", path + "/compact",
+                                {"id": summary_id, "delivery": "queue"}, expect=200))
+            different = data(call("compact-coalesced-receipt", "POST", path + "/compact",
+                                  {"id": "msg_compaction_other"}, expect=200))
+            pending = data(call("compact-inbox-receipt", "GET", path + "/inbox", expect=200))
+        finally:
+            release.set()
+        call("compact-completed-wait", "POST", wait_path, expect=(204, None))
+        items = data(call("compact-completed-history", "GET", history_path, expect=200))
+        checkpoint = next(row for row in items if row["id"] == summary_id)
+        window = data(call("compact-context", "GET", path + "/context", expect=200))
+        events = [event for event in drain("compaction", stream) if event.get("data", {}).get("sessionID") == sid]
+        start, = [event for event in events if event["type"] == "session.compaction.started" and event["data"]["inputID"] == summary_id]
+        end, = [event for event in events if event["type"] == "session.compaction.ended"]
+        event_types = [event["type"] for event in events if event["created"] >= start["created"]]
+        requests = model_requests[previous:]
+        call("compact-followup-prompt", "POST", path + "/prompt",
+             {"id": "msg_compaction_followup", "text": "Continue from the checkpoint."}, expect=200)
+        call("compact-followup-wait", "POST", wait_path, expect=(204, None))
+        replay = "\n".join(message_text(item) for item in model_requests[-1]["messages"])
+        summary_request = "\n".join(message_text(item) for item in requests[-2]["messages"])
+        usage = {"input": 200, "output": 8, "reasoning": 0, "cache": {"read": 0, "write": 0}}
+        checks["compact-completed"] = {
+            "receipt": receipt == different and pending == [receipt] and receipt["id"] == summary_id
+                       and receipt["delivery"] == "queue" and receipt["payload"] == {} and receipt["type"] == "compaction",
+            "checkpoint": checkpoint["status"] == "completed" and checkpoint["summary"] == COMPACTION_SUMMARY
+                          and checkpoint["reason"] == "manual" and checkpoint["metadata"]["keepID"] == held_id
+                          and checkpoint["tokens"] == usage and checkpoint["cost"] == 0,
+            "context": window[0]["id"] == summary_id and window[0]["metadata"]["recent"] ==
+                       "[User]: Hold before compaction.\n\n[Assistant]: Fixture response.",
+            "event": end["location"] == start["location"] == {"directory": str(workspace)} and
+                     end["data"]["text"] == COMPACTION_SUMMARY and end["data"]["tokens"] == usage and
+                     end["metadata"] == {"keepID": held_id} and end["durable"]["seq"] == start["durable"]["seq"] + 3 and
+                     event_types.count("session.compaction.delta") == 2,
+            "model-retry": len(requests) == 4 and "<template>" in message_text(requests[-2]["messages"][-1]) and
+                           "<template>" in message_text(requests[-1]["messages"][-2]),
+            "instructions": "Initial manual compaction instructions." in summary_request and
+                            "Pending manual compaction instructions." not in summary_request and
+                            "Pending manual compaction instructions." in replay,
+            "replay": COMPACTION_SUMMARY in replay and "[User]: Hold before compaction." in replay
+                      and "Earlier exercise." not in replay and "Continue from the checkpoint." in replay,
+        }
+        for label in ("compact-empty", "compact-completed"):
+            for name, result in checks[label].items():
+                if not result:
+                    failures.append(f"{label}: {name} did not match")
+
+    held, release = Event(), Event()
+    with provider(held, release) as (config, model_requests):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
         with server(daemon, state, workspace, env) as (port, _pid, _ready), ExitStack() as stack:
             stream = Stream(stack, port, "instruction fixture")
@@ -517,6 +606,7 @@ def capture(daemon, state, report):
                 failures.append(f"rewind: epoch or history mismatch {checks['rewind']!r}")
             generate_cases(stream)
             replay_checkpoint()
+            compact_cases(stream)
     report["provider_requests"] = model_requests
 
 
@@ -525,8 +615,8 @@ def comparable(report):
     # clocks, complete model requests, and the native stream for audit.
     records = report["http"]
     http = {label: {key: value for key, value in result.items() if key != "request"}
-            for label, result in records.items() if label not in ("fork", "rewind-stage", "generate-missing-location")
-            and not label.startswith("create-") and not label.endswith(("-prompt", "-history", "-detail"))}
+            for label, result in records.items() if label not in ("fork", "rewind-stage", "generate-missing-location", "compact-context")
+            and not label.startswith("create-") and not label.endswith(("-prompt", "-history", "-detail", "-receipt"))}
     return {"http": http, "turns": report["turns"], "checks": report["checks"]}
 
 
