@@ -13,9 +13,42 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rotemmiz/opcode42/internal/worktree"
 )
+
+func TestLocationReloadReleasesWatchesOnRebuildFailure(t *testing.T) {
+	t.Setenv("OPENCODE_CONFIG_DIR", t.TempDir())
+	t.Setenv("OPENCODE_CONFIG", "")
+	t.Setenv("OPENCODE_CONFIG_CONTENT", "")
+	t.Setenv("OPENCODE_DISABLE_PROJECT_CONFIG", "")
+	handler, _ := newPromptRuntimeServer(t)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := handler.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	path := filepath.Join(handler.config.cwd, "opencode.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	callPromptAPI(t, handler, http.MethodGet, "/api/config", "", http.StatusOK)
+	if err := os.WriteFile(path, []byte(`{`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	callPromptAPI(t, handler, http.MethodPost, "/api/location/reload", "", http.StatusServiceUnavailable)
+	if got := callPromptAPI(t, handler, http.MethodGet, "/api/debug/location", "", http.StatusOK); strings.TrimSpace(got) != "[]" {
+		t.Fatalf("failed location still listed: %s", got)
+	}
+	handler.config.mu.Lock()
+	defer handler.config.mu.Unlock()
+	if len(handler.config.scopes) != 0 || len(handler.config.inputs) != 0 {
+		t.Fatal("failed location retained configuration state or watches")
+	}
+}
 
 func TestLocationDirectorySelection(t *testing.T) {
 	const cwd = "/fixture/default"

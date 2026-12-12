@@ -105,6 +105,7 @@ func (locations *locationLifecycle) evict(w http.ResponseWriter, r *http.Request
 		if _, err := locations.dispose(directory); err != nil {
 			slog.Error("evict V2 location", "directory", directory, "error", err)
 		}
+		locations.mcp.events.publishVolatile("location.shutdown", directory, struct{}{})
 		locations.forget(directory)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -137,15 +138,21 @@ func (locations *locationLifecycle) reload(w http.ResponseWriter, _ *http.Reques
 		var err error
 		previous[i], err = locations.dispose(directory)
 		failure = errors.Join(failure, err)
+		locations.mcp.events.publishVolatile("location.shutdown", directory, struct{}{})
 	}
 	var rebuilding sync.WaitGroup
 	results := make([]error, len(directories))
 	for i, directory := range directories {
 		rebuilding.Go(func() {
-			results[i] = locations.rebuild(directory, previous[i])
-			if results[i] != nil {
+			err := locations.rebuild(directory, previous[i])
+			if err != nil {
+				// A failed build can have opened configuration watches or an
+				// MCP scope before another service failed.
+				_, cleanupErr := locations.dispose(directory)
+				err = errors.Join(err, cleanupErr)
 				locations.forget(directory)
 			}
+			results[i] = err
 		})
 	}
 	rebuilding.Wait()
@@ -186,7 +193,6 @@ func (locations *locationLifecycle) dispose(directory string) (disposedServices,
 		plugin, pluginErr = host.Evict(ctx, directory)
 		err = errors.Join(err, pluginErr)
 	}
-	locations.mcp.events.publishVolatile("location.shutdown", directory, struct{}{})
 	return disposedServices{config, mcp != nil, plugin}, err
 }
 
