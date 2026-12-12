@@ -54,21 +54,22 @@ func (runtime *nativeMCP) transition(directory, name, action string, entry map[s
 		return err
 	}
 	runtime.mu.Lock()
-	if runtime.closed {
+	if runtime.closed || runtime.scopes[directory] != scope {
 		runtime.mu.Unlock()
 		return context.Canceled
 	}
-	runtime.work.Add(1)
+	scope.work.Add(1)
 	runtime.mu.Unlock()
-	defer runtime.work.Done()
+	defer scope.work.Done()
+	ctx := scope.ctx
 
-	if action != "add" && !scope.manager.Exists(runtime.ctx, name) {
+	if action != "add" && !scope.manager.Exists(ctx, name) {
 		return mcp.ErrServerNotFound
 	}
 	mutation := scope.transitionLock(name)
 	mutation.Lock()
 	defer mutation.Unlock()
-	if err := runtime.ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	switch action {
@@ -80,20 +81,20 @@ func (runtime *nativeMCP) transition(directory, name, action string, entry map[s
 		denied := permissionRuleEffect(scope.policies, "mcp.use", name) == permissionDeny
 		scope.settings.Unlock()
 		if !denied {
-			scope.manager.Add(runtime.ctx, name, server)
+			scope.manager.Add(ctx, name, server)
 		}
 		return nil
 	case "remove":
-		if err := scope.manager.Remove(runtime.ctx, name); err != nil {
+		if err := scope.manager.Remove(ctx, name); err != nil {
 			return err
 		}
 		scope.settings.Lock()
 		scope.overrides[name] = nil
 		scope.settings.Unlock()
 	case "connect":
-		return scope.manager.Connect(runtime.ctx, name)
+		return scope.manager.Connect(ctx, name)
 	case "disconnect":
-		return scope.manager.Disconnect(runtime.ctx, name)
+		return scope.manager.Disconnect(ctx, name)
 	}
 	return nil
 }
@@ -110,9 +111,10 @@ func (runtime *nativeMCP) refresh(directory string, documents []map[string]any) 
 		runtime.mu.Unlock()
 		return nil
 	}
-	runtime.work.Add(1)
+	scope.work.Add(1)
 	runtime.mu.Unlock()
-	defer runtime.work.Done()
+	defer scope.work.Done()
+	ctx := scope.ctx
 
 	permission, err := loadPermissionConfig(documents)
 	if err != nil {
@@ -129,11 +131,11 @@ func (runtime *nativeMCP) refresh(directory string, documents []map[string]any) 
 		names[name] = struct{}{}
 	}
 	scope.settings.Unlock()
-	for name := range scope.manager.Status(runtime.ctx) {
+	for name := range scope.manager.Status(ctx) {
 		names[name] = struct{}{}
 	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {
-		if err := runtime.ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		mutation := scope.transitionLock(name)
@@ -148,9 +150,9 @@ func (runtime *nativeMCP) refresh(directory string, documents []map[string]any) 
 		}
 		scope.settings.Unlock()
 		if present {
-			scope.manager.Add(runtime.ctx, name, server)
+			scope.manager.Add(ctx, name, server)
 		} else {
-			_ = scope.manager.Remove(runtime.ctx, name)
+			_ = scope.manager.Remove(ctx, name)
 		}
 		mutation.Unlock()
 	}

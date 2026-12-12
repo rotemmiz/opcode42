@@ -14,7 +14,6 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/session"
-	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
 func (inbox promptInbox) command(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +30,7 @@ func (inbox promptInbox) command(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := value["name"].(string)
-	if handled, err := inbox.pluginCommand(r.Context(), worktree.Resolve(directory), row, name, value); handled || err != nil {
+	if handled, err := inbox.pluginCommand(r.Context(), directory, row, name, value); handled || err != nil {
 		if err != nil {
 			writeCommandError(w, name, "Plugin command execution failed")
 		} else {

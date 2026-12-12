@@ -300,11 +300,39 @@ func (forms *v2Forms) finish(entry *formEntry, state formState, now time.Time) {
 	entry.State = state
 	entry.expires = now.Add(formRetention)
 	forms.settled.PushBack(entry)
+	forms.publishSettlement(entry, state, entry.directory)
+}
+
+// The session mutation lock also orders cancellation before location.shutdown.
+func (forms *v2Forms) evict(directory string) {
+	forms.mu.Lock()
+	defer forms.mu.Unlock()
+	cache := forms.locations[directory]
+	if cache == nil {
+		return
+	}
+	for e := cache.entries.Front(); e != nil; e = e.Next() {
+		entry := e.Value.(*formEntry)
+		if entry.State.Status == formPending {
+			forms.publishSettlement(entry, formState{Status: formCancelled}, "")
+		}
+	}
+	for e := forms.settled.Front(); e != nil; {
+		next := e.Next()
+		if e.Value.(*formEntry).directory == directory {
+			forms.settled.Remove(e)
+		}
+		e = next
+	}
+	delete(forms.locations, directory)
+}
+
+func (forms *v2Forms) publishSettlement(entry *formEntry, state formState, directory string) {
 	kind := "form.cancelled"
 	if state.Status == formAnswered {
 		kind = "form.replied"
 	}
-	forms.writer.events.publishVolatile(kind, entry.directory, struct {
+	forms.writer.events.publishVolatile(kind, directory, struct {
 		ID        string          `json:"id"`
 		SessionID string          `json:"sessionID"`
 		Answer    *map[string]any `json:"answer,omitempty"`
@@ -415,6 +443,7 @@ func (forms *v2Forms) checkLocation(w http.ResponseWriter, r *http.Request, dire
 	case !info.IsDir():
 		writeUnexpected(w, r, errors.New("location is not a directory"))
 	default:
+		holdLocation(r.Context(), resolveLocationPath(forms.writer.cwd, directory))
 		return true
 	}
 	return false

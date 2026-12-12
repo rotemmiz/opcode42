@@ -83,6 +83,7 @@ type promptStep struct {
 	open      *openPromptSpan
 	toolCalls []promptToolCall
 	checkout  snapshotCheckout
+	mcp       *mcpLocation
 }
 
 type openPromptSpan struct {
@@ -153,12 +154,15 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 	if baseline := step.turn.instructionBaseline.Text; baseline != "" {
 		request.SystemPrompts = append(request.SystemPrompts, baseline)
 	}
-	if step.turn.runtime.tools != nil && selected.Provider.Capability().ToolCalls {
-		definitions, err := step.turn.runtime.tools.definitions(upstream, step.turn.directory())
-		if err != nil {
-			return err
+	if tools := step.turn.runtime.tools; tools != nil && selected.Provider.Capability().ToolCalls {
+		if tools.mcp != nil {
+			scope, err := tools.mcp.forStep(upstream, step.turn.directory())
+			if err != nil {
+				return err
+			}
+			step.mcp = scope
 		}
-		request.Tools = definitions
+		request.Tools = tools.definitions(upstream, step.mcp)
 	}
 	stream, err := selected.Provider.Stream(upstream, request)
 	if err != nil {

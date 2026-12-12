@@ -70,6 +70,7 @@ CANDIDATE_FIXTURES = {
     ),
     "v2_config_fixture.py": "config.get experimental.config.update",
     "v2_catalog_details_fixture.py": "config.shells agent.get provider.get",
+    "v2_location_lifecycle_fixture.py": "debug.location.list debug.location.evict location.reload",
     "v2_event_bootstrap_fixture.py": "event.subscribe session.update session.remove",
     "v2_prompt_admission_fixture.py": (
         "session.prompt session.inbox.list session.inbox.update session.inbox.cancel "

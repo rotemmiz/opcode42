@@ -16,21 +16,24 @@ import (
 // nativeMCP shares negotiated connections between catalog requests and turns
 // in the same location. First-request cancellation does not cancel activation.
 type nativeMCP struct {
-	cwd    string
-	events *eventFeed
-	ctx    context.Context
-	cancel context.CancelFunc
-	config *configRoutes
+	cwd       string
+	events    *eventFeed
+	ctx       context.Context
+	cancel    context.CancelFunc
+	config    *configRoutes
+	locations *locationLifecycle
 
 	mu     sync.Mutex
 	closed bool
 	scopes map[string]*mcpLocation
-	work   sync.WaitGroup
 }
 
 type mcpLocation struct {
+	ctx         context.Context
+	cancel      context.CancelFunc
 	manager     *mcp.Manager
 	done        chan struct{}
+	work        sync.WaitGroup
 	transitions sync.Map // server name → *sync.Mutex
 	settings    sync.Mutex
 	policies    []permissionRule
@@ -46,16 +49,13 @@ func newNativeMCP(parent context.Context, cwd string, events *eventFeed) *native
 }
 
 func (runtime *nativeMCP) location(w http.ResponseWriter, r *http.Request) (sessionLocation, string, bool) {
-	for range formValues(r.URL.RawQuery, "location") {
-		writeJSON(w, http.StatusBadRequest, invalidRequest("Query", "location", "Expected object"))
+	if !validLocationQuery(w, r) {
 		return sessionLocation{}, "", false
 	}
-	location, directory, ok := nativeWorkspaceLocation(w, r, runtime.cwd)
-	return location, worktree.Resolve(directory), ok
+	return nativeWorkspaceLocation(w, r, runtime.cwd)
 }
 
 func (runtime *nativeMCP) scope(directory string) (*mcpLocation, error) {
-	directory = worktree.Resolve(directory)
 	runtime.mu.Lock()
 	scope, exists := runtime.scopes[directory]
 	closed := runtime.closed
@@ -96,8 +96,11 @@ func (runtime *nativeMCP) scope(directory string) (*mcpLocation, error) {
 		return nil, err
 	}
 	servers := nativeMCPConfig(documents, directory, permission.policies)
+	ctx, cancel := context.WithCancel(runtime.ctx)
 	scope = &mcpLocation{
-		manager:   mcp.NewNativeManager(servers).WithBus(mcpLocationEvents{runtime.events, directory, runtime.ctx}),
+		ctx:       ctx,
+		cancel:    cancel,
+		manager:   mcp.NewNativeManager(servers).WithBus(mcpLocationEvents{runtime, directory, ctx}),
 		done:      make(chan struct{}),
 		policies:  permission.policies,
 		overrides: make(map[string]*mcp.Server),
@@ -114,7 +117,7 @@ func (runtime *nativeMCP) scope(directory string) (*mcpLocation, error) {
 		scope.transitions.Store(name, lock)
 		starts.Go(func() {
 			defer lock.Unlock()
-			scope.manager.Activate(runtime.ctx, name)
+			scope.manager.Activate(ctx, name)
 		})
 	}
 	go func() {
@@ -174,14 +177,16 @@ func mcpConfigTimeout(value any) int {
 }
 
 type mcpLocationEvents struct {
-	feed      *eventFeed
+	runtime   *nativeMCP
 	directory string
 	ctx       context.Context
 }
 
 func (events mcpLocationEvents) Publish(kind string, data any) {
+	events.runtime.mu.Lock()
+	defer events.runtime.mu.Unlock()
 	if events.ctx.Err() == nil {
-		events.feed.publishVolatile(kind, events.directory, data)
+		events.runtime.events.publishVolatile(kind, events.directory, data)
 	}
 }
 
@@ -190,12 +195,59 @@ func (runtime *nativeMCP) manager(ctx context.Context, directory string) (*mcp.M
 	if err != nil {
 		return nil, err
 	}
+	if err := scope.wait(ctx); err != nil {
+		return nil, err
+	}
+	return scope.manager, nil
+}
+
+// A model step keeps the manager it advertised. Its next step can use a
+// replacement after a reload without dispatching old calls to a new process.
+func (runtime *nativeMCP) forStep(ctx context.Context, directory string) (*mcpLocation, error) {
+	directory = resolveLocationPath(runtime.cwd, directory)
+	var release func()
+	if runtime.locations != nil {
+		release = runtime.locations.acquire(directory)
+	}
+	scope, err := runtime.scope(directory)
+	if release != nil {
+		release()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if scope.wait(ctx) != nil {
+		return nil, ctx.Err()
+	}
+	return scope, nil
+}
+
+func (scope *mcpLocation) wait(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
+	case <-scope.ctx.Done():
+		return scope.ctx.Err()
 	case <-scope.done:
-		return scope.manager, nil
+		return scope.ctx.Err()
 	}
+}
+
+func (runtime *nativeMCP) detach(directory string) *mcpLocation {
+	runtime.mu.Lock()
+	scope := runtime.scopes[directory]
+	if scope != nil {
+		delete(runtime.scopes, directory)
+		scope.cancel()
+	}
+	runtime.mu.Unlock()
+	return scope
+}
+
+func (scope *mcpLocation) close() {
+	scope.manager.Close()
+	<-scope.done
+	scope.work.Wait()
 }
 
 func (runtime *nativeMCP) list(w http.ResponseWriter, r *http.Request) {
@@ -276,15 +328,11 @@ func (runtime *nativeMCP) close(ctx context.Context) error {
 	runtime.cancel()
 	var workers sync.WaitGroup
 	for _, scope := range scopes {
-		workers.Go(func() {
-			scope.manager.Close()
-			<-scope.done
-		})
+		workers.Go(scope.close)
 	}
 	done := make(chan struct{})
 	go func() {
 		workers.Wait()
-		runtime.work.Wait()
 		close(done)
 	}()
 	select {

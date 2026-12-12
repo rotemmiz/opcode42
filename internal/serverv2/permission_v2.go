@@ -60,6 +60,12 @@ func (permissions *permissionRuntime) ask(w http.ResponseWriter, r *http.Request
 	if !readPermissionPayload(w, r, "permissionCreate", &input) {
 		return
 	}
+	row, err := permissions.session(r.Context(), sessionID)
+	if err != nil {
+		writePermissionError(w, r, sessionID, err)
+		return
+	}
+	holdLocation(r.Context(), resolveLocationPath(permissions.writer.cwd, row.Directory))
 	receipt, _, _, err := permissions.submit(r.Context(), sessionID, input)
 	if err != nil {
 		writePermissionError(w, r, sessionID, err)

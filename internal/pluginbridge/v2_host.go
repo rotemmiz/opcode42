@@ -35,8 +35,11 @@ type V2Host struct {
 }
 
 type v2PluginScope struct {
-	ready   chan struct{}
-	plugins []*V2Plugin
+	ctx       context.Context
+	cancel    context.CancelFunc
+	ready     chan struct{}
+	activated chan struct{}
+	plugins   []*V2Plugin
 }
 
 // V2Plugin exposes the registered contributions of one scoped worker.
@@ -140,7 +143,8 @@ func (host *V2Host) startScope(directory string, prompt V2PluginPrompt, changed 
 		}
 		scope = host.scopes[directory]
 		if scope == nil {
-			scope = &v2PluginScope{ready: make(chan struct{})}
+			ctx, cancel := context.WithCancel(host.ctx)
+			scope = &v2PluginScope{ctx: ctx, cancel: cancel, ready: make(chan struct{}), activated: make(chan struct{})}
 			host.scopes[directory] = scope
 			go host.activate(scope, directory, specs, prompt, changed)
 		}
@@ -190,24 +194,28 @@ func v2PluginSpecs(entries []config.Entry, directory string) []v2PluginSpec {
 }
 
 func (host *V2Host) activate(scope *v2PluginScope, directory string, specs []v2PluginSpec, prompt V2PluginPrompt, changed func()) {
+	defer close(scope.activated)
 	for _, spec := range specs {
+		if scope.ctx.Err() != nil {
+			break
+		}
 		plugin := &V2Plugin{source: map[string]string{"type": "local", "path": spec.target}}
 		if !spec.local {
 			plugin.source = map[string]string{"type": "package", "target": spec.target}
 			plugin.problem = "Registry plugin resolution is unavailable"
-		} else if err := host.start(plugin, directory, spec, prompt); err != nil {
+		} else if err := host.start(scope.ctx, plugin, directory, spec, prompt); err != nil {
 			plugin.problem = err.Error()
 			slog.Warn("V2 plugin failed to activate", "source", spec.target, "error", err)
 		}
 		scope.plugins = append(scope.plugins, plugin)
 	}
 	close(scope.ready)
-	if changed != nil {
+	if changed != nil && scope.ctx.Err() == nil {
 		changed()
 	}
 }
 
-func (host *V2Host) start(plugin *V2Plugin, directory string, spec v2PluginSpec, prompt V2PluginPrompt) error {
+func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory string, spec v2PluginSpec, prompt V2PluginPrompt) error {
 	if host.script == "" {
 		return errors.New("V2 plugin host is unavailable")
 	}
@@ -222,7 +230,7 @@ func (host *V2Host) start(plugin *V2Plugin, directory string, spec v2PluginSpec,
 	if err != nil {
 		return err
 	}
-	command := exec.CommandContext(host.ctx, runtime, "run", "--no-install", script, "--framed")
+	command := exec.CommandContext(lifetime, runtime, "run", "--no-install", script, "--framed")
 	command.Dir = directory
 	command.Env = slices.DeleteFunc(command.Environ(), func(entry string) bool {
 		return strings.HasPrefix(entry, "OPENCODE_PASSWORD=")
@@ -248,7 +256,7 @@ func (host *V2Host) start(plugin *V2Plugin, directory string, spec v2PluginSpec,
 	plugin.process = command.Process
 	done := make(chan struct{})
 	plugin.done = done
-	peerContext, peerStop := context.WithCancel(host.ctx)
+	peerContext, peerStop := context.WithCancel(lifetime)
 	plugin.peer = newPeer(stream, nil, nil, func(method string, params json.RawMessage) (any, error) {
 		ctx, cancel := context.WithTimeout(peerContext, readyTimeout)
 		defer cancel()
@@ -269,7 +277,7 @@ func (host *V2Host) start(plugin *V2Plugin, directory string, spec v2PluginSpec,
 	}()
 	_ = childInput.Close()
 	_ = childOutput.Close()
-	ctx, cancel := context.WithTimeout(host.ctx, readyTimeout)
+	ctx, cancel := context.WithTimeout(lifetime, readyTimeout)
 	defer cancel()
 	activation, err := plugin.peer.call(ctx, "activate", map[string]any{"directory": spec.target, "options": spec.options})
 	if err == nil {
@@ -292,6 +300,18 @@ func (host *V2Host) start(plugin *V2Plugin, directory string, spec v2PluginSpec,
 	<-done
 	_ = plugin.peer.rw.Close()
 	return err
+}
+
+// Evict runs the location's disposers and stops its workers.
+func (host *V2Host) Evict(ctx context.Context, directory string) (bool, error) {
+	host.mu.Lock()
+	scope := host.scopes[directory]
+	delete(host.scopes, directory)
+	host.mu.Unlock()
+	if scope == nil {
+		return false, nil
+	}
+	return true, scope.close(ctx)
 }
 
 type v2WorkerStream struct {
@@ -371,26 +391,35 @@ func (host *V2Host) Close(ctx context.Context) error {
 	defer host.cancel()
 	var shutdown sync.WaitGroup
 	for _, scope := range scopes {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-scope.ready:
+		shutdown.Go(func() { _ = scope.close(ctx) })
+	}
+	shutdown.Wait()
+	return ctx.Err()
+}
+
+func (scope *v2PluginScope) close(ctx context.Context) error {
+	defer scope.cancel()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-scope.activated:
+	}
+	var shutdown sync.WaitGroup
+	for _, plugin := range scope.plugins {
+		if plugin.process == nil {
+			continue
 		}
-		for _, plugin := range scope.plugins {
-			if plugin.process != nil {
-				shutdown.Go(func() {
-					if plugin.running() {
-						_, _ = plugin.peer.call(ctx, "shutdown", nil)
-					}
-					_ = plugin.peer.rw.Close()
-					select {
-					case <-ctx.Done():
-						_ = plugin.process.Kill()
-					case <-plugin.done:
-					}
-				})
+		shutdown.Go(func() {
+			if plugin.running() {
+				_, _ = plugin.peer.call(ctx, "shutdown", nil)
 			}
-		}
+			_ = plugin.peer.rw.Close()
+			select {
+			case <-ctx.Done():
+				_ = plugin.process.Kill()
+			case <-plugin.done:
+			}
+		})
 	}
 	shutdown.Wait()
 	return ctx.Err()

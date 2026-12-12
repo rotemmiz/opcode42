@@ -183,12 +183,25 @@ func samePermissionMessage(a, b *permissionSource) bool {
 
 func (permissions *permissionRuntime) finish(item *pendingPermission, reply string, decision permissionDecision) {
 	permissions.withdraw(item)
-	permissions.writer.events.publishVolatile("permission.replied", item.directory, struct {
+	permissions.publishReply(item, reply, item.directory)
+	item.done <- decision
+}
+
+func (permissions *permissionRuntime) publishReply(item *pendingPermission, reply, directory string) {
+	permissions.writer.events.publishVolatile("permission.replied", directory, struct {
 		SessionID string `json:"sessionID"`
 		RequestID string `json:"requestID"`
 		Reply     string `json:"reply"`
 	}{item.SessionID, item.ID, reply})
-	item.done <- decision
+}
+
+// The session mutation lock protects pending requests and their waiters.
+func (permissions *permissionRuntime) evict(directory string) {
+	for _, item := range permissions.pending[directory] {
+		permissions.publishReply(item, "reject", "")
+		item.done <- permissionDecision{Effect: permissionDeny, Declined: true}
+	}
+	delete(permissions.pending, directory)
 }
 
 func (permissions *permissionRuntime) withdraw(item *pendingPermission) {

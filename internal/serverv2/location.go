@@ -65,6 +65,7 @@ func locationHandler(cwd string, catalog *project.Catalog, events *eventFeed) ht
 				return
 			}
 			_ = dir.Close()
+			holdLocation(r.Context(), localPath)
 			found := resolveLocationProject(r.Context(), worktree.Resolve(localPath))
 			updated, err := catalog.Discover(r.Context(), project.Discovered{
 				ID: found.ID, Directory: found.Directory, Canonical: found.Canonical, VCS: found.VCS,
@@ -99,6 +100,14 @@ func requestDirectory(r *http.Request, cwd string) string {
 		return header
 	}
 	return cwd
+}
+
+func validLocationQuery(w http.ResponseWriter, r *http.Request) bool {
+	for range formValues(r.URL.RawQuery, "location") {
+		writeJSON(w, http.StatusBadRequest, invalidRequest("Query", "location", "Expected object"))
+		return false
+	}
+	return true
 }
 
 func resolveLocationProject(ctx context.Context, directory string) locationProject {

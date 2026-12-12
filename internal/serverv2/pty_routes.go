@@ -61,6 +61,17 @@ func (routes *ptyRoutes) close(ctx context.Context) error {
 	return group.Wait()
 }
 
+func (routes *ptyRoutes) evict(ctx context.Context, directory string) error {
+	routes.mu.Lock()
+	manager := routes.managers[directory]
+	delete(routes.managers, directory)
+	routes.mu.Unlock()
+	if manager != nil {
+		return manager.Close(ctx)
+	}
+	return nil
+}
+
 func (routes *ptyRoutes) manager(directory string, create bool) (*pty.Manager, error) {
 	routes.mu.Lock()
 	defer routes.mu.Unlock()
@@ -115,6 +126,7 @@ func (routes *ptyRoutes) location(w http.ResponseWriter, r *http.Request) (sessi
 	case !info.IsDir():
 		writeUnexpected(w, r, errors.New("location is not a directory"))
 	default:
+		holdLocation(r.Context(), directory)
 		return sessionLocation{Directory: directory}, true
 	}
 	return sessionLocation{}, false

@@ -40,6 +40,7 @@ func nativeWorkspaceLocation(w http.ResponseWriter, r *http.Request, cwd string)
 	case !info.IsDir():
 		writeUnexpected(w, r, errors.New("location is not a directory"))
 	default:
+		holdLocation(r.Context(), absolute)
 		return sessionLocation{Directory: directory}, absolute, true
 	}
 	return sessionLocation{}, "", false

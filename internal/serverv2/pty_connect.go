@@ -156,6 +156,9 @@ func (routes *ptyRoutes) connect(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	// The connection retains this manager. Eviction can close it while the
+	// socket is attached, so release the request's location lock before upgrade.
+	releaseLocation(r.Context())
 
 	// The V2 Origin policy above accepts same-host and configured web clients.
 	// Skip the library's redundant check, which would exclude those peers.

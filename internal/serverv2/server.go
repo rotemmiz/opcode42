@@ -281,6 +281,14 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/command", catalog.commands)
 	mux.Get("/api/plugin", plugins.list)
 	mux.Post("/api/rpc/{rpcID}/{method}", plugins.rpc)
+	locations := &locationLifecycle{
+		cwd: opts.Cwd, config: configRoutes, mcp: mcpRuntime, plugins: plugins, terminals: terminals,
+		forms: forms, permissions: permissions, loaded: make(map[string]*sync.RWMutex),
+	}
+	mcpRuntime.locations = locations
+	mux.Get("/api/debug/location", locations.list)
+	mux.Delete("/api/debug/location", locations.evict)
+	mux.Post("/api/location/reload", locations.reload)
 	mux.Post("/api/session/{sessionID}/prompt", inbox.admit)
 	mux.Post("/api/session/{sessionID}/command", inbox.command)
 	mux.Get("/api/session/{sessionID}/inbox", inbox.list)
@@ -325,7 +333,7 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
 	mux.Get("/api/session/{sessionID}/message/{messageID}", sessionMessageHandler(opts.Transcript, prompts))
 	return &Server{
-		Handler: withCORS(withRequestSite(authorize(opts.Auth, mux), opts.CORS), opts.CORS),
+		Handler: withCORS(withRequestSite(authorize(opts.Auth, locations.middleware(mux)), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
 		sessionShell: sessionShell, terminals: terminals, persistentPTY: opts.PersistentPTY,
 		plugins: opts.Plugins, mcp: mcpRuntime, config: configRoutes,

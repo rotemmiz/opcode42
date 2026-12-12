@@ -22,7 +22,6 @@ import (
 	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/pluginbridge"
 	"github.com/rotemmiz/opcode42/internal/session"
-	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
 type pluginRoutes struct {
@@ -46,12 +45,10 @@ func (routes *pluginRoutes) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (routes *pluginRoutes) location(w http.ResponseWriter, r *http.Request) (sessionLocation, string, bool) {
-	for range formValues(r.URL.RawQuery, "location") {
-		writeJSON(w, http.StatusBadRequest, invalidRequest("Query", "location", "Expected object"))
+	if !validLocationQuery(w, r) {
 		return sessionLocation{}, "", false
 	}
-	location, directory, ok := nativeWorkspaceLocation(w, r, routes.cwd)
-	return location, worktree.Resolve(directory), ok
+	return nativeWorkspaceLocation(w, r, routes.cwd)
 }
 
 func (routes *pluginRoutes) changed(directory string) func() {
@@ -254,7 +251,7 @@ func (inbox promptInbox) pluginPrompt(ctx context.Context, directory string, raw
 	if ownerDirectory == "" {
 		ownerDirectory = inbox.writer.cwd
 	}
-	if worktree.Resolve(ownerDirectory) != directory ||
+	if normalizeRequestedDirectory(ownerDirectory) != directory ||
 		(owner.ID == sessionID && (owner.Slug != row.Slug || owner.Created != row.Time.Created)) {
 		return nil, session.ErrNotFound
 	}

@@ -123,6 +123,7 @@ func (inbox promptInbox) location(w http.ResponseWriter, r *http.Request, sessio
 		writeUnexpected(w, r, err)
 		return session.ReadRow{}, "", false
 	}
+	holdLocation(r.Context(), directory)
 	return row, directory, true
 }
 

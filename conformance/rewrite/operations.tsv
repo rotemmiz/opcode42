@@ -10,8 +10,8 @@ v2.4.5	credential.remove	DELETE	/api/credential/{credentialID}	Providers	standar
 v2.4.5	credential.update	PATCH	/api/credential/{credentialID}	Providers	standard	204,400,401				v2-listener-pending
 v2.4.5	credential.activate	POST	/api/credential/{credentialID}/activate	Providers	standard	204,400,401				v2-listener-pending
 v2.4.5	debug.heapDump	POST	/api/debug/heap-dump	Core	standard	200,400,401,500				v2-listener-pending
-v2.4.5	debug.location.evict	DELETE	/api/debug/location	Core	standard	204,400,401				v2-listener-pending
-v2.4.5	debug.location.list	GET	/api/debug/location	Core	standard	200,400,401				v2-listener-pending
+v2.4.5	debug.location.evict	DELETE	/api/debug/location	Core	standard	204,400,401			v2_location_lifecycle_fixture.py	v2-native-opt-in
+v2.4.5	debug.location.list	GET	/api/debug/location	Core	standard	200,400,401			v2_location_lifecycle_fixture.py	v2-native-opt-in
 v2.4.5	event.subscribe	GET	/api/event	Core	standard	200,400,401		fixtures/event-filters-v2.4.5.json,fixtures/v2-crash-restart-v2.4.5.json,fixtures/v2.4.5.json	v2_event_bootstrap_fixture.py	v2-native-opt-in
 v2.4.5	experimental.artifacts.list	GET	/api/experimental/artifacts	Extended services	experimental	200,400,401,403,404,503				v2-listener-pending
 v2.4.5	experimental.artifacts.create	POST	/api/experimental/artifacts	Extended services	experimental	200,400,401,403,404,503				v2-listener-pending
@@ -119,7 +119,7 @@ v2.4.5	integration.oauth.cancel	DELETE	/api/integration/{integrationID}/connect/
 v2.4.5	integration.oauth.status	GET	/api/integration/{integrationID}/connect/oauth/{attemptID}	Providers	standard	200,400,401,404				v2-listener-pending
 v2.4.5	integration.oauth.complete	POST	/api/integration/{integrationID}/connect/oauth/{attemptID}/complete	Providers	standard	204,400,401,404				v2-listener-pending
 v2.4.5	location.get	GET	/api/location	Core	standard	200,400,401,404			v2_bootstrap_fixture.py	v2-native-opt-in
-v2.4.5	location.reload	POST	/api/location/reload	Core	standard	204,400,401,503				v2-listener-pending
+v2.4.5	location.reload	POST	/api/location/reload	Core	standard	204,400,401,503			v2_location_lifecycle_fixture.py	v2-native-opt-in
 v2.4.5	mcp.list	GET	/api/mcp	Tools	standard	200,400,401,404			v2_mcp_fixture.py	v2-native-opt-in
 v2.4.5	mcp.resource.catalog	GET	/api/mcp/resource	Tools	standard	200,400,401,404			v2_mcp_fixture.py	v2-native-opt-in
 v2.4.5	model.list	GET	/api/model	Providers	standard	200,400,401,404,503			../../android/e2e/v2_fixture.py	v2-native-opt-in

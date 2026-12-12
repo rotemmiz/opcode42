@@ -251,6 +251,23 @@ func TestNativePTYWebSocket(t *testing.T) {
 		!strings.Contains(fmt.Sprint(err), "session exited") {
 		t.Fatalf("retained shell attach close = %v", err)
 	}
+	if err := json.Unmarshal(request(http.MethodPost, "/api/pty", string(payload), true, nil, http.StatusOK), &created); err != nil {
+		t.Fatal(err)
+	}
+	base = "/api/pty/" + created.Data.ID
+	tokenRoute, connectRoute = base+"/connect-token", base+"/connect"
+	attached := upgrade(url.Values{"ticket": {mint()}})
+	readNativePTYText(ctx, t, attached, "BEFORE-😀\r\n")
+	request(http.MethodDelete, "/api/debug/location", "", true, nil, http.StatusNoContent)
+	request(http.MethodGet, base, "", true, nil, http.StatusNotFound)
+	for {
+		if _, _, err := attached.Read(ctx); err != nil {
+			if websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+				t.Fatalf("location eviction close = %v", err)
+			}
+			break
+		}
+	}
 }
 
 func readNativePTYText(ctx context.Context, t *testing.T, socket *websocket.Conn, marker string) string {

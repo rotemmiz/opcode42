@@ -180,6 +180,18 @@ def collect(daemon, state, report):
             request(label + "-rpc-shared-marker", scoped(RPC + "/status", directory), method="POST",
                     body={"input": {}}, expected=(200, {"output": {"command": COMMAND, "last": last}}))
 
+        request("evict-primary", scoped("/api/debug/location", primary), method="DELETE", expected=(204, None))
+        inventory("primary-after-eviction", primary)
+        inventory("alternate-after-eviction", alternate, active=True)
+        activate_fixture_plugin(port, primary)
+        request("primary-rpc-after-eviction", scoped(RPC + "/status", primary), method="POST",
+                body={"input": {}}, expected=(200, {"output": {"command": COMMAND, "last": last}}))
+        request("reload-plugin-locations", "/api/location/reload", method="POST", expected=(204, None))
+        for label, directory in (("primary", primary), ("alternate", alternate)):
+            activate_fixture_plugin(port, directory)
+            request(label + "-rpc-after-reload", scoped(RPC + "/status", directory), method="POST",
+                    body={"input": {}}, expected=(200, {"output": {"command": COMMAND, "last": last}}))
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

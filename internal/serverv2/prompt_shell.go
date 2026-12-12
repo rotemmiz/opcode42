@@ -34,22 +34,17 @@ type shellToolInput struct {
 	Background bool   `json:"background"`
 }
 
-func (tools *promptTools) definitions(ctx context.Context, directory string) ([]llm.ToolDefinition, error) {
+func (tools *promptTools) definitions(ctx context.Context, scope *mcpLocation) []llm.ToolDefinition {
 	definitions := []llm.ToolDefinition{}
 	if tools.shells != nil {
 		definitions = nativeToolDefinitions()
 	}
-	if tools.mcp == nil {
-		return definitions, nil
+	if scope != nil {
+		for _, def := range scope.manager.Tools(ctx) {
+			definitions = append(definitions, llm.ToolDefinition{Name: def.Name, Description: def.Description, InputSchema: def.InputSchema})
+		}
 	}
-	manager, err := tools.mcp.manager(ctx, directory)
-	if err != nil || manager == nil {
-		return definitions, err
-	}
-	for _, def := range manager.Tools(ctx) {
-		definitions = append(definitions, llm.ToolDefinition{Name: def.Name, Description: def.Description, InputSchema: def.InputSchema})
-	}
-	return definitions, nil
+	return definitions
 }
 
 func nativeToolDefinitions() []llm.ToolDefinition {
@@ -70,14 +65,14 @@ func nativeToolDefinitions() []llm.ToolDefinition {
 	}, writeToolDefinition()}
 }
 
-func (tools *promptTools) execute(ctx context.Context, turn promptExecution, messageID, agent string, span *assistantSpan) (
+func (tools *promptTools) execute(ctx context.Context, turn promptExecution, scope *mcpLocation, messageID, agent string, span *assistantSpan) (
 	[]json.RawMessage, map[string]any, error,
 ) {
 	if span.Name == "write" && tools.shells != nil {
 		return tools.writeFile(ctx, turn, messageID, agent, span)
 	}
 	if span.Name != "shell" || tools.shells == nil {
-		return tools.executeMCP(ctx, turn, messageID, agent, span)
+		return tools.executeMCP(ctx, turn, scope, messageID, agent, span)
 	}
 	var input shellToolInput
 	if err := json.Unmarshal(span.State.Input, &input); err != nil || input.Command == "" {

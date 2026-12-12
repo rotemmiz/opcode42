@@ -133,7 +133,7 @@ func (step *promptStep) runTools(ctx context.Context, agent string) error {
 		if span.State.Status != "running" {
 			return fmt.Errorf("provider did not complete tool call %s", span.ID)
 		}
-		content, metadata, err := step.turn.runtime.tools.execute(ctx, step.turn, step.assistant.ID, agent, span)
+		content, metadata, err := step.turn.runtime.tools.execute(ctx, step.turn, step.mcp, step.assistant.ID, agent, span)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

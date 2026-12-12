@@ -9,16 +9,15 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
-func (tools *promptTools) executeMCP(ctx context.Context, turn promptExecution, messageID, agent string, span *assistantSpan) ([]json.RawMessage, map[string]any, error) {
+func (tools *promptTools) executeMCP(ctx context.Context, turn promptExecution, scope *mcpLocation, messageID, agent string, span *assistantSpan) ([]json.RawMessage, map[string]any, error) {
 	unavailable := promptFault{Type: "tool.execution", Message: fmt.Sprintf("Tool %q is unavailable", span.Name)}
-	if tools.mcp == nil {
+	if scope == nil || scope.ctx.Err() != nil || !scope.manager.HasTool(ctx, span.Name) {
 		return nil, nil, unavailable
 	}
-	manager, err := tools.mcp.manager(ctx, turn.directory())
-	if err != nil {
-		return nil, nil, err
-	}
-	if manager == nil || !manager.HasTool(ctx, span.Name) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(scope.ctx, cancel)()
+	if scope.ctx.Err() != nil {
 		return nil, nil, unavailable
 	}
 	var input map[string]any
@@ -40,7 +39,7 @@ func (tools *promptTools) executeMCP(ctx context.Context, turn promptExecution, 
 		}
 		return nil, nil, promptFault{Type: "tool.execution", Message: message}
 	}
-	result, found, err := manager.CallToolResult(ctx, span.Name, input)
+	result, found, err := scope.manager.CallToolResult(ctx, span.Name, input)
 	if err != nil {
 		return nil, nil, promptFault{Type: "tool.execution", Message: err.Error()}
 	}

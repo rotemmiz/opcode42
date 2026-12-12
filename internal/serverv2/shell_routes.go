@@ -241,22 +241,8 @@ func (routes shellRoutes) target(w http.ResponseWriter, r *http.Request) (sessio
 }
 
 func (routes shellRoutes) location(w http.ResponseWriter, r *http.Request) (sessionLocation, bool) {
-	directory := normalizeRequestedDirectory(requestDirectory(r, routes.cwd))
-	info, err := os.Stat(resolveLocationPath(routes.cwd, directory))
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		writeJSON(w, http.StatusNotFound, locationNotFound{
-			Tag: "LocationNotFoundError", Location: map[string]string{"directory": directory},
-			Message: "Location not found: " + directory,
-		})
-	case err != nil:
-		writeUnexpected(w, r, err)
-	case !info.IsDir():
-		writeUnexpected(w, r, errors.New("location is not a directory"))
-	default:
-		return sessionLocation{Directory: directory}, true
-	}
-	return sessionLocation{}, false
+	location, _, ok := nativeWorkspaceLocation(w, r, routes.cwd)
+	return location, ok
 }
 
 func writeShellReadError(w http.ResponseWriter, r *http.Request, id string, err error) {

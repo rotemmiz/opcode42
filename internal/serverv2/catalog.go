@@ -14,7 +14,6 @@ import (
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/resource"
 	"github.com/rotemmiz/opcode42/internal/v2provider"
-	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
 type scopedCatalog struct {
@@ -35,7 +34,7 @@ func (routes catalogRoutes) providers(w http.ResponseWriter, r *http.Request) {
 	}
 	if id != "" {
 		location, directory, ok := routes.location(w, r)
-		if !ok || !validCatalogItemQuery(w, r) {
+		if !ok || !validLocationQuery(w, r) {
 			return
 		}
 		documents, err := config.LoadV2Documents(directory)
@@ -119,7 +118,7 @@ func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	location, directory, ok := routes.location(w, r)
-	if !ok || (requested != "" && !validCatalogItemQuery(w, r)) {
+	if !ok || (requested != "" && !validLocationQuery(w, r)) {
 		return
 	}
 	documents, err := config.LoadV2Documents(directory)
@@ -215,7 +214,7 @@ func catalogLocation(w http.ResponseWriter, r *http.Request, cwd string) (sessio
 	if !ok {
 		return sessionLocation{}, "", false
 	}
-	return location, worktree.Resolve(directory), true
+	return location, directory, true
 }
 
 func wireConfigEntries(entries []config.Entry) []config.Entry {
@@ -298,14 +297,6 @@ func catalogPathID(w http.ResponseWriter, r *http.Request, key string) (string, 
 		return "", false
 	}
 	return value, true
-}
-
-func validCatalogItemQuery(w http.ResponseWriter, r *http.Request) bool {
-	for range formValues(r.URL.RawQuery, "location") {
-		writeJSON(w, http.StatusBadRequest, invalidRequest("Query", "location", "Expected object"))
-		return false
-	}
-	return true
 }
 
 func writeCatalogNotFound(w http.ResponseWriter, kind, id string) {
