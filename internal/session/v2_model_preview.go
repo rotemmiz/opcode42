@@ -11,7 +11,7 @@ import (
 // V2ModelPreview contains the transcript and instructions available to a
 // buffered generation without advancing the session's instruction state.
 type V2ModelPreview struct {
-	Messages     []transcript.Entry
+	Window       transcript.ContextWindow
 	Instructions string
 	Update       string
 }
@@ -42,11 +42,9 @@ func (s *Store) PreviewV2Model(ctx context.Context, sessionID, environment strin
 		baseline.Text = baselineV2Instructions(observed)
 		update.Text = ""
 	}
-	messages, err := transcript.ListInTx(ctx, tx, sessionID, transcript.Filter{
-		Order: "asc", MinSystemSequence: baseline.Sequence,
-	})
+	window, err := transcript.ContextInTx(ctx, tx, sessionID, transcript.LocalContext)
 	if err != nil {
 		return V2ModelPreview{}, err
 	}
-	return V2ModelPreview{Messages: messages, Instructions: baseline.Text, Update: update.Text}, tx.Commit()
+	return V2ModelPreview{Window: window, Instructions: baseline.Text, Update: update.Text}, tx.Commit()
 }

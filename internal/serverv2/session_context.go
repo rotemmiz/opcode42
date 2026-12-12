@@ -21,7 +21,7 @@ func sessionContextHandler(store *transcript.Store) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		window, err := store.Context(r.Context(), sessionID)
+		window, err := store.Context(r.Context(), sessionID, transcript.LatestContext)
 		if errors.Is(err, transcript.ErrSessionNotFound) {
 			writeSessionNotFound(w, sessionID)
 			return
@@ -56,23 +56,31 @@ func projectContext(window transcript.ContextWindow) ([]map[string]any, error) {
 	if window.Kept == nil {
 		return messages, nil
 	}
+	recent, err := retainedContextText(window.Kept)
+	if err != nil {
+		return nil, err
+	}
+	metadata := messages[0]["metadata"].(map[string]any)
+	metadata["recent"] = recent
+	return messages, nil
+}
+
+func retainedContextText(kept []transcript.Entry) (string, error) {
 	var recent []string
-	for _, entry := range window.Kept {
+	for _, entry := range kept {
 		_, raw, err := decodeContextMessage(entry)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		text, err := recentMessageText(raw)
 		if err != nil {
-			return nil, fmt.Errorf("read retained transcript record %q: %w", entry.ID, err)
+			return "", fmt.Errorf("read retained transcript record %q: %w", entry.ID, err)
 		}
 		if text != "" {
 			recent = append(recent, text)
 		}
 	}
-	metadata := messages[0]["metadata"].(map[string]any)
-	metadata["recent"] = strings.Join(recent, "\n\n")
-	return messages, nil
+	return strings.Join(recent, "\n\n"), nil
 }
 
 func decodeContextMessage(entry transcript.Entry) (map[string]any, json.RawMessage, error) {

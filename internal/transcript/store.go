@@ -27,15 +27,14 @@ func NewStore(db *storage.DB) *Store { return &Store{db: db} }
 
 // Filter selects a page in ascending or descending insertion order.
 type Filter struct {
-	MessageID string
-	Order     string
-	Type      string
-	Limit     int
-	Anchor    *Anchor
-	// MinSystemSequence excludes system messages already folded into a model baseline.
-	MinSystemSequence  int64
+	MessageID          string
+	Order              string
+	Type               string
+	Limit              int
+	Anchor             *Anchor
 	fromSequence       int64
 	beforeSequence     int64
+	minSystemPosition  int64
 	retireInstructions bool
 }
 
@@ -279,17 +278,16 @@ func ListInTx(ctx context.Context, tx *sql.Tx, sessionID string, filter Filter) 
 		where += " AND sequence < ?"
 		args = append(args, filter.beforeSequence)
 	}
+	if filter.minSystemPosition > 0 {
+		where += " AND (type != 'system' OR sequence >= ?)"
+		args = append(args, filter.minSystemPosition)
+	}
 	if filter.retireInstructions {
 		where += ` AND (type != 'system' OR COALESCE(json_extract(native, '$.metadata.notice'), '') != 'instructions' OR EXISTS (
 			SELECT 1 FROM session_v2_instruction_state AS instruction_state
 			LEFT JOIN session_transcript_event_sequence AS numbered ON numbered.message_id = session_transcript.id
 			WHERE instruction_state.session_id = session_transcript.session_id
 				AND COALESCE(numbered.event_sequence, 0) >= instruction_state.epoch_start))`
-	}
-	if filter.MinSystemSequence > 0 {
-		where += ` AND (type != 'system' OR COALESCE((SELECT event_sequence FROM session_transcript_event_sequence
-			WHERE message_id = session_transcript.id), 0) >= ?)`
-		args = append(args, filter.MinSystemSequence)
 	}
 	limit := filter.Limit
 	if limit <= 0 {

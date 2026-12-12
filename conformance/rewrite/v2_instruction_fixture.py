@@ -384,6 +384,64 @@ def capture(daemon, state, report):
             entry("size-over-" + label, "PUT", "large", {"value": value}, expect=(413, oversized))
         entry("size-ignores-whitespace", "PUT", "large", wire='{"value":' + " " * LIMIT + "0}", expect=(204, None))
 
+    def replay_checkpoint():
+        sid = "ses_replay_checkpoint"
+        path = SESSION.format(sid)
+        model = {"providerID": "fixture", "id": "scripted"}
+
+        def row(label, kind, **fields):
+            return {"id": "msg_replay_" + label, "type": kind, "time": {"created": 1_730_000_000_000}, **fields}
+
+        retained = row("retained", "user", text="Keep this question.")
+        answer = row("answer", "assistant", agent="build", model=model, content=[{"type": "text", "text": "Keep this answer."}])
+        answer["time"]["completed"] = answer["time"]["created"] + 1
+        summary = row("summary", "compaction", status="completed", reason="manual", summary="Existing summary.", metadata={
+            "keepID": retained["id"],
+            "subagents": [{"id": "ses_replay_child", "agent": "explore", "status": "running", "title": "Review the fixture"}],
+            "background": [{"kind": "shell", "sessionID": sid, "shellID": "sh_fixture", "command": "echo  test"}],
+        })
+        native = row("provider", "compaction", status="completed", reason="manual", model={**model, "id": "alternate"},
+                     summary="Unreplayable provider summary", native={"messages": []})
+        messages = [row("old", "user", text="This older input must be omitted."), retained, answer, summary,
+                    row("superseded", "system", text="Expired setup note.", description="Old setup"), native,
+                    row("tail", "user", text="Newer retained input."),
+                    row("current", "system", text="Current setup note.", description="Current setup")]
+        info = {"id": sid, "title": "Checkpoint replay", "location": {"directory": str(workspace)}, "model": model,
+                "projectID": "fixture", "cost": 0, "tokens": {"input": 0, "output": 0, "reasoning": 0,
+                                                               "cache": {"read": 0, "write": 0}},
+                "time": {"created": 1_730_000_000_000, "updated": 1_730_000_000_000}}
+        call("create-checkpoint-replay", "POST", "/api/experimental/session/import", {"info": info, "messages": messages,
+                                                                                      "location": info["location"]}, expect=200)
+        expected = (
+            "<summary>\nExisting summary.\n</summary>",
+            "<recent-context>\n[User]: Keep this question.\n\n[Assistant]: Keep this answer.\n</recent-context>",
+            "<subagents>\n- ses_replay_child (explore, running): Review the fixture\n</subagents>",
+            "<background-work>\n- shell (sh_fixture): echo test\n</background-work>",
+        )
+
+        def verify(label, request):
+            user = "\n".join(message_text(item) for item in request["messages"] if item["role"] == "user")
+            model_text = "\n".join(message_text(item) for item in request["messages"])
+            checkpoint = re.findall(r"<conversation-checkpoint>(.*?)</conversation-checkpoint>", user, re.S)
+            checks[label] = {"summary-and-retained-work": len(checkpoint) == 1 and all(text in checkpoint[0] for text in expected),
+                             "new-input": "Newer retained input." in user and "Continue the fixture." in user,
+                             "checkpoint-bounds": all(text not in model_text for text in (
+                                 "This older input must be omitted.", "Expired setup note.", "Unreplayable provider summary")),
+                             "current-system": "Current setup note." in model_text}
+            if not all(checks[label].values()):
+                failures.append(f"{label}: {checks[label]!r}")
+            checks[label]["checkpoint-text"] = checkpoint
+
+        before = data(call("checkpoint-before-history", "GET", path + "/message?order=asc", expect=200))
+        call("checkpoint-generate", "POST", path + "/generate", {"prompt": "Continue the fixture."}, expect=200)
+        verify("checkpoint-generate", model_requests[-1])
+        after = data(call("checkpoint-after-history", "GET", path + "/message?order=asc", expect=200))
+        if before != after:
+            failures.append("Buffered generation rewrote an imported checkpoint")
+        call("checkpoint-prompt", "POST", path + "/prompt", {"id": "msg_replay_followup", "text": "Continue the fixture."}, expect=200)
+        call("checkpoint-wait", "POST", f"/api/experimental/session/{sid}/wait", expect=(204, None))
+        verify("checkpoint-prompt", model_requests[-1])
+
     with provider() as (config, model_requests):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
         with server(daemon, state, workspace, env) as (port, _pid, _ready), ExitStack() as stack:
@@ -458,6 +516,7 @@ def capture(daemon, state, report):
             if not all(checks["rewind"].values()):
                 failures.append(f"rewind: epoch or history mismatch {checks['rewind']!r}")
             generate_cases(stream)
+            replay_checkpoint()
     report["provider_requests"] = model_requests
 
 

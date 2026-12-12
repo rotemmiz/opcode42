@@ -64,7 +64,7 @@ func (runtime *promptRuntime) generateText(ctx context.Context, row session.Read
 	if err != nil {
 		return generatedSessionText{}, err
 	}
-	messages, err := modelMessages(preview.Messages, 1, true)
+	messages, err := modelMessages(preview.Window, 1, true)
 	if err != nil {
 		return generatedSessionText{}, err
 	}

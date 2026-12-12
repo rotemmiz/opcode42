@@ -422,20 +422,32 @@ func (turn promptExecution) recoverUnfinished(ctx context.Context) error {
 }
 
 func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]llm.ModelMessage, error) {
-	history, err := turn.runtime.history.List(ctx, turn.row.ID, transcript.Filter{
-		Order: "asc", MinSystemSequence: turn.instructionBaseline.Sequence,
-	})
+	history, err := turn.runtime.history.Context(ctx, turn.row.ID, transcript.LocalContext)
 	if err != nil {
 		return nil, err
 	}
 	return modelMessages(history, batchSize, false)
 }
 
-func modelMessages(history []transcript.Entry, batchSize int, settledOnly bool) ([]llm.ModelMessage, error) {
-	messages := make([]llm.ModelMessage, 0, len(history))
+func modelMessages(history transcript.ContextWindow, batchSize int, settledOnly bool) ([]llm.ModelMessage, error) {
+	messages := make([]llm.ModelMessage, 0, len(history.Entries))
 	synthetic := make(map[int]bool)
 	lastInput := -1
-	for _, entry := range history {
+	for index, entry := range history.Entries {
+		if entry.Type == "compaction" {
+			var kept []transcript.Entry
+			if index == 0 {
+				kept = history.Kept
+			}
+			message, err := checkpointModelMessage(entry.Native, kept)
+			if err != nil {
+				return nil, err
+			}
+			if message != nil {
+				messages = append(messages, *message)
+			}
+			continue
+		}
 		var record struct {
 			Text     string          `json:"text"`
 			Content  []assistantSpan `json:"content"`
@@ -484,6 +496,8 @@ func modelMessages(history []transcript.Entry, batchSize int, settledOnly bool) 
 			}
 			if json.Unmarshal(record.Metadata, &metadata) == nil && metadata.Notice == "instructions" {
 				msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: instructionSystemUpdate(record.Text)})
+			} else {
+				msg = textMessage(llm.RoleSystem, record.Text)
 			}
 		case "synthetic":
 			synthetic[len(messages)] = true
