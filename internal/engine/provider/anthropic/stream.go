@@ -90,7 +90,8 @@ func (c *Client) Stream(ctx context.Context, req *llm.Request) (<-chan llm.Event
 		_ = resp.Body.Close()
 		go func() {
 			defer close(ch)
-			emit(ctx, ch, llm.Event{Type: llm.EventProviderError, StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(errBody))})
+			emit(ctx, ch, llm.Event{Type: llm.EventProviderError, StatusCode: resp.StatusCode,
+				Message: strings.TrimSpace(string(errBody)), RetryAfter: llm.HTTPRetryAfter(resp.Header.Get("Retry-After"))})
 		}()
 		return ch, nil
 	}
