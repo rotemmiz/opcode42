@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -12,12 +13,15 @@ import (
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/auth"
+	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 	"github.com/rotemmiz/opcode42/internal/engine/runstate"
+	"github.com/rotemmiz/opcode42/internal/pluginbridge"
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/serverv2"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/storage"
 	"github.com/rotemmiz/opcode42/internal/transcript"
+	"github.com/rotemmiz/opcode42/internal/v2provider"
 )
 
 func runV2(opts options) error {
@@ -56,21 +60,46 @@ func runV2(opts options) error {
 	}
 	defer func() { _ = ln.Close() }()
 
-	db, err := storage.Open(storage.DefaultPath())
+	dbPath := storage.DefaultPath()
+	db, err := storage.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("open V2 storage: %w", err)
 	}
 	defer func() { _ = db.Close() }()
 
+	stopping, stop := context.WithCancel(context.Background())
+	defer stop()
+	persistentPTY, err := nativePersistentPTY(stopping, dbPath)
+	if err != nil {
+		return err
+	}
+	if persistentPTY != nil {
+		defer persistentPTY.Close()
+	}
+	pluginScript := os.Getenv("OPCODE42_V2_PLUGIN_HOST")
+	if pluginScript == "" {
+		if executable, err := os.Executable(); err == nil {
+			pluginScript = filepath.Join(filepath.Dir(executable), "opcode42-plugin-host", "worker.ts")
+		}
+	}
 	handler, err := serverv2.New(serverv2.Options{
-		Version:    version,
-		Auth:       authCfg,
-		Cwd:        cwd,
-		Address:    ln.Addr().(*net.TCPAddr),
-		Projects:   project.NewCatalog(db),
-		Sessions:   session.NewStore(db),
-		Runs:       runstate.New(),
-		Transcript: transcript.NewStore(db),
+		Version:       version,
+		Auth:          authCfg,
+		Cwd:           cwd,
+		Address:       ln.Addr().(*net.TCPAddr),
+		Projects:      project.NewCatalog(db),
+		Sessions:      session.NewStore(db),
+		Runs:          runstate.New(),
+		Transcript:    transcript.NewStore(db),
+		CORS:          opts.cors,
+		Stopping:      stopping.Done(),
+		PromptContext: stopping,
+		Provider:      v2provider.New(catalog.NewLive(""), nil),
+		ShellStateDir: filepath.Join(filepath.Dir(dbPath), "shell"),
+		SnapshotDir:   filepath.Join(filepath.Dir(dbPath), "snapshot"),
+		WorktreeDir:   filepath.Join(filepath.Dir(dbPath), "worktree"),
+		PersistentPTY: persistentPTY,
+		Plugins:       pluginbridge.NewV2Host(db, firstNonEmpty(os.Getenv("OPCODE42_V2_PLUGIN_RUNTIME"), "bun"), pluginScript),
 	})
 	if err != nil {
 		return err
@@ -79,12 +108,17 @@ func runV2(opts options) error {
 	mdnsSvc := startMDNS(opts, ln, authCfg.Required())
 	defer mdnsSvc.Shutdown()
 	srv := newHTTPServer(handler)
-	return serveHTTP(srv, ln, func() error {
+	serveErr := serveHTTP(srv, ln, func() error {
+		stop()
 		mdnsSvc.Shutdown()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return srv.Shutdown(ctx)
 	})
+	stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return errors.Join(serveErr, handler.Close(ctx))
 }
 
 func nativeListenAddress(host string) (netip.Addr, error) {

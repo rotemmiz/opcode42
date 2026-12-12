@@ -4,6 +4,19 @@ on:
   pull_request:
     paths:
       - "android/**"
+      - "cmd/opcoded/**"
+      - "internal/auth/**"
+      - "internal/config/**"
+      - "internal/engine/provider/**"
+      - "internal/project/**"
+      - "internal/pty/**"
+      - "internal/serverv2/**"
+      - "internal/session/**"
+      - "internal/storage/**"
+      - "internal/transcript/**"
+      - "internal/v2provider/**"
+      - "internal/v2shell/**"
+      - "internal/worktree/**"
       - "bench/cmd/scripted-model/**"
       - "bench/scripted/**"
       - "bench/workloads/streamed-text.v1.json"
@@ -24,6 +37,19 @@ on:
     branches: [main]
     paths:
       - "android/**"
+      - "cmd/opcoded/**"
+      - "internal/auth/**"
+      - "internal/config/**"
+      - "internal/engine/provider/**"
+      - "internal/project/**"
+      - "internal/pty/**"
+      - "internal/serverv2/**"
+      - "internal/session/**"
+      - "internal/storage/**"
+      - "internal/transcript/**"
+      - "internal/v2provider/**"
+      - "internal/v2shell/**"
+      - "internal/worktree/**"
       - "bench/cmd/scripted-model/**"
       - "bench/scripted/**"
       - "bench/workloads/streamed-text.v1.json"
@@ -187,6 +213,25 @@ jobs:
           scripts/android-e2e.sh v2-events
           scripts/android-e2e.sh v2-events-tool
           scripts/android-e2e.sh v2-usability
+
+          go_candidate="$RUNNER_TEMP/opcoded-android-read"
+          go_settings="$RUNNER_TEMP/opcoded-android-read.json"
+          go build -o "$go_candidate" ./cmd/opcoded
+          jq -n --arg version "$("$go_candidate" -version)" \
+            '{version: $version, arguments: ["-experimental-v2", "-host", "127.0.0.1", "-port", "<port>"],
+              password_env: "OPENCODE_PASSWORD"}' > "$go_settings"
+          sha256sum "$go_candidate" "$go_settings" > "$ANDROID_E2E_OUTPUT_DIR/go-candidate-sha256sums.txt"
+          (
+            unset ANDROID_E2E_V2_ORACLE
+            export ANDROID_E2E_V2_CANDIDATE="$go_candidate"
+            export ANDROID_E2E_V2_CANDIDATE_CONFIG="$go_settings"
+            export ANDROID_E2E_OUTPUT_DIR="$ANDROID_E2E_OUTPUT_DIR/go-candidate"
+            scripts/android-e2e.sh v2 opensPagedHistoryAndSwitchesBetweenSavedV2Servers
+            scripts/android-e2e.sh v2-stream
+            scripts/android-e2e.sh v2-decisions
+            scripts/android-e2e.sh v2-events-tool
+            scripts/android-e2e.sh v2-pty
+          )
 
       - name: Upload screen recording and test logs
         if: always()

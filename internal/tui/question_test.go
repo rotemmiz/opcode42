@@ -274,30 +274,6 @@ func TestQuestion_EmptyOptionsCanCustomText(t *testing.T) {
 	}
 }
 
-func TestQuestion_SSEClearResetsState(t *testing.T) {
-	m := openSes(New(Config{URL: "http://x"}), "ses_1")
-	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.store = m.store.Reduce(questionEvent(t, "qst_1", []QuestionInfo{
-		{Question: "Q1", Options: []QuestionOption{opt("a1"), opt("a2")}},
-		{Question: "Q2", Options: []QuestionOption{opt("b1")}},
-	}))
-	m, _ = step(t, m, key("enter")) // advance to Q2 (tab=1, answers has 1)
-	// the request is cleared out-of-band (replied elsewhere)
-	props, _ := json.Marshal(map[string]any{"requestID": "qst_1"})
-	m, _ = step(t, m, sseEventMsg{ev: opcode42client.SSEEvent{Type: "question.replied", Properties: props}})
-	if m.pendingQuestion() != nil {
-		t.Fatal("SSE replied should clear the pending question")
-	}
-	if m.qBody.tab != 0 || m.qBody.answers != nil {
-		t.Fatalf("a cleared question should reset step state, tab=%d answers=%+v", m.qBody.tab, m.qBody.answers)
-	}
-}
-
-// TestQuestion_SSERepliedRecordsAnsweredCard asserts the SSE question.replied
-// event records an answered card in the store (plan 08e §E4) so the question
-// stays visible in the stream history. The SSE event carries only the request
-// id, so the card's Answers is empty (the local reply path fills the labels; the
-// SSE path is the fallback for replies that originated elsewhere).
 func TestQuestion_SSERepliedRecordsAnsweredCard(t *testing.T) {
 	s := newStore()
 	s = s.Reduce(questionEvent(t, "qst_1", []QuestionInfo{{Question: "pick a color", Header: "Color"}}))
@@ -366,31 +342,6 @@ func TestQuestionRepliedMsg_RecordsAnsweredCardWithLabels(t *testing.T) {
 // TestQuestionRepliedMsg_DedupsWithSSEEvent asserts that when the local reply
 // path records an answered card and the SSE question.replied event then
 // arrives, the answered-questions slice keeps a single entry (deduped by id).
-func TestQuestionRepliedMsg_DedupsWithSSEEvent(t *testing.T) {
-	m := openSes(New(Config{URL: "http://x"}), "ses_1")
-	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.store = m.store.Reduce(questionEvent(t, "qst_1", []QuestionInfo{
-		{Question: "Q", Options: []QuestionOption{opt("a"), opt("b")}},
-	}))
-	m, _ = step(t, m, key("enter")) // reply with [[a]] (single → immediate)
-	m, _ = step(t, m, questionRepliedMsg{id: "qst_1"})
-	// The SSE event arrives after the local reply.
-	props, _ := json.Marshal(map[string]any{"requestID": "qst_1"})
-	m, _ = step(t, m, sseEventMsg{ev: opcode42client.SSEEvent{Type: "question.replied", Properties: props}})
-	got := m.store.answeredQuestions["ses_1"]
-	if len(got) != 1 {
-		t.Fatalf("dedup should keep one answered card; got %+v", got)
-	}
-	if len(got[0].Answers) != 1 || got[0].Answers[0][0] != "a" {
-		t.Fatalf("the local labels should be retained, not overwritten by the SSE fallback; got %+v", got[0].Answers)
-	}
-}
-
-// TestQuestionRepliedMsg_LocalRejectRecordsSkipped asserts the local reject
-// path (esc → rejectQuestionCmd → questionRepliedMsg success) records an
-// answered card with Skipped=true, NOT the highlighted-but-not-submitted
-// labels (plan 08e §E4). The qBody.rejecting flag distinguishes the in-flight
-// action so recordLocalAnsweredQuestion records Skipped for a reject.
 func TestQuestionRepliedMsg_LocalRejectRecordsSkipped(t *testing.T) {
 	m := openSes(New(Config{URL: "http://x"}), "ses_1")
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
@@ -458,44 +409,6 @@ func TestQuestion_ReplyAfterFailedRejectRecordsLabels(t *testing.T) {
 // SSE event is then applied by questionRepliedMsg (a no-op dedup-wise). This
 // guards the plan 08e §E4 design: the SSE-clear-during-replying is deferred
 // to avoid losing the labels.
-func TestQuestionRepliedMsg_SSEArrivesFirst_UpgradesWithLabels(t *testing.T) {
-	m := openSes(New(Config{URL: "http://x"}), "ses_1")
-	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.store = m.store.Reduce(questionEvent(t, "qst_1", []QuestionInfo{
-		{Question: "Q", Options: []QuestionOption{opt("a"), opt("b")}},
-	}))
-	m, _ = step(t, m, key("enter")) // reply with [[a]] (replying=true, cmd dispatched)
-	// The SSE event arrives before the HTTP response (out of order). It is
-	// deferred (not applied) because replying is true; the pending question
-	// stays in the store so recordLocalAnsweredQuestion can still find it.
-	props, _ := json.Marshal(map[string]any{"requestID": "qst_1"})
-	m, _ = step(t, m, sseEventMsg{ev: opcode42client.SSEEvent{Type: "question.replied", Properties: props}})
-	if m.qDeferredSSE.Type != "question.replied" {
-		t.Fatalf("the SSE event should be deferred; got %+v", m.qDeferredSSE)
-	}
-	if m.pendingQuestion() == nil {
-		t.Fatal("the pending question should still be in the store (SSE deferred)")
-	}
-	// The HTTP response arrives; the local path records the labels, then
-	// applies the deferred SSE event (a no-op dedup-wise) + clears the question.
-	m, _ = step(t, m, questionRepliedMsg{id: "qst_1"})
-	got := m.store.answeredQuestions["ses_1"]
-	if len(got) != 1 {
-		t.Fatalf("one answered card expected; got %+v", got)
-	}
-	if len(got[0].Answers) != 1 || got[0].Answers[0][0] != "a" {
-		t.Fatalf("the local labels should be recorded; got %+v", got[0].Answers)
-	}
-	if m.qDeferredSSE.Type != "" {
-		t.Fatalf("the deferred SSE event should be applied + cleared; got %+v", m.qDeferredSSE)
-	}
-	if m.pendingQuestion() != nil {
-		t.Fatal("the pending question should be cleared after questionRepliedMsg")
-	}
-}
-
-// TestRenderSession_ShowsAnsweredQuestionCard asserts a finalized question
-// renders as a collapsed in-stream card with the selected labels (plan 08e §E4).
 func TestRenderSession_ShowsAnsweredQuestionCard(t *testing.T) {
 	m := seededSessionModel(t)
 	m.store = m.store.Reduce(questionEvent(t, "qst_1", []QuestionInfo{

@@ -107,11 +107,10 @@ func TestH1a_SlashShareExportCopy(t *testing.T) {
 	m.input.SetValue("/copy")
 	m.ac = autocomplete{open: true, mode: acSlash, items: filterSlash("copy", nil), sel: 0}
 	next, cmd := m.acceptSlash()
-	m = next.(Model)
 	if cmd == nil {
 		t.Fatal("/copy should dispatch copyClipboardCmd")
 	}
-	if !strings.Contains(m.status, "copied transcript") {
-		t.Fatalf("status = %q", m.status)
+	if next.(Model).input.Value() != "" {
+		t.Fatal("/copy should clear the composer")
 	}
 }

@@ -60,8 +60,9 @@ type Event struct {
 	Delta string `json:"delta,omitempty"`
 
 	// step-finish
-	Reason string      `json:"reason,omitempty"`
-	Usage  *TokenUsage `json:"usage,omitempty"`
+	Reason    string      `json:"reason,omitempty"`
+	RawReason string      `json:"rawReason,omitempty"`
+	Usage     *TokenUsage `json:"usage,omitempty"`
 
 	// provider-error
 	StatusCode int    `json:"statusCode,omitempty"`

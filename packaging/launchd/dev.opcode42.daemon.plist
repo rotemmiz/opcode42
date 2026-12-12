@@ -8,6 +8,7 @@
     # launchctl setenv OPENCODE_SERVER_PASSWORD "$(openssl rand -base64 24)"
     launchctl load ~/Library/LaunchAgents/dev.opcode42.daemon.plist
 
+  Install opcoded and opencode-pty from the unpacked release into the same directory.
   Replace /usr/local/bin/opcoded with your install path if different.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

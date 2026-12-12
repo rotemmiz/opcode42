@@ -16,6 +16,9 @@ import (
 // ErrSessionNotFound is returned when the requested session does not exist.
 var ErrSessionNotFound = errors.New("transcript session not found")
 
+// ErrNativeRecordExists identifies a duplicate transcript ID in a strict batch.
+var ErrNativeRecordExists = errors.New("native transcript record already exists")
+
 // Store reads the durable session transcript.
 type Store struct{ db *storage.DB }
 
@@ -24,10 +27,13 @@ func NewStore(db *storage.DB) *Store { return &Store{db: db} }
 
 // Filter selects a page in ascending or descending insertion order.
 type Filter struct {
-	Order  string
-	Type   string
-	Limit  int
-	Anchor *Anchor
+	MessageID string
+	Order     string
+	Type      string
+	Limit     int
+	Anchor    *Anchor
+	// MinSystemSequence excludes system messages already folded into a model baseline.
+	MinSystemSequence int64
 }
 
 // Anchor identifies the exclusive boundary for the next or previous page.
@@ -48,18 +54,9 @@ type Entry struct {
 // AppendNative persists a V2 record in arrival order. Repeating an identical
 // write succeeds without changing its position. A conflicting ID fails.
 func (s *Store) AppendNative(ctx context.Context, sessionID string, record json.RawMessage) error {
-	var envelope struct {
-		ID   string `json:"id"`
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(record, &envelope); err != nil {
-		return fmt.Errorf("decode native transcript record: %w", err)
-	}
-	if !strings.HasPrefix(envelope.ID, "msg_") {
-		return errors.New("native transcript record id must start with msg_")
-	}
-	if envelope.Type == "" {
-		return errors.New("native transcript record requires type")
+	entry, err := decodeNativeRecord(record)
+	if err != nil {
+		return err
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -67,31 +64,151 @@ func (s *Store) AppendNative(ctx context.Context, sessionID string, record json.
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	body := string(record)
-	result, err := tx.ExecContext(ctx, `
-		INSERT INTO session_transcript (id, session_id, type, native)
-		SELECT ?, ?, ?, ?
-		WHERE NOT EXISTS (SELECT 1 FROM session_transcript WHERE id = ?)`,
-		envelope.ID, sessionID, envelope.Type, body, envelope.ID)
-	if err != nil {
-		return fmt.Errorf("insert native transcript record %q: %w", envelope.ID, err)
-	}
-	inserted, err := result.RowsAffected()
+	inserted, err := insertNativeRecord(ctx, tx, sessionID, entry)
 	if err != nil {
 		return err
 	}
-	if inserted == 0 {
+	if !inserted {
 		var storedSession string
 		var storedBody sql.NullString
-		if err := tx.QueryRowContext(ctx, "SELECT session_id, native FROM session_transcript WHERE id = ?", envelope.ID).
+		if err := tx.QueryRowContext(ctx, "SELECT session_id, native FROM session_transcript WHERE id = ?", entry.ID).
 			Scan(&storedSession, &storedBody); err != nil {
 			return err
 		}
-		if storedSession != sessionID || !storedBody.Valid || storedBody.String != body {
-			return fmt.Errorf("native transcript record %q conflicts with an existing record", envelope.ID)
+		if storedSession != sessionID || !storedBody.Valid || storedBody.String != string(entry.Native) {
+			return fmt.Errorf("native transcript record %q conflicts with an existing record", entry.ID)
 		}
 	}
 	return tx.Commit()
+}
+
+// AppendNativeBatch inserts unnumbered records in order in the caller's transaction.
+func AppendNativeBatch(ctx context.Context, tx *sql.Tx, sessionID string, records []json.RawMessage) error {
+	for _, record := range records {
+		if _, err := appendNativeRecord(ctx, tx, sessionID, record); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AppendNativeEvent stores a record and its aggregate sequence in the caller's transaction.
+func AppendNativeEvent(ctx context.Context, tx *sql.Tx, sessionID string, record json.RawMessage, sequence int64) error {
+	messageID, err := appendNativeRecord(ctx, tx, sessionID, record)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO session_transcript_event_sequence (message_id, event_sequence)
+		VALUES (?, ?)`, messageID, sequence); err != nil {
+		return fmt.Errorf("persist transcript event sequence for %q: %w", messageID, err)
+	}
+	return nil
+}
+
+func appendNativeRecord(ctx context.Context, tx *sql.Tx, sessionID string, record json.RawMessage) (string, error) {
+	entry, err := decodeNativeRecord(record)
+	if err != nil {
+		return "", err
+	}
+	inserted, err := insertNativeRecord(ctx, tx, sessionID, entry)
+	if err != nil {
+		return "", err
+	}
+	if !inserted {
+		return "", fmt.Errorf("%w: %q", ErrNativeRecordExists, entry.ID)
+	}
+	return entry.ID, nil
+}
+
+// EventSequencesInTx returns the saved aggregate sequence of each numbered message.
+// Legacy and older native messages may have no recorded event sequence.
+func EventSequencesInTx(ctx context.Context, tx *sql.Tx, sessionID string) (map[string]int64, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT entry.id, numbered.event_sequence
+		FROM session_transcript AS entry JOIN session_transcript_event_sequence AS numbered ON numbered.message_id = entry.id
+		WHERE entry.session_id = ?`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	sequences := make(map[string]int64)
+	for rows.Next() {
+		var id string
+		var sequence int64
+		if err := rows.Scan(&id, &sequence); err != nil {
+			return nil, err
+		}
+		sequences[id] = sequence
+	}
+	return sequences, rows.Err()
+}
+
+// CheckNativeBatch checks IDs in the caller's transaction against the ledger
+// and the other records in the batch.
+func CheckNativeBatch(ctx context.Context, tx *sql.Tx, records []json.RawMessage) error {
+	if len(records) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(records))
+	seen := make(map[string]struct{}, len(records))
+	for _, record := range records {
+		entry, err := decodeNativeRecord(record)
+		if err != nil {
+			return err
+		}
+		if _, exists := seen[entry.ID]; exists {
+			return fmt.Errorf("%w: %q", ErrNativeRecordExists, entry.ID)
+		}
+		seen[entry.ID] = struct{}{}
+		ids = append(ids, entry.ID)
+	}
+
+	// A JSON array uses one SQL parameter even for a large import.
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM json_each(?) AS candidate
+			WHERE EXISTS (SELECT 1 FROM session_transcript WHERE id = candidate.value)
+		)`, string(encoded)).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return ErrNativeRecordExists
+	}
+	return nil
+}
+
+func decodeNativeRecord(record json.RawMessage) (Entry, error) {
+	var envelope struct {
+		ID   string `json:"id"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(record, &envelope); err != nil {
+		return Entry{}, fmt.Errorf("decode native transcript record: %w", err)
+	}
+	if !strings.HasPrefix(envelope.ID, "msg_") {
+		return Entry{}, errors.New("native transcript record id must start with msg_")
+	}
+	if envelope.Type == "" {
+		return Entry{}, errors.New("native transcript record requires type")
+	}
+	return Entry{ID: envelope.ID, Type: envelope.Type, Native: record}, nil
+}
+
+func insertNativeRecord(ctx context.Context, tx *sql.Tx, sessionID string, entry Entry) (bool, error) {
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO session_transcript (id, session_id, type, native)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(id) DO NOTHING`, entry.ID, sessionID, entry.Type, string(entry.Native))
+	if err != nil {
+		return false, fmt.Errorf("insert native transcript record %q: %w", entry.ID, err)
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 // List resolves the session and anchor and loads legacy parts in the same
@@ -110,7 +227,15 @@ func (s *Store) List(ctx context.Context, sessionID string, filter Filter) ([]En
 	if !exists {
 		return nil, ErrSessionNotFound
 	}
+	entries, err := ListInTx(ctx, tx, sessionID, filter)
+	if err != nil {
+		return nil, err
+	}
+	return entries, tx.Commit()
+}
 
+// ListInTx reads the transcript and legacy parts for a known session in the caller's transaction.
+func ListInTx(ctx context.Context, tx *sql.Tx, sessionID string, filter Filter) ([]Entry, error) {
 	previous := filter.Anchor != nil && filter.Anchor.Direction == "previous"
 	order, comparison := "DESC", "<"
 	if (filter.Order == "asc") != previous {
@@ -118,6 +243,10 @@ func (s *Store) List(ctx context.Context, sessionID string, filter Filter) ([]En
 	}
 	where := "WHERE session_id = ?"
 	args := []any{sessionID}
+	if filter.MessageID != "" {
+		where += " AND id = ?"
+		args = append(args, filter.MessageID)
+	}
 	if filter.Anchor != nil {
 		where += " AND sequence " + comparison + " (SELECT sequence FROM session_transcript WHERE id = ? AND session_id = ?)"
 		args = append(args, filter.Anchor.ID, sessionID)
@@ -125,6 +254,11 @@ func (s *Store) List(ctx context.Context, sessionID string, filter Filter) ([]En
 	if filter.Type != "" {
 		where += " AND type = ?"
 		args = append(args, filter.Type)
+	}
+	if filter.MinSystemSequence > 0 {
+		where += ` AND (type != 'system' OR COALESCE((SELECT event_sequence FROM session_transcript_event_sequence
+			WHERE message_id = session_transcript.id), 0) >= ?)`
+		args = append(args, filter.MinSystemSequence)
 	}
 	limit := filter.Limit
 	if limit <= 0 {
@@ -169,7 +303,7 @@ func (s *Store) List(ctx context.Context, sessionID string, filter Filter) ([]En
 	if previous {
 		slices.Reverse(entries)
 	}
-	return entries, tx.Commit()
+	return entries, nil
 }
 
 func decodeLegacy(entry *Entry, data, parts string) error {

@@ -1,6 +1,7 @@
 package theme
 
 import (
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,11 +10,11 @@ import (
 func TestDefaultPaletteMatchesTokens(t *testing.T) {
 	p := Default()
 	cases := map[string]Color{
-		"#15171a": p.Bg, "#1c1f23": p.BgPanel, "#20242a": p.BgElev,
-		"#d6dade": p.Fg, "#8b929a": p.FgDim,
-		"#6fa8dc": p.Blue, "#8cc265": p.Green, "#e0606e": p.Red,
-		"#d99a4e": p.Amber, "#b08cd4": p.Purple, "#5fb3c4": p.Cyan,
-		"#1a1207": p.SelFg,
+		"#121720": p.Bg, "#1a2230": p.BgPanel, "#222c3e": p.BgElev,
+		"#e4eef8": p.Fg, "#a6b8d3": p.FgDim,
+		"#83baff": p.Blue, "#a8e07b": p.Green, "#ff818f": p.Red,
+		"#ffc165": p.Amber, "#c9a0ff": p.Purple, "#6fdcec": p.Cyan,
+		"#201606": p.SelFg,
 	}
 	for hex, got := range cases {
 		if string(got) != hex {
@@ -22,6 +23,40 @@ func TestDefaultPaletteMatchesTokens(t *testing.T) {
 	}
 	if p.Accent() != p.Blue {
 		t.Fatalf("accent should alias blue")
+	}
+}
+
+func TestDefaultDarkTextContrast(t *testing.T) {
+	p := Default()
+	luminance := func(color Color) float64 {
+		r, g, b, _ := color.RGBA()
+		linear := func(channel uint32) float64 {
+			value := float64(channel) / 65535
+			if value <= 0.04045 {
+				return value / 12.92
+			}
+			return math.Pow((value+0.055)/1.055, 2.4)
+		}
+		return 0.2126*linear(r) + 0.7152*linear(g) + 0.0722*linear(b)
+	}
+	for _, pair := range []struct {
+		name   string
+		fg, bg Color
+	}{
+		{"composer placeholder", p.FgGhost, p.BgElev},
+		{"keyboard hints", p.FgFaint, p.Bg},
+		{"sidebar metadata", p.FgFaint, p.BgPanel},
+		{"selected command", p.SelFg, p.SelBg},
+		{"connected version badge", p.Cyan, p.BgPanel},
+		{"reconnect warning", p.Amber, p.BgElev},
+		{"added diff line", p.Diff.Added, p.Diff.AddedBg},
+		{"removed diff line", p.Diff.Removed, p.Diff.RemovedBg},
+	} {
+		light, dark := luminance(pair.fg), luminance(pair.bg)
+		contrast := (max(light, dark) + 0.05) / (min(light, dark) + 0.05)
+		if contrast < 4.5 {
+			t.Errorf("%s contrast %.2f is below 4.5:1", pair.name, contrast)
+		}
 	}
 }
 
@@ -159,14 +194,14 @@ func TestDiffPaletteDefaultValues(t *testing.T) {
 		{"Diff.Removed", p.Diff.Removed, p.Red},
 		{"Diff.Context", p.Diff.Context, p.Cyan},
 		{"Diff.HunkHeader", p.Diff.HunkHeader, p.Cyan},
-		{"Diff.HighlightAdded", p.Diff.HighlightAdded, "#b8db87"},
-		{"Diff.HighlightRemoved", p.Diff.HighlightRemoved, "#e26a75"},
-		{"Diff.AddedBg", p.Diff.AddedBg, "#1f2e24"},
-		{"Diff.RemovedBg", p.Diff.RemovedBg, "#2e1f23"},
+		{"Diff.HighlightAdded", p.Diff.HighlightAdded, "#c8f694"},
+		{"Diff.HighlightRemoved", p.Diff.HighlightRemoved, "#ff9eab"},
+		{"Diff.AddedBg", p.Diff.AddedBg, "#193a37"},
+		{"Diff.RemovedBg", p.Diff.RemovedBg, "#442130"},
 		{"Diff.ContextBg", p.Diff.ContextBg, p.BgPanel},
 		{"Diff.LineNumber", p.Diff.LineNumber, p.FgFaint},
-		{"Diff.AddedLineNumberBg", p.Diff.AddedLineNumberBg, "#182620"},
-		{"Diff.RemovedLineNumberBg", p.Diff.RemovedLineNumberBg, "#271a1f"},
+		{"Diff.AddedLineNumberBg", p.Diff.AddedLineNumberBg, "#16322f"},
+		{"Diff.RemovedLineNumberBg", p.Diff.RemovedLineNumberBg, "#391b28"},
 	}
 	for _, c := range cases {
 		if c.got != c.want {

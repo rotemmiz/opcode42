@@ -126,7 +126,6 @@ func TestSidebar_ShowsTokensAndCost(t *testing.T) {
 		"88,021 tokens",
 		"44% used", // round(88021/200000*100)
 		"$0.01 spent",
-		"LSP",
 		"Opcode42",
 	} {
 		if !strings.Contains(plain, want) {
@@ -304,34 +303,16 @@ func TestStatusBar_BackgroundFill(t *testing.T) {
 	}
 }
 
-// TestSidebar_SectionsPresent verifies the M8 sidebar layout: CONTEXT and LSP
-// sections must always appear, and their labels must be visible regardless of
-// whether token data is available. This mirrors opencode scene 06 where the
-// sidebar always shows both sections.
-func TestSidebar_SectionsPresent(t *testing.T) {
-	cases := []struct {
-		name     string
-		hasToken bool
-	}{
-		{"with tokens", true},
-		{"no tokens", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			m := New(Config{URL: "http://x", SessionID: "ses_1"})
-			m.width, m.height = 120, 24
-			ss := Session{ID: "ses_1", Title: "T"}
-			if tc.hasToken {
-				ss.Tokens.Input, ss.Tokens.Output = 500, 100
-			}
-			m.store.sessions = []Session{ss}
-			out := m.sidebarView()
-			for _, want := range []string{"CONTEXT", "LSP"} {
-				if !strings.Contains(out, want) {
-					t.Errorf("sidebar (%s) missing section %q", tc.name, want)
-				}
-			}
-		})
+func TestSidebar_ContextWithoutTokenData(t *testing.T) {
+	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m.width, m.height = 140, 24
+	m.store.sessions = []Session{{ID: "ses_1", Title: "T"}}
+
+	out := stripANSI(m.sidebarView())
+	for _, want := range []string{"CONTEXT", "0 tokens", "0% used"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("sidebar missing %q in:\n%s", want, out)
+		}
 	}
 }
 
@@ -382,8 +363,9 @@ func TestSidebar_FooterHasGreenDot(t *testing.T) {
 	}
 }
 
-// TestSidebar_RepoBranchWrapsWithoutEllipsis pins the cwd + branch footer:
-// long paths wrap inside the sidebar instead of truncating with "…".
+// TestSidebar_RepoBranchWrapsWithoutEllipsis pins the cwd:branch footer:
+// path and branch share one soft-wrapped line (plan 08c `~/path:branch`),
+// never two separate rows, and never truncate with "…".
 func TestSidebar_RepoBranchWrapsWithoutEllipsis(t *testing.T) {
 	longDir := filepath.Join(t.TempDir(), "users-rotemmiz-git-opcode42-super-long-path-segment")
 	if err := os.MkdirAll(longDir, 0o755); err != nil {
@@ -400,15 +382,25 @@ func TestSidebar_RepoBranchWrapsWithoutEllipsis(t *testing.T) {
 	if strings.Contains(plain, "…") {
 		t.Fatalf("sidebar cwd/branch should wrap, not ellipsize:\n%s", plain)
 	}
-	// Soft-wrap may split the branch across lines — check head + tail.
-	if !strings.Contains(plain, "feature/very-long-branch") {
+	if !strings.Contains(plain, "opcode42") || !strings.Contains(plain, "path-segment") {
+		t.Fatalf("sidebar missing path content:\n%s", plain)
+	}
+	// Soft-wrap may break mid-token; require path:branch join + branch pieces.
+	if !strings.Contains(plain, "path-segment:feature/") {
+		t.Fatalf("sidebar should render path:branch (got no path-segment:feature/):\n%s", plain)
+	}
+	if !strings.Contains(plain, "feature/very-long") {
 		t.Fatalf("sidebar missing branch head:\n%s", plain)
 	}
 	if !strings.Contains(plain, "for-wrap") && !strings.Contains(plain, "wrap") {
 		t.Fatalf("sidebar missing branch tail:\n%s", plain)
 	}
-	if !strings.Contains(plain, "opcode42") || !strings.Contains(plain, "path-segment") {
-		t.Fatalf("sidebar missing path content:\n%s", plain)
+	// Branch must not appear as its own footer row with no path prefix.
+	for _, line := range strings.Split(plain, "\n") {
+		trim := strings.TrimSpace(line)
+		if trim == "feature/very-long-branch-name-for-wrap" {
+			t.Fatalf("branch rendered on its own line (want path:branch):\n%s", plain)
+		}
 	}
 }
 

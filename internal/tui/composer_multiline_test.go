@@ -6,6 +6,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 // The composer (blue accent bar + textarea) must never render wider than the
@@ -24,11 +26,13 @@ func TestComposer_FitsTerminalWidth(t *testing.T) {
 
 // The composer must be a real multi-line editor: ctrl+j, ctrl+enter and
 // alt+enter (and shift+enter where the terminal supports it) insert a newline,
-// plain enter submits, and the box auto-grows with content then collapses on
-// submit. Single-line was the bug. ctrl+enter / alt+enter mirror opencode's
+// plain enter submits, and the box auto-grows with content then collapses when
+// the server admits the prompt. ctrl+enter / alt+enter mirror opencode's
 // input_newline keybind (tui/config/keybind.ts:163).
 func TestComposer_CtrlJNewline_EnterSubmits(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_1"})
+	defer m.Close()
+	m.conn = Connected
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24}) // give it a width
 	m, _ = step(t, m, key("a"))
 	m, _ = step(t, m, key("ctrl+j"))
@@ -50,20 +54,24 @@ func TestComposer_CtrlJNewline_EnterSubmits(t *testing.T) {
 		t.Fatalf("ScrollYOffset = %d, want 0 when both lines fit", m.input.ScrollYOffset())
 	}
 
-	next, cmd := step(t, m, key("enter"))
-	if cmd == nil {
-		t.Fatal("enter should submit the multi-line prompt")
+	m, cmd := step(t, m, key("enter"))
+	attempt := m.nativePrompt
+	if cmd == nil || attempt == nil || attempt.text != "a\nb" {
+		t.Fatalf("enter should submit the multi-line prompt: %+v", attempt)
 	}
-	if next.input.Value() != "" {
-		t.Fatalf("submit should clear the composer, got %q", next.input.Value())
+	if m.input.Value() != "a\nb" || m.input.Height() < 2 {
+		t.Fatal("the multi-line draft should remain visible until admission")
 	}
-	if next.input.Height() != 1 {
-		t.Fatalf("composer should collapse to 1 row after submit, got %d", next.input.Height())
+	m, _ = step(t, m, nativePromptMsg{client: m.native, attempt: attempt, applied: attempt.draft,
+		admitted: openv2.InboxItem{ID: attempt.id, SessionID: "ses_1"}})
+	if m.input.Value() != "" || m.input.Height() != 1 {
+		t.Fatalf("admission should clear and collapse the composer, got %q in %d rows", m.input.Value(), m.input.Height())
 	}
 
 	// ctrl+enter and alt+enter must also insert newlines (plan 17 §G3).
 	for _, k := range []string{"ctrl+enter", "alt+enter"} {
-		m2 := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+		m2 := NewV2(Config{URL: "http://x", SessionID: "ses_1"})
+		defer m2.Close()
 		m2, _ = step(t, m2, tea.WindowSizeMsg{Width: 80, Height: 24})
 		m2, _ = step(t, m2, key("a"))
 		m2, _ = step(t, m2, key(k))

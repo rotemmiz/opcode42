@@ -7,8 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/rotemmiz/opcode42/internal/transcript"
 )
@@ -110,7 +114,7 @@ type historyPage struct {
 	} `json:"cursor"`
 }
 
-func sessionHistoryHandler(store *transcript.Store) http.HandlerFunc {
+func sessionHistoryHandler(store *transcript.Store, prompts *promptRuntime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := sessionPathID(w, r)
 		if !ok {
@@ -138,6 +142,7 @@ func sessionHistoryHandler(store *transcript.Store) http.HandlerFunc {
 			filter.Order = cursor.Order
 			filter.Anchor = &transcript.Anchor{ID: cursor.ID, Direction: cursor.Direction}
 		}
+		live := prompts.liveText(id)
 		entries, err := store.List(r.Context(), id, filter)
 		if errors.Is(err, transcript.ErrSessionNotFound) {
 			writeSessionNotFound(w, id)
@@ -149,14 +154,10 @@ func sessionHistoryHandler(store *transcript.Store) http.HandlerFunc {
 		}
 		page := historyPage{Data: make([]json.RawMessage, 0, len(entries))}
 		for _, entry := range entries {
-			raw := entry.Native
-			if entry.Legacy != nil {
-				var err error
-				raw, err = transcript.ProjectLegacy(*entry.Legacy, entry.LegacyPartTimes)
-				if err != nil {
-					writeUnexpected(w, r, fmt.Errorf("project transcript entry %q: %w", entry.ID, err))
-					return
-				}
+			raw, err := projectHistoryEntry(entry, live)
+			if err != nil {
+				writeUnexpected(w, r, err)
+				return
 			}
 			page.Data = append(page.Data, raw)
 		}
@@ -166,6 +167,64 @@ func sessionHistoryHandler(store *transcript.Store) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, page)
 	}
+}
+
+func sessionMessageHandler(store *transcript.Store, prompts *promptRuntime) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sessionID, ok := sessionPathID(w, r)
+		if !ok {
+			return
+		}
+		messageID, err := url.PathUnescape(chi.URLParam(r, "messageID"))
+		if err != nil || !utf8.ValidString(messageID) {
+			notFound(w, r)
+			return
+		}
+		if !strings.HasPrefix(messageID, "msg_") {
+			writeJSON(w, http.StatusBadRequest, invalidRequest("Params", "messageID", `Expected a string starting with "msg_"`))
+			return
+		}
+		live := prompts.liveText(sessionID)
+		entries, err := store.List(r.Context(), sessionID, transcript.Filter{MessageID: messageID, Limit: 1})
+		switch {
+		case errors.Is(err, transcript.ErrSessionNotFound):
+			writeSessionNotFound(w, sessionID)
+		case err != nil:
+			writeUnexpected(w, r, err)
+		case len(entries) == 0:
+			writeMessageNotFound(w, sessionID, messageID)
+		default:
+			raw, err := projectHistoryEntry(entries[0], live)
+			if err != nil {
+				writeUnexpected(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, dataResponse[json.RawMessage]{Data: raw})
+		}
+	}
+}
+
+func writeMessageNotFound(w http.ResponseWriter, sessionID, messageID string) {
+	writeJSON(w, http.StatusNotFound, struct {
+		apiError
+		SessionID string `json:"sessionID"`
+		MessageID string `json:"messageID"`
+	}{apiError{Tag: "MessageNotFoundError", Message: "Message not found: " + messageID}, sessionID, messageID})
+}
+
+func projectHistoryEntry(entry transcript.Entry, live livePromptText) (json.RawMessage, error) {
+	raw := entry.Native
+	if entry.Legacy != nil {
+		var err error
+		raw, err = transcript.ProjectLegacy(*entry.Legacy, entry.LegacyPartTimes)
+		if err != nil {
+			return nil, fmt.Errorf("project transcript entry %q: %w", entry.ID, err)
+		}
+	}
+	if entry.Type == "assistant" && entry.ID == live.messageID && live.text != "" {
+		raw = overlayLivePromptText(raw, live)
+	}
+	return raw, nil
 }
 
 func writeInvalidHistoryCursor(w http.ResponseWriter, message string) {
@@ -188,4 +247,30 @@ func encodeHistoryCursor(id, order, direction string) *string {
 	canonical := historyCursorLineSeparators.Replace(strings.TrimSuffix(encoded.String(), "\n"))
 	token := base64.RawURLEncoding.EncodeToString([]byte(canonical))
 	return &token
+}
+
+// History reads can see in-flight deltas. Only completed spans are projected
+// to SQLite, so a passive reopen preserves the committed transcript prefix.
+func overlayLivePromptText(record json.RawMessage, live livePromptText) json.RawMessage {
+	var row map[string]any
+	if err := json.Unmarshal(record, &row); err != nil {
+		return record
+	}
+	content, ok := row["content"].([]any)
+	if !ok || live.index >= len(content) {
+		return record
+	}
+	part, ok := content[live.index].(map[string]any)
+	if !ok {
+		return record
+	}
+	if persisted, _ := part["text"].(string); len(persisted) >= len(live.text) {
+		return record
+	}
+	part["text"] = live.text
+	wire, err := json.Marshal(row)
+	if err != nil {
+		return record
+	}
+	return wire
 }

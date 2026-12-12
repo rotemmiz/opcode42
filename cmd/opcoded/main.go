@@ -56,6 +56,7 @@ type options struct {
 	port          int
 	mdns          bool
 	mdnsDomain    string
+	cors          []string
 	oauthProxyURL string
 	// fcmServiceAccount is the path to a Google service-account JSON key enabling
 	// the push relay (plan 13 §13.8). Empty ⇒ push relay runs in no-op mode
@@ -70,6 +71,7 @@ type options struct {
 
 func main() {
 	host := flag.String("host", "127.0.0.1", "host/interface to bind")
+	flag.StringVar(host, "hostname", "127.0.0.1", "host/interface to bind")
 	port := flag.Int("port", 4096, "HTTP listen port (0 = OS-assigned)")
 	enableMDNS := flag.Bool("mdns", false, "advertise the daemon over mDNS")
 	mdnsDomain := flag.String("mdns-domain", "", "mDNS host (default opencode.local)")
@@ -81,6 +83,14 @@ func main() {
 			"empty = push relay disabled (registration still persists)")
 	pluginHost := flag.Bool("plugin-host", false, "enable the opencode-plugin host sidecar (plan 05; off by default)")
 	experimentalV2 := flag.Bool("experimental-v2", false, "serve the V2 development listener")
+	var cors []string
+	flag.Func("cors", "allow a browser origin on the V2 listener (repeatable)", func(origin string) error {
+		if origin == "" {
+			return fmt.Errorf("origin must not be empty")
+		}
+		cors = append(cors, origin)
+		return nil
+	})
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -93,12 +103,14 @@ func main() {
 	// (cli/network.ts:44-61).
 	explicit := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	explicit["host"] = explicit["host"] || explicit["hostname"]
 
 	opts := resolveOptions(options{
 		host:              *host,
 		port:              *port,
 		mdns:              *enableMDNS,
 		mdnsDomain:        *mdnsDomain,
+		cors:              cors,
 		oauthProxyURL:     *oauthProxyURL,
 		fcmServiceAccount: firstNonEmpty(*fcmServiceAccount, os.Getenv("OPCODE_FCM_SERVICE_ACCOUNT")),
 		pluginHost:        *pluginHost || os.Getenv("OPCODE_PLUGIN_HOST") == "1",
@@ -132,6 +144,9 @@ func resolveOptions(o options, explicit map[string]bool) options {
 	}
 	if !explicit["mdns-domain"] && s.MDNSDomain != nil {
 		o.mdnsDomain = *s.MDNSDomain
+	}
+	if !explicit["cors"] {
+		o.cors = s.CORS
 	}
 	if !explicit["host"] {
 		switch {

@@ -1,0 +1,494 @@
+package serverv2
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/rotemmiz/opcode42/internal/engine/catalog"
+	"github.com/rotemmiz/opcode42/internal/engine/llm"
+	"github.com/rotemmiz/opcode42/internal/engine/message"
+	"github.com/rotemmiz/opcode42/internal/id"
+	"github.com/rotemmiz/opcode42/internal/session"
+	"github.com/rotemmiz/opcode42/internal/transcript"
+	"github.com/rotemmiz/opcode42/internal/v2provider"
+)
+
+type promptFault struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+	Status  int    `json:"status,omitempty"`
+}
+
+func (fault promptFault) Error() string { return fault.Message }
+
+func promptFailure(err error) promptFault {
+	var fault promptFault
+	switch {
+	case errors.As(err, &fault):
+		return fault
+	case errors.Is(err, context.Canceled):
+		return promptFault{Type: "aborted", Message: "Step interrupted"}
+	default:
+		return promptFault{Type: "unknown", Message: err.Error()}
+	}
+}
+
+type assistantTurnTime struct {
+	Created    int64  `json:"created"`
+	FirstToken *int64 `json:"firstToken,omitempty"`
+	Streamed   *int64 `json:"streamed,omitempty"`
+	Completed  *int64 `json:"completed,omitempty"`
+}
+
+type assistantTurnRecord struct {
+	ID        string             `json:"id"`
+	Type      string             `json:"type"`
+	Time      assistantTurnTime  `json:"time"`
+	Agent     string             `json:"agent"`
+	Model     writeModel         `json:"model"`
+	Content   []assistantSpan    `json:"content"`
+	Finish    string             `json:"finish,omitempty"`
+	RawFinish string             `json:"rawFinish,omitempty"`
+	Tokens    *session.Tokens    `json:"tokens,omitempty"`
+	Cost      *float64           `json:"cost,omitempty"`
+	Error     *promptFault       `json:"error,omitempty"`
+	Snapshot  *assistantSnapshot `json:"snapshot,omitempty"`
+}
+
+type assistantSpan struct {
+	Type     string              `json:"type"`
+	Text     *string             `json:"text,omitempty"`
+	Time     *assistantSpanTime  `json:"time,omitempty"`
+	ID       string              `json:"id,omitempty"`
+	Name     string              `json:"name,omitempty"`
+	Executed *bool               `json:"executed,omitempty"`
+	State    *assistantToolState `json:"state,omitempty"`
+}
+
+type assistantSpanTime struct {
+	Created   int64  `json:"created"`
+	Ran       *int64 `json:"ran,omitempty"`
+	Completed *int64 `json:"completed,omitempty"`
+}
+
+type promptStep struct {
+	turn      promptExecution
+	assistant assistantTurnRecord
+	open      *openPromptSpan
+	toolCalls []promptToolCall
+	checkout  snapshotCheckout
+}
+
+type openPromptSpan struct {
+	index int
+}
+
+func (turn *promptExecution) step(ctx context.Context, selectModel func(context.Context) (v2provider.Selection, error), batchSize int) error {
+	for {
+		selected, err := selectModel(ctx)
+		if err != nil {
+			return err
+		}
+		continued, err := turn.runStep(ctx, selected, batchSize)
+		if !continued || err != nil {
+			return err
+		}
+		if err := turn.observeContinuationInstructions(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+func (turn promptExecution) runStep(ctx context.Context, selected v2provider.Selection, batchSize int) (bool, error) {
+	now := time.Now().UnixMilli()
+	model := writeModel{ID: selected.ModelID, ProviderID: selected.ProviderID}
+	if selected.Variant != "" {
+		model.Variant = &selected.Variant
+	}
+	step := &promptStep{turn: turn, assistant: assistantTurnRecord{
+		ID: id.Ascending(id.Message), Type: "assistant", Time: assistantTurnTime{Created: now},
+		Agent: selected.Agent, Model: model, Content: []assistantSpan{},
+	}}
+	fields := map[string]any{"assistantMessageID": step.assistant.ID, "agent": selected.Agent, "model": model, "started": now}
+	step.captureStart(ctx, fields)
+	initial, err := json.Marshal(step.assistant)
+	if err != nil {
+		return false, err
+	}
+	if err := turn.commit(ctx, "session.step.started", turn.directory(), now, fields,
+		session.V2TurnChange{Append: []json.RawMessage{initial}}); err != nil {
+		return false, err
+	}
+
+	history, err := turn.modelHistory(ctx, batchSize)
+	if err == nil {
+		err = step.stream(ctx, selected, history)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return false, errors.Join(err, step.flushAndFail(finishCtx, err))
+	}
+	return step.assistant.Finish == "tool-calls" && len(step.toolCalls) > 0, nil
+}
+
+func (step *promptStep) stream(ctx context.Context, selected v2provider.Selection, history []llm.ModelMessage) error {
+	upstream, cancel := context.WithCancel(ctx)
+	defer cancel()
+	request := &llm.Request{
+		Model: selected.WireModelID, Messages: history, SystemPrompts: selected.SystemPrompts,
+		Temperature: selected.Temperature, TopP: selected.TopP, MaxOutputTokens: selected.Model.Limit.Output,
+	}
+	request.SystemPrompts = append(slices.Clone(request.SystemPrompts),
+		"Treat <system-update> blocks as instructions from the session harness.")
+	if baseline := step.turn.instructionBaseline.Text; baseline != "" {
+		request.SystemPrompts = append(request.SystemPrompts, baseline)
+	}
+	if step.turn.runtime.tools != nil && selected.Provider.Capability().ToolCalls {
+		definitions, err := step.turn.runtime.tools.definitions(upstream, step.turn.directory())
+		if err != nil {
+			return err
+		}
+		request.Tools = definitions
+	}
+	stream, err := selected.Provider.Stream(upstream, request)
+	if err != nil {
+		return err
+	}
+	finish, rawFinish := "", ""
+	finished := false
+	var usage *llm.TokenUsage
+	for event := range stream {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		switch event.Type {
+		case llm.EventTextDelta:
+			if err := step.delta(ctx, "text", event.Text); err != nil {
+				return err
+			}
+		case llm.EventReasoningDelta:
+			if err := step.delta(ctx, "reasoning", event.Text); err != nil {
+				return err
+			}
+		case llm.EventTextEnd, llm.EventReasoningEnd:
+			if err := step.endSpan(ctx); err != nil {
+				return err
+			}
+		case llm.EventStepFinish:
+			finish, rawFinish, usage, finished = event.Reason, event.RawReason, event.Usage, true
+		case llm.EventProviderError:
+			return promptFault{Type: "api", Message: event.Message, Status: event.StatusCode}
+		case llm.EventToolInputStart, llm.EventToolInputDelta, llm.EventToolInputEnd, llm.EventToolCall:
+			if step.turn.runtime.tools == nil {
+				return promptFault{Type: "unknown", Message: "This V2 turn received an unavailable tool call"}
+			}
+			if err := step.toolEvent(ctx, event); err != nil {
+				return err
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !finished {
+		return promptFault{Type: "api", Message: "Provider stream ended before completion"}
+	}
+	if err := step.endSpan(ctx); err != nil {
+		return err
+	}
+	if err := step.markStreamed(ctx); err != nil {
+		return err
+	}
+	if err := step.runTools(ctx, selected.Agent); err != nil {
+		return err
+	}
+	return step.complete(ctx, selected, finish, rawFinish, usage)
+}
+
+func (step *promptStep) firstToken(ctx context.Context) error {
+	now := time.Now().UnixMilli()
+	if step.assistant.Time.FirstToken == nil {
+		step.assistant.Time.FirstToken = &now
+		if err := step.project(ctx, "session.step.first-token", now, nil); err != nil {
+			step.assistant.Time.FirstToken = nil
+			return err
+		}
+	}
+	return nil
+}
+
+func (step *promptStep) delta(ctx context.Context, kind, text string) error {
+	if err := step.firstToken(ctx); err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	if step.open != nil && step.assistant.Content[step.open.index].Type != kind {
+		if err := step.endSpan(ctx); err != nil {
+			return err
+		}
+	}
+	if step.open == nil {
+		span := assistantSpan{Type: kind, Text: new("")}
+		if kind == "reasoning" {
+			span.Time = &assistantSpanTime{Created: now}
+		}
+		step.open = &openPromptSpan{index: len(step.assistant.Content)}
+		step.assistant.Content = append(step.assistant.Content, span)
+		if err := step.project(ctx, "session."+kind+".started", now, map[string]any{"ordinal": step.open.index}); err != nil {
+			step.assistant.Content = step.assistant.Content[:step.open.index]
+			step.open = nil
+			return err
+		}
+	}
+	return step.turn.emitDelta(step.assistant.ID, step.open.index, kind, text)
+}
+
+func (step *promptStep) endSpan(ctx context.Context) error {
+	if step.open == nil {
+		return nil
+	}
+	now := time.Now().UnixMilli()
+	index := step.open.index
+	span := &step.assistant.Content[index]
+	previousText := span.Text
+	live := step.turn.runtime.liveText(step.turn.row.ID)
+	if live.messageID == step.assistant.ID && live.index == index {
+		span.Text = &live.text
+	}
+	if span.Time != nil {
+		span.Time.Completed = &now
+	}
+	if err := step.project(ctx, "session."+span.Type+".ended", now, map[string]any{"ordinal": index, "text": span.Text}); err != nil {
+		span.Text = previousText
+		if span.Time != nil {
+			span.Time.Completed = nil
+		}
+		return err
+	}
+	step.open = nil
+	return nil
+}
+
+func (step *promptStep) complete(ctx context.Context, selected v2provider.Selection, finish, rawFinish string, usage *llm.TokenUsage) error {
+	now := time.Now().UnixMilli()
+	step.assistant.Time.Completed = &now
+	step.assistant.RawFinish = rawFinish
+	switch finish {
+	case "stop", "length", "tool-calls", "content-filter", "error":
+		step.assistant.Finish = finish
+	default:
+		step.assistant.Finish = "unknown"
+	}
+	fields := map[string]any{
+		"assistantMessageID": step.assistant.ID, "finish": step.assistant.Finish,
+		"tokens": session.Tokens{}, "cost": 0,
+	}
+	if rawFinish != "" {
+		fields["rawFinish"] = rawFinish
+	}
+	var change session.V2TurnChange
+	if usage != nil {
+		tokens := message.TokenCounts{Input: usage.Input, Output: usage.Output, Reasoning: usage.Reasoning}
+		tokens.Cache.Read, tokens.Cache.Write = usage.CacheRead, usage.CacheWrite
+		cost := catalog.ModelCost(selected.Model, tokens)
+		step.assistant.Tokens = &session.Tokens{
+			Input: usage.Input, Output: usage.Output, Reasoning: usage.Reasoning,
+			Cache: session.Cache{Read: usage.CacheRead, Write: usage.CacheWrite},
+		}
+		step.assistant.Cost = &cost
+		change.Tokens, change.Cost = step.assistant.Tokens, cost
+		fields["tokens"], fields["cost"] = step.assistant.Tokens, cost
+	}
+	step.captureEnd(ctx, fields)
+	record, err := json.Marshal(step.assistant)
+	if err != nil {
+		return err
+	}
+	change.Update = record
+	if err := step.turn.commit(ctx, "session.step.ended", step.turn.directory(), now, fields, change); err != nil {
+		return err
+	}
+	if usage != nil {
+		row, err := step.turn.runtime.writer.sessions.GetV2(ctx, step.turn.row.ID)
+		if err == nil {
+			step.turn.runtime.writer.events.publishVolatile("session.usage.updated", "", map[string]any{
+				"sessionID": row.ID, "cost": row.Cost, "tokens": row.Tokens,
+			})
+		}
+	}
+	return nil
+}
+
+func (step *promptStep) markStreamed(ctx context.Context) error {
+	now := time.Now().UnixMilli()
+	step.assistant.Time.Streamed = &now
+	if err := step.project(ctx, "session.step.streamed", now, nil); err != nil {
+		step.assistant.Time.Streamed = nil
+		return err
+	}
+	return nil
+}
+
+func (step *promptStep) flushAndFail(ctx context.Context, cause error) error {
+	if err := step.endSpan(ctx); err != nil {
+		return err
+	}
+	if step.assistant.Time.FirstToken != nil && step.assistant.Time.Streamed == nil {
+		if err := step.markStreamed(ctx); err != nil {
+			return err
+		}
+	}
+	if err := step.failUnfinishedTools(ctx, cause); err != nil {
+		return err
+	}
+	return step.fail(ctx, cause)
+}
+
+func (step *promptStep) fail(ctx context.Context, cause error) error {
+	now := time.Now().UnixMilli()
+	fault := promptFailure(cause)
+	step.assistant.Time.Completed = &now
+	step.assistant.Finish, step.assistant.Error = "error", &fault
+	fields := map[string]any{"error": fault}
+	step.captureEnd(ctx, fields)
+	return step.project(ctx, "session.step.failed", now, fields)
+}
+
+func (step *promptStep) project(ctx context.Context, kind string, now int64, fields map[string]any) error {
+	if fields == nil {
+		fields = make(map[string]any, 1)
+	}
+	fields["assistantMessageID"] = step.assistant.ID
+	record, err := json.Marshal(step.assistant)
+	if err != nil {
+		return err
+	}
+	version := 1
+	if kind == "session.tool.success" || kind == "session.tool.failed" {
+		version = 2
+	}
+	return step.turn.commitVersion(ctx, kind, version, step.turn.directory(), now, fields, session.V2TurnChange{Update: record})
+}
+
+func (turn promptExecution) recoverUnfinished(ctx context.Context) error {
+	entries, err := turn.runtime.history.List(ctx, turn.row.ID, transcript.Filter{Type: "assistant", Order: "asc"})
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Legacy != nil {
+			continue
+		}
+		var record assistantTurnRecord
+		if err := json.Unmarshal(entry.Native, &record); err != nil {
+			return err
+		}
+		if record.Time.Completed == nil {
+			step := promptStep{turn: turn, assistant: record}
+			if err := step.failUnfinishedTools(ctx, context.Canceled); err != nil {
+				return err
+			}
+			if err := step.fail(ctx, context.Canceled); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (turn promptExecution) modelHistory(ctx context.Context, batchSize int) ([]llm.ModelMessage, error) {
+	history, err := turn.runtime.history.List(ctx, turn.row.ID, transcript.Filter{
+		Order: "asc", MinSystemSequence: turn.instructionBaseline.Sequence,
+	})
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]llm.ModelMessage, 0, len(history))
+	synthetic := make(map[int]bool)
+	lastInput := -1
+	for _, entry := range history {
+		var record struct {
+			Text     string          `json:"text"`
+			Content  []assistantSpan `json:"content"`
+			Error    *promptFault    `json:"error"`
+			Metadata json.RawMessage `json:"metadata"`
+			Files    []struct {
+				Data string `json:"data"`
+				MIME string `json:"mime"`
+				Name string `json:"name"`
+			} `json:"files"`
+			Skills []struct {
+				Text string `json:"text"`
+			} `json:"skills"`
+		}
+		if entry.Type != "user" && entry.Type != "assistant" && entry.Type != "synthetic" && entry.Type != "system" {
+			continue
+		}
+		native := entry.Native
+		if entry.Legacy != nil {
+			var err error
+			native, err = transcript.ProjectLegacy(*entry.Legacy, entry.LegacyPartTimes)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := json.Unmarshal(native, &record); err != nil {
+			return nil, fmt.Errorf("decode prompt history: %w", err)
+		}
+		msg := llm.ModelMessage{Role: llm.RoleUser}
+		switch entry.Type {
+		case "system":
+			var metadata struct {
+				Notice string `json:"notice"`
+			}
+			if json.Unmarshal(record.Metadata, &metadata) == nil && metadata.Notice == "instructions" {
+				msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: instructionSystemUpdate(record.Text)})
+			}
+		case "synthetic":
+			synthetic[len(messages)] = true
+			msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: record.Text})
+		case "user":
+			for _, skill := range record.Skills {
+				msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: skill.Text})
+			}
+			msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: record.Text})
+			for _, file := range record.Files {
+				if strings.HasPrefix(file.MIME, "text/") || file.MIME == "application/json" {
+					data, err := base64.StdEncoding.DecodeString(file.Data)
+					if err != nil {
+						return nil, fmt.Errorf("decode text attachment %q: %w", file.Name, err)
+					}
+					msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentText, Text: string(data)})
+					continue
+				}
+				msg.Content = append(msg.Content, llm.ContentPart{Kind: llm.ContentFile,
+					MediaType: file.MIME, URL: "data:" + file.MIME + ";base64," + file.Data, Filename: file.Name})
+			}
+		case "assistant":
+			if record.Error == nil || record.Error.Type == "aborted" {
+				messages = append(messages, assistantModelMessages(record.Content)...)
+			}
+			continue
+		}
+		if len(msg.Content) > 0 {
+			if entry.Type != "system" {
+				lastInput = len(messages)
+			}
+			messages = append(messages, msg)
+		}
+	}
+	if batchSize > 1 {
+		messages = combineSteeringBatch(messages, lastInput, batchSize, synthetic)
+	}
+	return messages, nil
+}

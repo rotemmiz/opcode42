@@ -1,19 +1,28 @@
 package tui
 
 import (
-	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
 func step(t *testing.T, m Model, msg tea.Msg) (Model, tea.Cmd) {
 	t.Helper()
 	next, cmd := m.Update(msg)
-	return next.(Model), cmd
+	m2 := next.(Model)
+	// WindowSizeMsg coalesces the O(transcript) body rebuild onto a settle
+	// tick. Unit tests assert on settled layout, so flush synchronously and
+	// drop the Tick (resizePending clears so a late Tick is a no-op).
+	if _, ok := msg.(tea.WindowSizeMsg); ok && m2.resizePending {
+		settled, settleCmd := m2.Update(resizeSettleMsg{gen: m2.resizeGen})
+		return settled.(Model), settleCmd
+	}
+	return m2, cmd
 }
 
 // openSes binds the model to a root session id so pendingPermission /
@@ -32,8 +41,9 @@ func openSes(m Model, id string) Model {
 }
 
 func TestNew_BuildsClient(t *testing.T) {
-	m := New(Config{URL: "http://127.0.0.1:4096", Directory: "/tmp"})
-	if m.client == nil {
+	m := NewV2(Config{URL: "http://127.0.0.1:4096", Directory: "/tmp"})
+	defer m.Close()
+	if m.native == nil {
 		t.Fatal("client not built")
 	}
 	if m.conn != Connecting {
@@ -41,51 +51,41 @@ func TestNew_BuildsClient(t *testing.T) {
 	}
 }
 
-func TestUpdate_ConnectionLifecycle(t *testing.T) {
-	m := New(Config{URL: "http://127.0.0.1:4096"})
-
-	// health passed
-	m, cmd := step(t, m, connectedMsg{})
-	if m.conn != Connected || m.status != "connected" || cmd == nil {
-		t.Fatalf("after connected: conn=%v status=%q cmd=%v", m.conn, m.status, cmd != nil)
+func TestNativeStreamRetriesAndResetsBackoff(t *testing.T) {
+	var opens atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/event" {
+			t.Errorf("stream requested %q", r.URL.Path)
+		}
+		if opens.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"id\":\"evt_1\",\"type\":\"server.connected\",\"data\":{}}\n\n"+
+			"data: {\"id\":\"evt_2\",\"type\":\"server.heartbeat\",\"data\":{}}\n\n")
+	}))
+	defer server.Close()
+	m := NewV2(Config{URL: server.URL})
+	defer m.Close()
+	open := openNativeStreamCmd(m.ctx, m.native)
+	m, retry := step(t, m, open())
+	if m.conn != Reconnecting || m.attempt != 1 || retry == nil {
+		t.Fatalf("failed open must retry, state=%v attempt=%d", m.conn, m.attempt)
 	}
-
-	// stream open failed → reconnecting, backoff scheduled
-	m, cmd = step(t, m, streamOpenedMsg{err: errors.New("boom")})
-	if m.conn != Reconnecting || m.attempt != 1 || cmd == nil {
-		t.Fatalf("after open err: conn=%v attempt=%d", m.conn, m.attempt)
+	m, retry = step(t, m, nativeReconnectMsg{client: m.native})
+	m, _ = step(t, m, retry())
+	if m.conn != Connected || m.attempt != 0 || m.nativeStream == nil {
+		t.Fatalf("successful reopen must reset backoff, state=%v attempt=%d", m.conn, m.attempt)
 	}
-
-	// backoff elapsed → reopen command issued
-	if _, cmd = step(t, m, reconnectMsg{}); cmd == nil {
-		t.Fatal("reconnect should issue an open command")
+	read := readNativeFrameCmd(m.nativeStream)
+	m, _ = step(t, m, read())
+	if m.eventCount != 1 {
+		t.Fatalf("unexpected count after one V2 event: %d", m.eventCount)
 	}
-
-	// stream open ok → connected, listening, backoff reset
-	m, cmd = step(t, m, streamOpenedMsg{stream: &opcode42client.EventStream{}})
-	if m.conn != Connected || m.stream == nil || cmd == nil {
-		t.Fatalf("after open ok: conn=%v stream=%v", m.conn, m.stream != nil)
-	}
-	if m.attempt != 0 {
-		t.Fatalf("attempt should reset to 0 on successful reopen, got %d", m.attempt)
-	}
-
-	// an event increments the counter and keeps listening
-	m, cmd = step(t, m, sseEventMsg{ev: opcode42client.SSEEvent{Type: "message.updated"}})
-	if m.eventCount != 1 || !strings.Contains(m.status, "1 events") || cmd == nil {
-		t.Fatalf("after event: count=%d status=%q", m.eventCount, m.status)
-	}
-
-	// stream closed → reconnecting again
-	m, _ = step(t, m, sseClosedMsg{})
-	if m.conn != Reconnecting || m.stream != nil {
-		t.Fatalf("after close: conn=%v stream=%v", m.conn, m.stream != nil)
-	}
-
-	// terminal error
-	m, _ = step(t, m, connErrMsg{err: errors.New("nope")})
-	if m.conn != ConnError || m.err == nil {
-		t.Fatalf("after conn err: conn=%v err=%v", m.conn, m.err)
+	m, retry = step(t, m, read())
+	if m.conn != Reconnecting || m.nativeStream != nil || retry == nil {
+		t.Fatal("EOF must release the stream and schedule another connection")
 	}
 }
 

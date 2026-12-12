@@ -51,10 +51,10 @@
                                                                                                     
                                                                                                     
                                                                                                     
+                                                                                                    
   ┃                                                                                                 
   ┃  Ask anything... "Fix a TODO in the                                                             
   ┃                                                                                                 
   ┃  Build · no model                                                                               
-                                                                       tab agents  ctrl+p commands  
                                                                                                     
-                                                                                                    
+  /Users/rotemmiz/git/opcode42_1                                       tab agents  ctrl+p commands  

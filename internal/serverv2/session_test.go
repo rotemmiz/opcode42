@@ -30,7 +30,7 @@ func TestSessionActiveReportsInFlightWork(t *testing.T) {
 		t.Fatal("run did not start")
 	}
 
-	handler := sessionActiveHandler(runs)
+	handler := sessionActiveHandler(runs, &promptRuntime{})
 	assertActive := func(expected string) {
 		t.Helper()
 		recorder := httptest.NewRecorder()

@@ -40,7 +40,7 @@ over the opencode HTTP, SSE, and WebSocket protocol.
 
 **SDKs** — generated from the OpenAPI contract: Go · Kotlin · Swift
 
-**TUI** — Go Bubble Tea v2, pure HTTP+SSE client (dogfood + visual-diff vs opencode TUI)
+**TUI** — Go Bubble Tea client for native OpenCode 2.4.5 REST, SSE and terminal WebSocket workflows
 
 **Conformance** — self-diff gate vs real opencode; required-green on every API change
 
@@ -96,6 +96,7 @@ The [conformance suite](conformance/) checks behavior against that baseline.
 git clone https://github.com/rotemmiz/opcode42
 cd opcode42
 make build          # outputs bin/opcoded
+bash scripts/stage-pty-helper.sh "$(go env GOOS)_$(go env GOARCH)" bin  # persistent terminals
 ./bin/opcoded       # flags: --host, --port, --mdns, --version, ...
 ```
 
@@ -105,7 +106,7 @@ By default the daemon binds loopback only. Binding a non-loopback interface (`--
 
 ## Deployment & Packaging
 
-Each tagged GitHub release includes a signed Android APK and a static, CGO-free daemon binary for each supported platform. The `release` workflow also builds multi-arch container images. PR CI verifies the Android release build and GoReleaser snapshot packaging. [Android release configuration](android/BUILD.md#github-release-apk)
+Each tagged GitHub release includes a signed Android APK and daemon archives for macOS and Linux on amd64 and arm64. Extract the archive and keep the executable `opencode-pty` beside `opcoded` when installing. The helper is bundled for persistent terminals. The `release` workflow also builds multi-arch container images. PR CI verifies the Android release build and GoReleaser snapshot packaging. [Android release configuration](android/BUILD.md#github-release-apk)
 
 ```sh
 # Container (binds 0.0.0.0, so a password is required):
@@ -113,7 +114,33 @@ docker run -d -p 4096:4096 -e OPENCODE_SERVER_PASSWORD=secret \
   ghcr.io/rotemmiz/opcode42:latest --host 0.0.0.0 --port 4096
 ```
 
-Service unit templates live under [`packaging/`](packaging/): a hardened systemd unit (`packaging/systemd/opcode42.service`) and a macOS launchd agent (`packaging/launchd/dev.opcode42.daemon.plist`). For remote access, prefer Tailscale, an SSH tunnel, or a TLS-terminating reverse proxy (SSE needs unbuffered proxying) over an open port — see [`plans/13-remote-ops.md`](plans/13-remote-ops.md).
+The container uses a shell-free image. To create a persistent terminal in a container, specify an executable available inside that container.
+
+Service unit templates live under [`packaging/`](packaging/): a hardened systemd unit (`packaging/systemd/opcoded.service`) and a macOS launchd agent (`packaging/launchd/dev.opcode42.daemon.plist`). For remote access, prefer Tailscale, an SSH tunnel, or a TLS-terminating reverse proxy (SSE needs unbuffered proxying) over an open port — see [`plans/13-remote-ops.md`](plans/13-remote-ops.md).
+
+## Run Opcode TUI with OpenCode V2
+
+With a released OpenCode 2.4.5 server listening on port 4096, launch the TUI from the repository root.
+
+```sh
+go run ./cmd/opcode-tui --url http://127.0.0.1:4096
+```
+
+Use the password prompt or `OPENCODE_PASSWORD` for authentication. `/workspaces` selects a project or worktree, and `/sessions` opens saved history. The terminal capture guide has the released-server verification commands. [TUI capture guide](tools/tui-shots/README.md)
+
+### Custom TUI themes
+
+Place `ocean.json` in `$XDG_CONFIG_HOME/opencode/themes/` or, when `XDG_CONFIG_HOME` is unset, `~/.config/opencode/themes/`. Restart the TUI, then choose `ocean` in `/themes`, pass `--theme ocean`, or set it in `cli.json` next to the themes directory.
+
+```json
+{
+  "theme": { "name": "ocean", "mode": "system" }
+}
+```
+
+Use `dark` or `light` to lock the mode. An explicit `--theme` overrides the configured name. Built-in names take precedence over files with the same name.
+
+The loader accepts the flat OpenCode `defs` and `theme` format and maps the main, diff, syntax, and Markdown colors from OpenCode 2.4.5 `base`/`dark`/`light` themes, including hue and color references. Component state and contextual surfaces such as `@dialog` stay under Opcode42's styling. Theme files are read from the client configuration directory. [OpenCode theme directories](https://opencode.ai/docs/cli/theme/) · [Pinned V2 theme schema](https://github.com/anomalyco/opencode/blob/891bb1ba27226896e237752663fa4d9e5067ed1d/packages/theme/src/tui/schema.ts)
 
 ## Testing
 

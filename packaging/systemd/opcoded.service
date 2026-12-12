@@ -1,6 +1,7 @@
 # Opcode42 daemon systemd unit (plan 13 §"systemd unit (Linux)").
 #
-# Install:
+# Install opcoded and opencode-pty from the unpacked release into /usr/local/bin.
+# Then install the service:
 #   sudo cp packaging/systemd/opcoded.service /etc/systemd/system/opcoded.service
 #   sudo useradd --system --no-create-home --shell /usr/sbin/nologin opcode42
 #   sudo install -d -o opcode42 -g opcode42 /var/lib/opcode42

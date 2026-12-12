@@ -57,44 +57,76 @@ func NewCatalog(db *storage.DB) *Catalog {
 	return &Catalog{db: db, now: time.Now, activated: make(map[string]time.Time)}
 }
 
-// Discover records a resolved project and its checkout in the same transaction.
-func (c *Catalog) Discover(ctx context.Context, found Discovered) error {
+// Discover records a resolved project and checkout and returns the changed project, if any.
+func (c *Catalog) Discover(ctx context.Context, found Discovered) (*Info, error) {
+	var changedProject *Info
+	if err := c.WithDiscovery(ctx, found, func(tx *sql.Tx, discover func() (bool, error)) error {
+		changed, err := discover()
+		if err != nil || !changed {
+			return err
+		}
+		info, err := scanInfo(tx.QueryRowContext(ctx, selectProjects+` WHERE c.project_id = ?`, found.ID))
+		changedProject = &info
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return changedProject, nil
+}
+
+// WithDiscovery runs write in a catalog-owned transaction. Calling discover
+// records the resolved project in that transaction after any caller checks.
+// The catalog tracks activity only once the entire transaction commits.
+func (c *Catalog) WithDiscovery(ctx context.Context, found Discovered, write func(tx *sql.Tx, discover func() (bool, error)) error) error {
+	// Both discovery entry points take the catalog mutex before acquiring a
+	// connection. Callers use the provided transaction for all database work.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	now := c.now()
 	last, seen := c.activated[found.ID]
 	activate := !seen || now.Sub(last) >= activateInterval
-	if err := c.discover(ctx, found, now.UnixMilli(), activate); err != nil {
-		return fmt.Errorf("discover project %q: %w", found.ID, err)
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin discovery for project %q: %w", found.ID, err)
 	}
-	if activate {
+	defer func() { _ = tx.Rollback() }()
+	discovered := false
+	discover := func() (bool, error) {
+		changed, err := recordDiscovery(ctx, tx, found, now.UnixMilli(), activate)
+		if err != nil {
+			return false, fmt.Errorf("discover project %q: %w", found.ID, err)
+		}
+		discovered = true
+		return changed, nil
+	}
+	if err := write(tx, discover); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit discovery for project %q: %w", found.ID, err)
+	}
+	if discovered && activate {
 		c.activated[found.ID] = now
 	}
 	return nil
 }
 
-func (c *Catalog) discover(ctx context.Context, found Discovered, now int64, activate bool) error {
-	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
+func recordDiscovery(ctx context.Context, tx *sql.Tx, found Discovered, now int64, activate bool) (bool, error) {
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO project (id, worktree, time_created, time_updated)
 		VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
 		found.ID, found.Canonical, now, now); err != nil {
-		return err
+		return false, err
 	}
 
 	var canonical string
-	err = tx.QueryRowContext(ctx, `SELECT canonical FROM project_catalog WHERE project_id = ?`, found.ID).Scan(&canonical)
+	err := tx.QueryRowContext(ctx, `SELECT canonical FROM project_catalog WHERE project_id = ?`, found.ID).Scan(&canonical)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		canonical = found.Canonical
 	case err != nil:
-		return err
+		return false, err
 	case canonical != found.Canonical:
 		// Keep a live main clone. Treat unreadable paths as present.
 		if _, err := os.Stat(canonical); errors.Is(err, fs.ErrNotExist) {
@@ -102,7 +134,7 @@ func (c *Catalog) discover(ctx context.Context, found Discovered, now int64, act
 		}
 	}
 
-	if _, err := tx.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 		INSERT INTO project_catalog (project_id, canonical, vcs, time_created, time_updated, time_active)
 		VALUES (?, ?, NULLIF(?, ''), ?, ?, ?)
 		ON CONFLICT(project_id) DO UPDATE SET
@@ -117,13 +149,14 @@ func (c *Catalog) discover(ctx context.Context, found Discovered, now int64, act
 			OR project_catalog.vcs IS NOT excluded.vcs
 			OR project_catalog.time_archived IS NOT NULL
 			OR ?`,
-		found.ID, canonical, found.VCS, now, now, now, activate, activate); err != nil {
-		return err
+		found.ID, canonical, found.VCS, now, now, now, activate, activate)
+	if err != nil {
+		return false, err
 	}
 
 	if found.VCS != "" {
 		if err := recordCheckout(ctx, tx, found.ID, found.Canonical, ""); err != nil {
-			return err
+			return false, err
 		}
 		if found.Directory != found.Canonical {
 			var strategy string
@@ -131,11 +164,12 @@ func (c *Catalog) discover(ctx context.Context, found Discovered, now int64, act
 				strategy = found.VCS
 			}
 			if err := recordCheckout(ctx, tx, found.ID, found.Directory, strategy); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
-	return tx.Commit()
+	changed, err := result.RowsAffected()
+	return changed > 0, err
 }
 
 func recordCheckout(ctx context.Context, tx *sql.Tx, id, directory, strategy string) error {
@@ -145,12 +179,13 @@ func recordCheckout(ctx context.Context, tx *sql.Tx, id, directory, strategy str
 	return err
 }
 
+const selectProjects = `
+	SELECT p.id, c.canonical, c.vcs, p.name,
+	       c.time_created, c.time_updated, c.time_active, c.time_archived, c.sandboxes
+	FROM project_catalog AS c JOIN project AS p ON p.id = c.project_id`
+
 // List returns the persisted V2 projects, most recently active first.
 func (c *Catalog) List(ctx context.Context, includeArchived bool) ([]Info, error) {
-	const selectProjects = `
-		SELECT p.id, c.canonical, c.vcs, p.name,
-		       c.time_created, c.time_updated, c.time_active, c.time_archived, c.sandboxes
-		FROM project_catalog AS c JOIN project AS p ON p.id = c.project_id`
 	const orderByActivity = ` ORDER BY c.time_active DESC, c.project_id ASC`
 
 	query := selectProjects + orderByActivity
@@ -165,19 +200,27 @@ func (c *Catalog) List(ctx context.Context, includeArchived bool) ([]Info, error
 
 	projects := []Info{}
 	for rows.Next() {
-		var info Info
-		var sandboxes []byte
-		if err := rows.Scan(&info.ID, &info.Canonical, &info.VCS, &info.Name,
-			&info.Time.Created, &info.Time.Updated, &info.Time.Active, &info.Time.Archived, &sandboxes); err != nil {
+		info, err := scanInfo(rows)
+		if err != nil {
 			return nil, err
-		}
-		if err := json.Unmarshal(sandboxes, &info.Sandboxes); err != nil {
-			return nil, fmt.Errorf("read project %q sandboxes: %w", info.ID, err)
-		}
-		if info.Sandboxes == nil {
-			info.Sandboxes = []string{}
 		}
 		projects = append(projects, info)
 	}
 	return projects, rows.Err()
+}
+
+func scanInfo(row interface{ Scan(...any) error }) (Info, error) {
+	var info Info
+	var sandboxes []byte
+	if err := row.Scan(&info.ID, &info.Canonical, &info.VCS, &info.Name,
+		&info.Time.Created, &info.Time.Updated, &info.Time.Active, &info.Time.Archived, &sandboxes); err != nil {
+		return Info{}, err
+	}
+	if err := json.Unmarshal(sandboxes, &info.Sandboxes); err != nil {
+		return Info{}, fmt.Errorf("read project %q sandboxes: %w", info.ID, err)
+	}
+	if info.Sandboxes == nil {
+		info.Sandboxes = []string{}
+	}
+	return info, nil
 }

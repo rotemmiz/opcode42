@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -157,20 +156,5 @@ func TestSlash_AgentsAndThemesBuiltins(t *testing.T) {
 	m2, _ = m2.refreshAutocomplete()
 	if next2, _ := m2.acceptSlash(); next2.(Model).modal != modalThemes {
 		t.Fatal("/themes should open the themes modal")
-	}
-}
-
-func TestPromptBody_IncludesAgentWhenSet(t *testing.T) {
-	b, _ := json.Marshal(promptBody{
-		Model: promptModelWire{ProviderID: "p", ModelID: "m"},
-		Agent: "plan",
-		Parts: []partInput{{Type: "text", Text: "hi"}},
-	})
-	if !strings.Contains(string(b), `"agent":"plan"`) {
-		t.Fatalf("prompt body should carry the agent: %s", b)
-	}
-	b2, _ := json.Marshal(promptBody{Model: promptModelWire{ProviderID: "p", ModelID: "m"}})
-	if strings.Contains(string(b2), "agent") {
-		t.Fatalf("agent should be omitted when empty: %s", b2)
 	}
 }

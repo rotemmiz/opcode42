@@ -25,7 +25,9 @@ type Client struct {
 	// HTTPClient defaults to http.DefaultClient.
 	HTTPClient *http.Client
 	// Cap is the capability reported to the tool registry.
-	Cap llm.Capability
+	Cap           llm.Capability
+	requireFinish bool
+	encodePDF     bool
 }
 
 var _ llm.Provider = (*Client)(nil)
@@ -38,6 +40,11 @@ type Options struct {
 	Headers    map[string]string
 	HTTPClient *http.Client
 	Capability llm.Capability
+	// RequireFinish treats a read failure or EOF without a finish reason or
+	// [DONE] marker as a provider error.
+	RequireFinish bool
+	// EncodePDF sends PDF attachments as Chat Completions file parts.
+	EncodePDF bool
 }
 
 // New builds a Client with defaults filled in.
@@ -49,12 +56,14 @@ func New(opts Options) *Client {
 	capability := opts.Capability
 	capability.Streaming = true
 	return &Client{
-		BaseURL:    opts.BaseURL,
-		APIKey:     opts.APIKey,
-		Model:      opts.Model,
-		Headers:    opts.Headers,
-		HTTPClient: hc,
-		Cap:        capability,
+		BaseURL:       opts.BaseURL,
+		APIKey:        opts.APIKey,
+		Model:         opts.Model,
+		Headers:       opts.Headers,
+		HTTPClient:    hc,
+		Cap:           capability,
+		requireFinish: opts.RequireFinish,
+		encodePDF:     opts.EncodePDF,
 	}
 }
 

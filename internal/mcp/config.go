@@ -18,10 +18,16 @@ type Server struct {
 	Type        string            // "local" | "remote"
 	Command     []string          // local: command + args
 	Environment map[string]string // local
+	Directory   string            // local: working directory supplied by the caller
 	URL         string            // remote
 	Headers     map[string]string // remote
 	Enabled     *bool             // nil ⇒ enabled (opencode default)
 	Timeout     int               // ms; 0 ⇒ default
+	// NativeV2 uses the negotiated tool capability for catalog-only servers.
+	NativeV2 bool
+	Protocol string
+	// ExecutionTimeout optionally overrides Timeout for tool calls, in ms.
+	ExecutionTimeout int
 	// OAuth is the remote-server OAuth configuration (config/mcp.ts OAuth union):
 	//   - OAuthField.Disabled ⇒ `oauth: false` in config (opt out of all OAuth)
 	//   - OAuthField.Config non-nil ⇒ an explicit OAuth object (clientId/scope/…)

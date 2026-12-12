@@ -30,19 +30,108 @@ var deprecatedKeys = []string{"theme", "keybinds", "tui"}
 //
 // dir is the symlink-resolved request directory (see internal/worktree.Resolve).
 func Load(dir string) (map[string]any, error) {
+	documents, err := LoadDocuments(dir)
+	if err != nil {
+		return nil, err
+	}
+	return MergeDocuments(documents), nil
+}
+
+// MergeDocuments combines a loaded set of config documents in precedence order.
+func MergeDocuments(documents []map[string]any) map[string]any {
 	result := map[string]any{}
+	for _, document := range documents {
+		mergeInto(result, document)
+	}
+	postProcess(result)
+	return result
+}
+
+// LoadDocuments reads the config layers in precedence order. Native permission
+// and policy rules need the original layers because their arrays are composed
+// across documents instead of being replaced by the last document.
+func LoadDocuments(dir string) ([]map[string]any, error) {
+	entries, err := loadEntries(dir, false)
+	if err != nil {
+		return nil, err
+	}
+	var documents []map[string]any
+	for _, entry := range entries {
+		documents = append(documents, entry.Info)
+	}
+	return documents, nil
+}
+
+// Entry is a configuration document or directory in its load order.
+type Entry struct {
+	Type string         `json:"type"`
+	Path string         `json:"path,omitempty"`
+	Info map[string]any `json:"info,omitzero"`
+}
+
+// LoadEntries includes the directory entries used for resource discovery.
+func LoadEntries(dir string) ([]Entry, error) {
+	return loadEntries(dir, true)
+}
+
+// LoadV2 merges native configuration documents in V2 precedence order.
+func LoadV2(dir string) (map[string]any, error) {
+	documents, err := LoadV2Documents(dir)
+	if err != nil {
+		return nil, err
+	}
+	return MergeDocuments(documents), nil
+}
+
+// LoadV2Documents loads the separate documents used by native policy consumers.
+func LoadV2Documents(dir string) ([]map[string]any, error) {
+	entries, err := LoadEntries(dir)
+	if err != nil {
+		return nil, err
+	}
+	return EntryDocuments(entries), nil
+}
+
+// EntryDocuments extracts the documents from a V2 location's configuration.
+func EntryDocuments(entries []Entry) []map[string]any {
+	var documents []map[string]any
+	for _, entry := range entries {
+		if entry.Type == "document" {
+			documents = append(documents, entry.Info)
+		}
+	}
+	return documents
+}
+
+func loadEntries(dir string, includeDirs bool) ([]Entry, error) {
+	entries := []Entry{}
+	load := func(path string) error {
+		document, err := readDocument(path)
+		if document != nil {
+			entries = append(entries, Entry{Type: "document", Path: path, Info: document})
+		}
+		return err
+	}
 
 	// 1. Global layer: ~/.config/opencode/{config.json,opencode.json,opencode.jsonc}.
 	cfgHome := configHome()
-	for _, name := range []string{"config.json", "opencode.json", "opencode.jsonc"} {
-		if err := mergeFile(result, filepath.Join(cfgHome, name)); err != nil {
+	names := []string{"config.json", "opencode.json", "opencode.jsonc"}
+	if includeDirs {
+		cfgHome = globalConfigDir()
+		names = names[1:]
+	}
+	for _, name := range names {
+		if err := load(filepath.Join(cfgHome, name)); err != nil {
 			return nil, err
 		}
+	}
+	if includeDirs {
+		entries = append(entries, Entry{Type: "directory", Path: cfgHome})
 	}
 
 	// 2. OPENCODE_CONFIG: a single named file loaded after the global layer.
 	if p := os.Getenv("OPENCODE_CONFIG"); p != "" {
-		if err := mergeFile(result, p); err != nil {
+		if err := load(p); err != nil {
 			return nil, err
 		}
 	}
@@ -51,16 +140,22 @@ func Load(dir string) (map[string]any, error) {
 	//    directory (parent-most first so the child wins), unless disabled.
 	if os.Getenv("OPENCODE_DISABLE_PROJECT_CONFIG") == "" && dir != "" {
 		for _, p := range projectConfigFiles(dir) {
-			if err := mergeFile(result, p); err != nil {
+			if err := load(p); err != nil {
 				return nil, err
+			}
+			if includeDirs && filepath.Base(p) == "opencode.jsonc" {
+				discovery := filepath.Join(filepath.Dir(p), ".opencode")
+				if info, err := os.Stat(discovery); err == nil && info.IsDir() {
+					entries = append(entries, Entry{Type: "directory", Path: discovery})
+				}
 			}
 		}
 	}
 
 	// 4. OPENCODE_CONFIG_DIR: an extra config directory.
-	if d := os.Getenv("OPENCODE_CONFIG_DIR"); d != "" {
+	if d := os.Getenv("OPENCODE_CONFIG_DIR"); !includeDirs && d != "" {
 		for _, name := range []string{"opencode.json", "opencode.jsonc"} {
-			if err := mergeFile(result, filepath.Join(d, name)); err != nil {
+			if err := load(filepath.Join(d, name)); err != nil {
 				return nil, err
 			}
 		}
@@ -72,11 +167,40 @@ func Load(dir string) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		mergeInto(result, layer)
+		entries = append(entries, Entry{Type: "document", Info: layer})
 	}
+	return entries, nil
+}
 
-	postProcess(result)
-	return result, nil
+func globalConfigDir() string {
+	if dir := os.Getenv("OPENCODE_CONFIG_DIR"); dir != "" {
+		return dir
+	}
+	return configHome()
+}
+
+// InputFiles returns the source paths, including optional files that can be
+// created after a V2 location has loaded its configuration.
+func InputFiles(directory string) []string {
+	global := globalConfigDir()
+	files := []string{filepath.Join(global, "opencode.jsonc"), filepath.Join(global, "opencode.json")}
+	if explicit := os.Getenv("OPENCODE_CONFIG"); explicit != "" {
+		files = append(files, explicit)
+	}
+	if os.Getenv("OPENCODE_DISABLE_PROJECT_CONFIG") == "" && directory != "" {
+		hasWorktree := worktree.Root(directory) != "/"
+		for _, path := range projectConfigFiles(directory) {
+			// A non-repository location can read ancestor documents up to
+			// the filesystem root. Only watch ancestors with a document.
+			if !hasWorktree && filepath.Dir(path) != directory {
+				if _, err := os.Stat(path); err != nil {
+					continue
+				}
+			}
+			files = append(files, path)
+		}
+	}
+	return files
 }
 
 // configHome returns ~/.config/opencode, honoring XDG_CONFIG_HOME. opencode uses
@@ -124,22 +248,27 @@ func projectConfigFiles(dir string) []string {
 	return files
 }
 
-// mergeFile loads one config file (a no-op when it is missing) and merges it
-// into result. Missing files are not an error.
-func mergeFile(result map[string]any, path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("read config %s: %w", path, err)
+// readDocument returns nil for a missing config file.
+func readDocument(path string) (map[string]any, error) {
+	data, err := readConfigBytes(path)
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
-	layer, err := parseJSONC(data, path)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("read config %s: %w", path, err)
 	}
-	mergeInto(result, layer)
-	return nil
+	return parseJSONC(data, path)
+}
+
+func readConfigBytes(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("configuration is not a regular file: %s", path)
+	}
+	return os.ReadFile(path)
 }
 
 // parseJSONC standardizes a JSONC document (strips comments and trailing commas)

@@ -137,6 +137,10 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 	reader := bufio.NewReader(body)
 	for {
 		line, err := reader.ReadString('\n')
+		if c.requireFinish && err != nil && err != io.EOF {
+			emit(ctx, ch, llm.Event{Type: llm.EventProviderError, Message: "provider stream read failed"})
+			return
+		}
 		if data, ok := sseData(line); ok {
 			if data == "[DONE]" {
 				break
@@ -178,12 +182,16 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 					}
 				}
 				if choice.FinishReason != "" {
-					finishReason = mapFinishReason(choice.FinishReason)
+					finishReason = choice.FinishReason
 				}
 			}
 		}
 		if err != nil {
-			break // EOF or read error: finalize whatever we have.
+			if c.requireFinish && finishReason == "" {
+				emit(ctx, ch, llm.Event{Type: llm.EventProviderError, Message: "provider stream ended without a completion marker"})
+				return
+			}
+			break
 		}
 	}
 
@@ -203,10 +211,11 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 			return
 		}
 	}
-	if finishReason == "" {
-		finishReason = "stop"
+	reason := "stop"
+	if finishReason != "" {
+		reason = mapFinishReason(finishReason)
 	}
-	if !emit(ctx, ch, llm.Event{Type: llm.EventStepFinish, Reason: finishReason, Usage: usage}) {
+	if !emit(ctx, ch, llm.Event{Type: llm.EventStepFinish, Reason: reason, RawReason: finishReason, Usage: usage}) {
 		return
 	}
 	emit(ctx, ch, llm.Event{Type: llm.EventFinish})

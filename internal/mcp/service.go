@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -16,6 +17,14 @@ var ErrServerNotFound = errors.New("MCP server not found")
 // not a remote server or has OAuth opted out (`oauth: false`). The HTTP layer
 // maps it to opencode's McpUnsupportedOAuthError (HTTP 400).
 var ErrOAuthDisabled = errors.New("MCP server does not support OAuth")
+
+// Activate starts a configured entry with its default enabled state.
+func (m *Manager) Activate(ctx context.Context, name string) {
+	m.mu.Lock()
+	server := m.servers[name]
+	m.mu.Unlock()
+	m.connectOne(ctx, name, server)
+}
 
 // serverConfig returns the configuration for name, preferring a runtime-added
 // (dynamic) entry over the config-loaded one. ok=false ⇒ ErrServerNotFound.
@@ -38,10 +47,13 @@ func (m *Manager) Add(ctx context.Context, name string, s Server) map[string]Sta
 	if m.dynamic == nil {
 		m.dynamic = map[string]Server{}
 	}
+	previous, exists := m.serverConfig(name)
 	m.dynamic[name] = s
 	m.mu.Unlock()
 
-	m.connectOne(ctx, name, s)
+	if !s.NativeV2 || !exists || !reflect.DeepEqual(previous, s) {
+		m.connectOne(ctx, name, s)
+	}
 	return m.Status(ctx)
 }
 
@@ -67,12 +79,35 @@ func (m *Manager) Connect(ctx context.Context, name string) error {
 func (m *Manager) Disconnect(ctx context.Context, name string) error {
 	m.connect(ctx)
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.serverConfig(name); !ok {
+	s, ok := m.serverConfig(name)
+	if !ok {
+		m.mu.Unlock()
 		return ErrServerNotFound
 	}
-	m.closeLocked(name)
+	client := m.detachLocked(name)
 	m.status[name] = Status{Status: "disabled"}
+	m.mu.Unlock()
+	closeConnection(client)
+	m.publishStatus(s, client != nil)
+	return nil
+}
+
+// Remove drops an entry and its connection from this manager's runtime.
+func (m *Manager) Remove(ctx context.Context, name string) error {
+	m.connect(ctx)
+	m.mu.Lock()
+	s, ok := m.serverConfig(name)
+	if !ok {
+		m.mu.Unlock()
+		return ErrServerNotFound
+	}
+	client := m.detachLocked(name)
+	delete(m.servers, name)
+	delete(m.dynamic, name)
+	delete(m.status, name)
+	m.mu.Unlock()
+	closeConnection(client)
+	m.publishStatus(s, client != nil)
 	return nil
 }
 
@@ -192,49 +227,61 @@ func (m *Manager) statusOf(name string) Status {
 // the lock, dropping the result if Close ran during the dial.
 func (m *Manager) connectOne(ctx context.Context, name string, s Server) {
 	m.mu.Lock()
-	closed := m.closed
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	var previous conn
+	enabled := s.enabled()
+	if s.NativeV2 || !enabled {
+		previous = m.detachLocked(name)
+		m.ensureMaps()
+		status := "disabled"
+		if enabled {
+			status = "pending"
+		}
+		m.status[name] = Status{Status: status}
+	}
 	m.mu.Unlock()
-	if closed {
+	closeConnection(previous)
+	m.publishStatus(s, previous != nil)
+	if !enabled || (s.NativeV2 && ctx.Err() != nil) {
 		return
 	}
 
-	if !s.enabled() {
-		m.mu.Lock()
-		if !m.closed {
-			m.closeLocked(name)
-			m.ensureMaps()
-			m.status[name] = Status{Status: "disabled"}
-		}
-		m.mu.Unlock()
-		return
-	}
-
-	c, tl, res, err := m.dialAndList(ctx, name, s)
+	client, tools, resources, title, err := m.dialAndList(ctx, name, s)
+	status := Status{Status: "connected", Title: title}
 	if err != nil {
-		st := m.dialErrorStatus(ctx, name, s, err)
-		m.mu.Lock()
-		if !m.closed {
-			m.closeLocked(name)
-			m.ensureMaps()
-			m.status[name] = st
-		}
-		m.mu.Unlock()
-		return
+		status = m.dialErrorStatus(ctx, name, s, err)
 	}
-
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		_ = c.Close()
+		closeConnection(client)
 		return
 	}
-	m.closeLocked(name)
+	previous = m.detachLocked(name)
 	m.ensureMaps()
-	m.clients[name] = c
-	m.tools[name] = tl
-	m.resources[name] = res
-	m.status[name] = Status{Status: "connected"}
+	if client != nil {
+		m.clients[name] = client
+		m.tools[name] = tools
+		m.resources[name] = resources
+	}
+	m.status[name] = status
 	m.mu.Unlock()
+	closeConnection(previous)
+	m.publishStatus(s, client != nil)
+}
+
+func (m *Manager) publishStatus(s Server, resourcesChanged bool) {
+	if !s.NativeV2 || m.bus == nil {
+		return
+	}
+	data := map[string]string{"server": s.Name}
+	if resourcesChanged {
+		m.bus.Publish("mcp.resources.changed", data)
+	}
+	m.bus.Publish("mcp.status.changed", data)
 }
 
 // ensureMaps lazily initializes the live maps (the initial connect may have early
@@ -254,13 +301,19 @@ func (m *Manager) ensureMaps() {
 	}
 }
 
-// closeLocked closes and forgets the client cached for name (idempotent). Caller
-// holds m.mu.
-func (m *Manager) closeLocked(name string) {
-	if c := m.clients[name]; c != nil {
-		_ = c.Close()
-		delete(m.clients, name)
-	}
+// detachLocked forgets the cached connection. The caller closes it after
+// releasing m.mu so teardown never blocks unrelated catalog reads.
+func (m *Manager) detachLocked(name string) conn {
+	client := m.clients[name]
+	delete(m.clients, name)
 	delete(m.tools, name)
 	delete(m.resources, name)
+	delete(m.templates, name)
+	return client
+}
+
+func closeConnection(client conn) {
+	if client != nil {
+		_ = client.Close()
+	}
 }

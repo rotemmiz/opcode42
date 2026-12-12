@@ -5,8 +5,6 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
 func TestTasksDock_TogglesAndRenders(t *testing.T) {
@@ -69,19 +67,5 @@ func TestTodosLoaded_OnlyAppliesToCurrentSession(t *testing.T) {
 	m, _ = step(t, m, todosLoadedMsg{sessionID: "ses_1", todos: []Todo{{Content: "x"}}})
 	if len(m.todos) != 1 {
 		t.Fatal("todos for the current session should apply")
-	}
-}
-
-func TestIsTodoWriteEvent(t *testing.T) {
-	yes := opcode42client.SSEEvent{Type: "message.part.updated", Properties: []byte(`{"part":{"type":"tool","tool":"todowrite"}}`)}
-	if !isTodoWriteEvent(yes) {
-		t.Fatal("a todowrite part update should be detected")
-	}
-	no := opcode42client.SSEEvent{Type: "message.part.updated", Properties: []byte(`{"part":{"type":"tool","tool":"bash"}}`)}
-	if isTodoWriteEvent(no) {
-		t.Fatal("a non-todowrite part should not trigger a refetch")
-	}
-	if isTodoWriteEvent(opcode42client.SSEEvent{Type: "session.updated"}) {
-		t.Fatal("a non-part event should not match")
 	}
 }

@@ -38,6 +38,8 @@ jobs:
           cache: true
       - name: Verify pinned V2 operation ledger
         run: python3 conformance/rewrite/generate.py --check
+      - name: Verify pinned V2 session-write schemas
+        run: python3 conformance/rewrite/generate_session_write_schema.py --check
       - name: Build opcoded
         run: make build
       - name: Start opcoded
@@ -74,7 +76,7 @@ jobs:
           settings="$RUNNER_TEMP/v2-bootstrap-settings.json"
           go build -o "$candidate" ./cmd/opcoded
           jq -n --arg version "$("$candidate" -version)" \
-            '{version: $version, arguments: ["-experimental-v2", "-host", "127.0.0.1", "-port", "<port>"],
+            '{version: $version, arguments: ["--experimental-v2", "--hostname", "127.0.0.1", "--port", "<port>"],
               password_env: "OPENCODE_PASSWORD"}' > "$settings"
           python3 -B conformance/rewrite/v2_bootstrap_fixture.py \
             --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
@@ -86,6 +88,20 @@ jobs:
         with:
           name: v2-bootstrap-evidence
           path: ${{ runner.temp }}/v2-bootstrap-evidence.json
+          if-no-files-found: ignore
+      - name: Compare Go V2 pairing with pinned OpenCode
+        run: |
+          python3 -B conformance/rewrite/v2_pairing_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-pairing-evidence.json"
+      - name: Upload V2 pairing evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-pairing-evidence
+          path: ${{ runner.temp }}/v2-pairing-evidence.json
           if-no-files-found: ignore
       - name: Compare Go project catalog and restart with pinned OpenCode V2
         run: |
@@ -100,6 +116,20 @@ jobs:
         with:
           name: v2-project-catalog-evidence
           path: ${{ runner.temp }}/v2-project-catalog-evidence.json
+          if-no-files-found: ignore
+      - name: Compare native Git worktree lifecycle with pinned OpenCode V2
+        run: |
+          python3 -B conformance/rewrite/v2_worktree_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-worktree-evidence.json"
+      - name: Upload V2 worktree lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-worktree-evidence
+          path: ${{ runner.temp }}/v2-worktree-evidence.json
           if-no-files-found: ignore
       - name: Compare Go session reads with pinned OpenCode V2
         run: |
@@ -129,10 +159,195 @@ jobs:
           name: v2-transcript-history-evidence
           path: ${{ runner.temp }}/v2-transcript-history-evidence.json
           if-no-files-found: ignore
+      - name: Compare scoped V2 filesystem reads with pinned OpenCode
+        run: |
+          python3 -B conformance/rewrite/v2_filesystem_reads_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-filesystem-reads-evidence.json"
+      - name: Upload V2 filesystem reads evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-filesystem-reads
+          path: ${{ runner.temp }}/v2-filesystem-reads-evidence.json
+          if-no-files-found: ignore
+      - name: Compare Git V2 metadata and review bases with pinned OpenCode
+        run: |
+          python3 -B conformance/rewrite/v2_vcs_metadata_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-vcs-metadata-evidence.json"
+      - name: Upload Git V2 metadata evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-vcs-metadata
+          path: ${{ runner.temp }}/v2-vcs-metadata-evidence.json
+          if-no-files-found: ignore
+      - name: Compare scoped Git status and diffs with pinned OpenCode
+        run: |
+          python3 -B conformance/rewrite/v2_vcs_changes_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-vcs-changes-evidence.json"
+      - name: Upload Git V2 status and diff evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-vcs-changes
+          path: ${{ runner.temp }}/v2-vcs-changes-evidence.json
+          if-no-files-found: ignore
+      - name: Compare Go workspace review and revert with pinned OpenCode V2
+        run: |
+          results="$RUNNER_TEMP/v2-workspace"
+          mkdir -p "$results/stock" "$results/go"
+          python3 -B android/e2e/v2_fixture.py \
+            "$RUNNER_TEMP/opencode-restart-v2.tar.gz" "$results/stock" \
+            --profile workspace --verify-workspace
+          python3 -B android/e2e/v2_fixture.py \
+            "$RUNNER_TEMP/opcoded-v2-bootstrap" "$results/go" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" --profile workspace --verify-workspace
+      - name: Upload V2 workspace evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-workspace
+          path: ${{ runner.temp }}/v2-workspace/*/workspace-evidence.json
+          if-no-files-found: ignore
+      - name: Compare Go session writes and instructions with pinned OpenCode V2
+        run: |
+          python3 -B conformance/rewrite/v2_session_write_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-session-write-evidence.json"
+          python3 -B conformance/rewrite/v2_instruction_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-instructions-evidence.json"
+      - name: Upload V2 session-write evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-session-write-evidence
+          path: |
+            ${{ runner.temp }}/v2-session-write-evidence.json
+            ${{ runner.temp }}/v2-instructions-evidence.json
+          if-no-files-found: ignore
+      - name: Compare Go event streaming and lifecycle filters with pinned OpenCode V2
+        run: |
+          python3 -B conformance/rewrite/capture_event_filters.py \
+            "$RUNNER_TEMP/opcoded-v2-bootstrap" "$RUNNER_TEMP/v2-go-event-filters" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json"
+          python3 -B conformance/rewrite/v2_event_bootstrap_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-event-bootstrap-evidence.json"
+      - name: Upload V2 event feed evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-go-event-feed
+          path: |
+            ${{ runner.temp }}/v2-go-event-filters/event-filters.json
+            ${{ runner.temp }}/v2-event-bootstrap-evidence.json
+          if-no-files-found: ignore
+      - name: Compare Go prompt admission and crash recovery with pinned OpenCode V2
+        run: |
+          python3 -B conformance/rewrite/v2_prompt_admission_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-prompt-admission-evidence.json"
+          python3 -B conformance/rewrite/capture_v2_crash_restart.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            "$RUNNER_TEMP/v2-go-restart" --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json"
+      - name: Upload V2 prompt admission and crash evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-go-prompt-recovery
+          path: |
+            ${{ runner.temp }}/v2-prompt-admission-evidence.json
+            ${{ runner.temp }}/v2-go-restart/**/evidence.json
+          if-no-files-found: ignore
+      - name: Compare Go decision workflows with pinned OpenCode V2
+        run: |
+          python3 -B conformance/rewrite/v2_decision_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-decision-evidence.json"
+      - name: Upload V2 decision evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-go-decisions
+          path: ${{ runner.temp }}/v2-decision-evidence.json
+          if-no-files-found: ignore
+      - name: Compare scoped shell routes and verify the Go model tool round trip
+        run: |
+          python3 -B conformance/rewrite/v2_shell_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-shell-evidence.json"
+          python3 -B tools/tui-shots/capture-native-v2-tools.py \
+            "$RUNNER_TEMP/opcoded-v2-bootstrap" "$RUNNER_TEMP/v2-go-native-tool" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" --wire-only
+      - name: Upload V2 shell and tool evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-go-shell-tools
+          path: |
+            ${{ runner.temp }}/v2-shell-evidence.json
+            ${{ runner.temp }}/v2-go-native-tool/evidence.json
+            ${{ runner.temp }}/v2-go-native-tool/native-tool-events.jsonl
+          if-no-files-found: ignore
+      - name: Compare the Go session shell and standard PTY with pinned V2
+        run: |
+          python3 -B conformance/rewrite/v2_session_shell_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-session-shell-evidence.json"
+          python3 -B conformance/rewrite/v2_pty_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-pty-evidence.json"
+      - name: Upload V2 session shell and PTY evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-go-terminal
+          path: |
+            ${{ runner.temp }}/v2-session-shell-evidence.json
+            ${{ runner.temp }}/v2-pty-evidence.json
+          if-no-files-found: ignore
       - name: Verify persistent PTY handoff on pinned OpenCode V2
         run: |
           python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
             "$RUNNER_TEMP/v2-persistent-restart"
+      - name: Verify persistent PTY HTTP and restart on Go V2
+        run: |
+          bash scripts/stage-pty-helper.sh linux_amd64 "$RUNNER_TEMP/v2-persistent-go"
+          install -m 755 "$RUNNER_TEMP/opcoded-v2-bootstrap" "$RUNNER_TEMP/v2-persistent-go/opcoded"
+          OPCODE42_TEST_PTY_HELPER="$RUNNER_TEMP/v2-persistent-go/opencode-pty" go test -race ./internal/ptyhelper
+          python3 -B conformance/rewrite/v2_persistent_pty_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/v2-persistent-go/opcoded" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-persistent-restart/paired-http.json"
+          python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/v2-persistent-go/opcoded" \
+            "$RUNNER_TEMP/v2-persistent-restart" --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json"
       - name: Verify unattended automations on pinned OpenCode V2
         run: |
           python3 conformance/rewrite/capture_v2_automations.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
@@ -238,4 +453,59 @@ jobs:
         with:
           name: v2-full-install-components
           path: ${{ runner.temp }}/v2-full-install/
+          if-no-files-found: ignore
+      - name: Verify native V2 plugins and released SDKs
+        run: |
+          plugin_host="$RUNNER_TEMP/opcode42-plugin-host"
+          mkdir -p "$plugin_host/fixtures"
+          cp packages/opcode42-plugin-host/v2-probe/{worker.ts,package.json,bun.lock} "$plugin_host/"
+          cp -R packages/opcode42-plugin-host/v2-probe/fixtures/worktree "$plugin_host/fixtures/"
+          (cd "$plugin_host" && bun install --frozen-lockfile --ignore-scripts)
+          archive="$RUNNER_TEMP/opencode-restart-v2.tar.gz"
+          candidate="$RUNNER_TEMP/opcoded-v2-bootstrap"
+          settings="$RUNNER_TEMP/v2-bootstrap-settings.json"
+          results="$RUNNER_TEMP/v2-plugin-sdk"
+          mkdir -p "$results"
+          python3 -B conformance/rewrite/v2_plugin_fixture.py --oracle "$archive" \
+            --candidate "$candidate" --candidate-config "$settings" --output "$results/paired.json"
+          python3 -B packages/opcode42-plugin-host/v2-probe/upstream.py "$archive" "$plugin_host/fixtures/worktree" \
+            --candidate "$candidate" --candidate-config "$settings" > "$results/worktree-plugin.json"
+          python3 -B conformance/rewrite/capture_released_sdk_smoke.py "$archive" "$results/stock" \
+            --node-modules "$plugin_host/node_modules"
+          python3 -B conformance/rewrite/capture_released_sdk_smoke.py "$candidate" "$results/go" \
+            --candidate-config "$settings" --node-modules "$plugin_host/node_modules"
+      - name: Upload V2 plugin and released SDK evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-plugin-sdk
+          path: ${{ runner.temp }}/v2-plugin-sdk/
+          if-no-files-found: ignore
+      - name: Compare V2 catalogs and MCP and verify the Go full-install workload
+        run: |
+          archive="$RUNNER_TEMP/opencode-restart-v2.tar.gz"
+          candidate="$RUNNER_TEMP/opcoded-v2-bootstrap"
+          settings="$RUNNER_TEMP/v2-bootstrap-settings.json"
+          install -m 755 "$RUNNER_TEMP/v2-persistent-go/opencode-pty" "$RUNNER_TEMP/opencode-pty"
+          python3 -B conformance/rewrite/v2_mcp_fixture.py --oracle "$archive" \
+            --candidate "$candidate" --candidate-config "$settings" --output "$RUNNER_TEMP/v2-mcp-paired.json"
+          python3 -B conformance/rewrite/v2_mcp_lifecycle_fixture.py --oracle "$archive" \
+            --candidate "$candidate" --candidate-config "$settings" --output "$RUNNER_TEMP/v2-mcp-lifecycle.json"
+          python3 -B conformance/rewrite/v2_config_fixture.py --oracle "$archive" \
+            --candidate "$candidate" --candidate-config "$settings" --output "$RUNNER_TEMP/v2-config.json"
+          python3 -B conformance/rewrite/v2_catalog_details_fixture.py --oracle "$archive" \
+            --candidate "$candidate" --candidate-config "$settings" --output "$RUNNER_TEMP/v2-catalog-details.json"
+          python3 -B bench/run_session_events_pilot.py "$candidate" "$RUNNER_TEMP/v2-full-install-go" \
+            --full-install-components --candidate-config "$settings"
+      - name: Upload Go V2 MCP and full-install evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-mcp-full-install-go
+          path: |
+            ${{ runner.temp }}/v2-mcp-paired.json
+            ${{ runner.temp }}/v2-mcp-lifecycle.json
+            ${{ runner.temp }}/v2-config.json
+            ${{ runner.temp }}/v2-catalog-details.json
+            ${{ runner.temp }}/v2-full-install-go/
           if-no-files-found: ignore

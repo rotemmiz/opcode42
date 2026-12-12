@@ -1,0 +1,268 @@
+// Package v2provider resolves a native prompt's agent, model, and streaming
+// client using the configuration of its location.
+package v2provider
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/rotemmiz/opcode42/internal/config"
+	"github.com/rotemmiz/opcode42/internal/credstore"
+	"github.com/rotemmiz/opcode42/internal/engine/catalog"
+	"github.com/rotemmiz/opcode42/internal/engine/llm"
+	"github.com/rotemmiz/opcode42/internal/engine/provider/credresolve"
+	"github.com/rotemmiz/opcode42/internal/resource"
+)
+
+// Resolver selects and configures the provider for a session location.
+type Resolver struct {
+	catalog catalog.Source
+	oauth   credresolve.Accessor
+}
+
+// New uses the supplied source for providers that need catalog metadata. A nil
+// source uses the bundled catalog.
+func New(source catalog.Source, oauth credresolve.Accessor) *Resolver {
+	return &Resolver{catalog: source, oauth: oauth}
+}
+
+// Selection holds the resolved model, agent, request settings, and streaming adapter.
+type Selection struct {
+	Agent, ProviderID, ModelID, Variant string
+	// WireModelID is the provider-facing name when the model has a local alias.
+	WireModelID   string
+	Provider      llm.Provider
+	Model         catalog.Model
+	SystemPrompts []string
+	Temperature   *float64
+	TopP          *float64
+}
+
+// Resolve prefers an explicitly chosen model, then the agent's model, then
+// the location's configured model or an available provider's default model.
+func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, providerID, modelID, variant string) (Selection, error) {
+	cfg, err := config.LoadV2(directory)
+	if err != nil {
+		return Selection{}, err
+	}
+	agent, agentConfig, err := selectAgent(directory, chosenAgent, cfg)
+	if err != nil {
+		return Selection{}, err
+	}
+	ref := modelRef{providerID, modelID, variant}
+	if (providerID == "") != (modelID == "") {
+		return Selection{}, fmt.Errorf("both provider ID and model ID are required")
+	}
+	if ref.provider == "" {
+		ref = agentModel(agent, agentConfig)
+		if ref.provider == "" {
+			ref = parseModel(cfg["model"])
+		}
+		if variant != "" {
+			ref.variant = variant
+		}
+	}
+
+	providers := providerConfigs(cfg)
+	var cat catalog.Catalog
+	if ref.provider == "" {
+		ref = defaultConfiguredModel(providers, cfg)
+		ref.variant = variant
+	}
+	entry := object(providers[ref.provider])
+	modelConfig := object(object(entry["models"])[ref.model])
+	if ref.provider == "" || modelConfig == nil || configuredBaseURL(entry) == "" || text(entry["canonical"]) != "" {
+		cat = r.loadCatalog(ctx)
+	}
+	credentials := credstore.Load()
+	if ref.provider == "" {
+		ref = defaultCatalogModel(cat, credentials, providers, cfg)
+		ref.variant = variant
+		entry = object(providers[ref.provider])
+		modelConfig = object(object(entry["models"])[ref.model])
+	}
+	if ref.provider == "" {
+		return Selection{}, fmt.Errorf("no model configured for this location")
+	}
+	if !providerEnabled(cfg, ref.provider) {
+		return Selection{}, fmt.Errorf("provider %q is disabled", ref.provider)
+	}
+	if boolean(modelConfig["disabled"]) {
+		return Selection{}, fmt.Errorf("model %q is disabled for provider %q", ref.model, ref.provider)
+	}
+
+	canonical := firstNonempty(text(entry["canonical"]), ref.provider)
+	providerMeta := cat[canonical]
+	wireModel := firstNonempty(text(modelConfig["modelID"]), text(modelConfig["id"]), ref.model)
+	modelMeta, ok := providerMeta.Models[ref.model]
+	if !ok {
+		modelMeta = providerMeta.Models[wireModel]
+	}
+	modelMeta = withModelConfig(modelMeta, ref.model, modelConfig)
+	variantConfig := findVariant(modelConfig["variants"], ref.variant)
+	request := object(agentConfig["request"])
+	client, err := r.client(ctx, ref.provider, canonical, wireModel, providerMeta, modelMeta,
+		credentials, entry, modelConfig, variantConfig, request)
+	if err != nil {
+		return Selection{}, err
+	}
+
+	system := resource.SystemInstructions(directory, cfg)
+	if prompt := firstNonempty(text(agentConfig["system"]), text(agentConfig["prompt"]), agent.Prompt); prompt != "" {
+		system = append([]string{prompt}, system...)
+	}
+	body := map[string]any{}
+	for _, entry := range []map[string]any{entry, modelConfig, variantConfig, request} {
+		maps.Copy(body, object(entry["body"]))
+	}
+	return Selection{
+		Agent: agent.Name, ProviderID: ref.provider, ModelID: ref.model, Variant: ref.variant,
+		WireModelID: wireModel, Provider: client, Model: modelMeta, SystemPrompts: system,
+		Temperature: firstNumber(body["temperature"], agentConfig["temperature"], agent.Temperature),
+		TopP:        firstNumber(body["top_p"], agentConfig["top_p"], agent.TopP),
+	}, nil
+}
+
+func (r *Resolver) loadCatalog(ctx context.Context) catalog.Catalog {
+	if r.catalog != nil && os.Getenv("OPENCODE_DISABLE_MODELS_FETCH") == "" {
+		fetch, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if cat, err := r.catalog.Get(fetch); err == nil {
+			return cat
+		}
+	}
+	return catalog.Fixture()
+}
+
+func selectAgent(directory, chosen string, cfg map[string]any) (resource.Agent, map[string]any, error) {
+	name := firstNonempty(chosen, text(cfg["default_agent"]), "build")
+	entry := AgentSettings(cfg, name)
+	if boolean(entry["disabled"]) || boolean(entry["disable"]) {
+		return resource.Agent{}, nil, fmt.Errorf("agent %q is disabled", name)
+	}
+	for _, agent := range resource.LoadAgents(directory, cfg) {
+		if agent.Name == name {
+			return agent, entry, nil
+		}
+	}
+	if object(object(cfg["agents"])[name]) != nil {
+		return resource.Agent{Name: name}, entry, nil
+	}
+	return resource.Agent{}, nil, fmt.Errorf("unknown agent %q", name)
+}
+
+// AgentSettings combines a configured agent's overrides in resolver precedence.
+func AgentSettings(cfg map[string]any, name string) map[string]any {
+	legacy := object(object(cfg["agent"])[name])
+	modern := object(object(cfg["agents"])[name])
+	entry := make(map[string]any, len(legacy)+len(modern))
+	maps.Copy(entry, legacy)
+	maps.Copy(entry, modern)
+	return entry
+}
+
+// AgentModel returns the catalog reference selected by the agent itself.
+func AgentModel(agent resource.Agent, settings map[string]any) map[string]string {
+	ref := agentModel(agent, settings)
+	if ref.provider == "" {
+		return nil
+	}
+	model := map[string]string{"id": ref.model, "providerID": ref.provider}
+	if ref.variant != "" {
+		model["variant"] = ref.variant
+	}
+	return model
+}
+
+type modelRef struct{ provider, model, variant string }
+
+func parseModel(raw any) modelRef {
+	if short, ok := raw.(string); ok {
+		provider, model, _ := strings.Cut(short, "/")
+		model, variant, _ := strings.Cut(model, "#")
+		if provider != "" && model != "" {
+			return modelRef{provider, model, variant}
+		}
+	}
+	entry := object(raw)
+	provider := text(entry["providerID"])
+	model := firstNonempty(text(entry["model"]), text(entry["id"]), text(entry["modelID"]))
+	if provider == "" || model == "" {
+		return modelRef{}
+	}
+	return modelRef{provider, model, text(entry["variant"])}
+}
+
+func agentModel(agent resource.Agent, settings map[string]any) modelRef {
+	if ref := parseModel(settings["model"]); ref.provider != "" {
+		ref.variant = firstNonempty(ref.variant, text(settings["variant"]))
+		return ref
+	}
+	if agent.Model != nil {
+		return modelRef{agent.Model.ProviderID, agent.Model.ModelID, agent.Variant}
+	}
+	return modelRef{}
+}
+
+func providerConfigs(cfg map[string]any) map[string]any {
+	providers := make(map[string]any)
+	maps.Copy(providers, object(cfg["provider"]))
+	maps.Copy(providers, object(cfg["providers"]))
+	return providers
+}
+
+func providerEnabled(cfg map[string]any, provider string) bool {
+	enabled := stringList(cfg["enabled_providers"])
+	if text(object(object(cfg["providers"])[provider])["activation"]) == "disabled" || text(object(object(cfg["provider"])[provider])["activation"]) == "disabled" {
+		return false
+	}
+	return (enabled == nil || slices.Contains(enabled, provider)) && !slices.Contains(stringList(cfg["disabled_providers"]), provider)
+}
+
+func defaultConfiguredModel(providers, cfg map[string]any) modelRef {
+	for _, providerID := range slices.Sorted(maps.Keys(providers)) {
+		if !providerEnabled(cfg, providerID) {
+			continue
+		}
+		models := object(object(providers[providerID])["models"])
+		for _, modelID := range slices.Sorted(maps.Keys(models)) {
+			if !boolean(object(models[modelID])["disabled"]) {
+				return modelRef{provider: providerID, model: modelID}
+			}
+		}
+	}
+	return modelRef{}
+}
+
+func defaultCatalogModel(cat catalog.Catalog, credentials map[string]credstore.Record, providers, cfg map[string]any) modelRef {
+	for _, providerID := range slices.Sorted(maps.Keys(cat)) {
+		provider := cat[providerID]
+		entry := object(providers[providerID])
+		if !providerEnabled(cfg, providerID) || !providerConnected(providerID, provider, entry, credentials) {
+			continue
+		}
+		for _, modelID := range slices.Sorted(maps.Keys(provider.Models)) {
+			if !boolean(object(object(entry["models"])[modelID])["disabled"]) {
+				return modelRef{provider: providerID, model: modelID}
+			}
+		}
+	}
+	return modelRef{}
+}
+
+func findVariant(raw any, id string) map[string]any {
+	if id == "" {
+		return nil
+	}
+	for _, item := range list(raw) {
+		if entry := object(item); text(entry["id"]) == id {
+			return entry
+		}
+	}
+	return object(object(raw)[id])
+}

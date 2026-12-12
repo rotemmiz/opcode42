@@ -144,30 +144,13 @@ func TestH11_Persist_RoundTripsOsc52(t *testing.T) {
 	}
 }
 
-// TestH11_CopyClipboardCmd_SkipsWriteWhenDisabled exercises the pure gating
-// helper directly (no real /dev/tty needed in CI) and confirms
-// copyClipboardCmd still emits clipboardCopiedMsg regardless of whether the
-// write happens, so callers' "copied" status/UI feedback is unaffected.
-func TestH11_CopyClipboardCmd_SkipsWriteWhenDisabled(t *testing.T) {
-	if osc52WriteWouldHappen(false) {
-		t.Fatal("osc52WriteWouldHappen(false) should be false — write skipped when disabled")
+func TestH11_CopyClipboardCmd_ReportsDisabled(t *testing.T) {
+	msg := copyClipboardCmd("hello", false)()
+	if msg != (clipboardWriteMsg{err: errClipboardCopyDisabled}) {
+		t.Fatalf("disabled copy result = %#v", msg)
 	}
-	if !osc52WriteWouldHappen(true) {
-		t.Fatal("osc52WriteWouldHappen(true) should be true — write attempted when enabled")
-	}
-
-	cmd := copyClipboardCmd("hello", false)
-	if cmd == nil {
-		t.Fatal("copyClipboardCmd should always return a non-nil cmd")
-	}
-	msg := cmd()
-	if _, ok := msg.(clipboardCopiedMsg); !ok {
-		t.Fatalf("copyClipboardCmd(disabled) msg = %T, want clipboardCopiedMsg", msg)
-	}
-
-	cmd2 := copyClipboardCmd("hello", true)
-	msg2 := cmd2()
-	if _, ok := msg2.(clipboardCopiedMsg); !ok {
-		t.Fatalf("copyClipboardCmd(enabled) msg = %T, want clipboardCopiedMsg", msg2)
+	m, _ := step(t, New(Config{URL: "http://x"}), msg)
+	if len(m.toasts) != 1 || m.toasts[0].kind != toastError || m.toasts[0].text != "clipboard copy is disabled" {
+		t.Fatalf("disabled copy toasts = %#v", m.toasts)
 	}
 }

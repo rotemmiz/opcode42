@@ -1,8 +1,8 @@
 # goreleaser config for the Opcode42 daemon (plan 13 §Packaging & Ops).
 #
-# Produces a single static, CGO-free binary per platform (modernc.org/sqlite is
-# pure Go, so CGO_ENABLED=0 keeps the binary self-contained and small — plan 13
-# binary-size target < 40 MB). Validate locally with:
+# Produces a static, CGO-free daemon and packages the pinned PTY helper per
+# platform. The daemon uses pure-Go SQLite and targets a size under 40 MB.
+# Validate locally with:
 #   goreleaser check
 #   goreleaser release --snapshot --clean
 version: 2
@@ -12,6 +12,7 @@ project_name: opcode42
 before:
   hooks:
     - go mod tidy
+    - bash scripts/stage-pty-helper.sh
 
 builds:
   - id: opcoded
@@ -48,6 +49,10 @@ archives:
     files:
       - LICENSE
       - README.md
+      - src: .release-assets/pty-helper/{{ .Os }}_{{ .Arch }}/opencode-pty
+        strip_parent: true
+      - src: .release-assets/pty-helper/{{ .Os }}_{{ .Arch }}/opencode-pty-LICENSE
+        strip_parent: true
 
 checksum:
   name_template: "checksums.txt"
@@ -75,6 +80,8 @@ dockers:
     dockerfile: Dockerfile
     goos: linux
     goarch: amd64
+    extra_files:
+      - .release-assets/pty-helper/linux_amd64
     build_flag_templates:
       - "--platform=linux/amd64"
       - "--label=org.opencontainers.image.title={{ .ProjectName }}"
@@ -86,6 +93,8 @@ dockers:
     dockerfile: Dockerfile
     goos: linux
     goarch: arm64
+    extra_files:
+      - .release-assets/pty-helper/linux_arm64
     build_flag_templates:
       - "--platform=linux/arm64"
       - "--label=org.opencontainers.image.title={{ .ProjectName }}"

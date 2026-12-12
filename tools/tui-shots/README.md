@@ -1,52 +1,34 @@
 # Opcode42 TUI screenshot harness
 
 Deterministic, repeatable screenshots of `opcode-tui` for design-system
-reference and visual-diff regression against the opencode TUI. No LLM calls:
-a fixed session (reusing opencode's `fixture-session.json`) is imported into
-a sandboxed opencode daemon, and `opcode-tui` attaches to it as a pure HTTP+SSE
-client. Scenes are numbered identically to opencode's reference harness so
-frames line up 1:1 for side-by-side comparison.
+reference and visual-diff regression against the OpenCode TUI. The harness
+imports `fixture-session.json` into an isolated OpenCode 2.4.5 daemon and attaches
+`opcode-tui` over V2. Stored transcript scenes run without model calls.
 
 ## Architecture
 
 ```
-fixture-session.json   (opencode's hand-built session: reasoning, md, tools, diff, todos)
+fixture-session.json   (stored reasoning, Markdown, tools, diffs and tasks)
        │
-       │   opencode import  (into isolated state/, XDG-sandboxed)
+       │   opencode session import  (isolated V2 server)
        ▼
-  opencode serve --port 4199   (headless API server, no LLM calls)
+  opencode serve  (loopback, disposable port and state)
        │
-       │   HTTP + SSE
+       │   V2 HTTP and SSE
        ▼
-  opcode-tui --url http://127.0.0.1:4199 --session ses_00… --theme opcode42-dark/light
+  opcode-tui --url "$OPCODE_CAPTURE_URL" --session ses_00… --theme opcode42-dark/light
        │
        │   VHS tapes
        ▼
   out/opcode42-{dark,light}/NN-scene.png
 ```
 
-**Why opencode as the daemon?** `opcode-tui` is a pure HTTP+SSE client (plan 08
-architecture). It owns no agent state — the daemon is the source of truth.
-opencode is wire-compatible, so pointing `opcode-tui` at an opencode daemon
-seeded with the *same* fixture that opencode's reference harness uses gives
-identical content in both front-ends. This is the most honest path to 1:1
-visual parity.
-
-**Theme pinning:** `opcode-tui` now accepts `--theme <name>` (added in plan 08c
-M3), which overrides the KV-pinned or auto-detected theme for deterministic
-capture. The harness also writes a sandboxed `tui-kv.json` for belt-and-
-suspenders determinism.
-
-**v2 re-baseline (plan 08e §A4):** every tape now passes `--no-anim` so the
-splash logo shimmer and bg-pulse field freeze at their peak frame
-(`logoPeakFrame`) instead of landing on a random animation frame. This is
-the structural determinism fix the v2 canvas requires: the logo is now painted
-per-cell onto the canvas (§B1) and the bg-pulse breathes (§B2), so without
-`--no-anim` a capture would depend on which animation tick the screenshot
-caught. `capture.sh` also creates the gitignored `fixture-empty/` dir marker
-(the 00-splash tape points the TUI at it so no session auto-opens).
+Each tape pins `--theme` and `--no-anim`. The splash lane opens a fresh TUI
+against the same daemon. Session scenes select the seeded session explicitly.
 
 ## Quick start
+
+Place OpenCode 2.4.5 on `PATH` before running the scene capture.
 
 ```bash
 cd tools/tui-shots
@@ -56,6 +38,133 @@ cd tools/tui-shots
 ```
 
 Output lands in `out/opcode42-{dark,light}/`.
+
+## Pinned transcript comparison
+
+From the repository root, use the pinned OpenCode 2.4.5 executable.
+
+```bash
+bash tools/tui-shots/capture-pinned.sh /path/to/opencode-2.4.5 /path/to/output
+```
+
+Opcode and the released OpenCode TUI attach to separate instances of the same stock V2 server. Both import the same transcript fixture into isolated local state. The script checks the version and verifies the executable’s SHA-256 where the oracle manifest pins it.
+
+Each side produces first-message and tail PNGs, a GIF, ASCII frames, the VHS input tape and log, and a JSON report verifying the served transcript. The `capture-native-v2*.py` runners cover the interactive workflows and take the pinned release archive and an output directory. The PTY and resize runners also require Pexpect. The editor and selection runner uses GNU Screen and loopback OpenSSH for its additional lanes.
+
+## Run the terminal gate against a local daemon
+
+The terminal journeys default to the digest-pinned OpenCode 2.4.5 archive.
+Select a local daemon by passing its executable in the same position and
+supplying `--candidate-config`.
+
+| Runner | Terminal evidence |
+| --- | --- |
+| `capture-native-v2.py` | Attach, workspace switching, prompts and inbox, decisions, diffs and revert |
+| `capture-native-v2-load.py` | Stream pacing, interruption, reconnect, resize and standard PTY |
+| `capture-native-v2-connect.py` | URL validation, masked Basic auth retry and saved reconnect |
+| `capture-native-v2-editor-mouse.py` | External editor, mouse scrolling and copy, Screen selection and SSH |
+| `capture-native-v2-attachments.py` | Unicode file mentions and a clipboard PNG |
+| `capture-native-v2-tools.py` | Tool lifecycle on screen, event ordering and durable tool result |
+| `capture-native-v2-extension.py` | Portable extension discovery, invocation, and RPC |
+| `persistent-pty-v2-live.py` | Detach, replay, resize, observer takeover, and shell cleanup |
+
+```bash
+python3 tools/tui-shots/capture-native-v2.py /path/to/daemon /path/to/core-output --candidate-config /path/to/daemon.json
+python3 tools/tui-shots/capture-native-v2-load.py /path/to/daemon /path/to/load-output --candidate-config /path/to/daemon.json
+python3 tools/tui-shots/persistent-pty-v2-live.py /path/to/daemon /path/to/opcode-tui /path/to/pty-output --candidate-config /path/to/daemon.json
+```
+
+Use `--journey text-stream` to exercise live text, resizing, reconnect and
+keyboard interruption with the scripted provider. The default run also checks
+the shell and PTY workflows.
+
+The connection runner keeps its `serve --mdns` CLI observation specific to
+released OpenCode. The same picker and authentication assertions run in both
+modes. LAN discovery has its own acceptance check.
+
+This example launches the stock executable as a candidate. Set `version` to the exact version that the selected daemon returns.
+
+```json
+{
+  "version": "2.4.5",
+  "arguments": ["serve", "--port", "<port>", "--hostname", "127.0.0.1"],
+  "password_env": "OPENCODE_PASSWORD"
+}
+```
+
+Use a literal `<port>` argument so the harness can supply a disposable port. Configure the launcher to bind only to loopback and to honor the disposable Basic-auth password supplied through `password_env`. If the executable is a wrapper, have it `exec` the daemon in the same process. The harness uses isolated HOME and XDG directories and verifies the authenticated JSON version and process ID at `/api/info`.
+
+Scripted-provider lanes pass their loopback provider configuration in `OPENCODE_CONFIG_CONTENT`. A candidate launcher can translate that configuration into its daemon's settings. The runners keep the same V2 requests and workloads and record the selected daemon, expected version, and executable hashes alongside their traces.
+
+Run the load capture with `--journey scroll` to check reading position across a
+long streaming reply. A real wheel gesture moves to earlier messages, the
+fixture checks that those messages stay on the same rows, and End returns to
+the latest reply. Use `--journey scroll-resize` to repeat the check after
+making the terminal taller while reading the first loaded rows.
+
+## Composer and terminal timing
+
+Use the pinned archive, a locally built `opcode-tui`, and fresh output
+directories. These client pairs share one daemon and one paced model workload.
+To run them against a local daemon, add `--candidate /path/to/daemon
+--candidate-config /path/to/daemon.json`. The archive still supplies the pinned
+OpenCode TUI. The report records both client hashes and the selected daemon hash.
+The captures sample idle, streaming, and streaming with a terminal resize.
+
+```sh
+python3 tools/tui-shots/capture-native-v2-latency.py /path/to/archive /path/to/opcode-tui /path/to/opcode-first \
+  --pty-transport persistent --samples 10
+python3 tools/tui-shots/capture-native-v2-latency.py /path/to/archive /path/to/opcode-tui /path/to/released-first \
+  --pty-transport persistent --order released-first --samples 10
+```
+
+The default standard PTY lane measures Opcode. The persistent lane measures
+both clients over the same transport. Each result includes raw samples, terminal
+captures, workload and binary digests, and per-condition p50 and p95. Paint is
+observed in the host terminal stream. Each run is a small calibration sample.
+A failed journey makes the command exit nonzero. Its raw traces are retained
+for diagnosis and the summary includes completed journeys only.
+
+Run a separate resource capture with `--resources-only` to measure the client
+process trees. It attaches each client from a fresh profile to the same
+24-message transcript and records launch to its last visible marker. The
+sampler then measures a two-second idle window and a two-second streaming
+window with twelve resizes. CPU and RSS exclude the daemon and terminal driver.
+Run equal numbers of both client orders and keep each raw report.
+
+~~~sh
+python3 tools/tui-shots/capture-native-v2-latency.py /path/to/archive /path/to/opcode-tui /path/to/resources-first \
+  --resources-only --order opcode-first
+python3 tools/tui-shots/capture-native-v2-latency.py /path/to/archive /path/to/opcode-tui /path/to/resources-second \
+  --resources-only --order released-first
+python3 tools/tui-shots/compare-native-v2-latency.py /path/to/resources-{first,second}/latency.json
+~~~
+
+The comparator checks workload and binary identity and client-order balance.
+At ten or more pairs it adds an order-statistic interval for median paired
+ratios. Compare startup traces on both terminals that answer the background
+query and PTYs that leave it unanswered. Treat sampled CPU as a lower bound
+when short-lived child processes can escape observation.
+
+## Native OpenTUI widget
+
+Run the widget fixture with Python, Pexpect, and the pinned release archive.
+
+```bash
+python3 tools/tui-shots/capture-native-v2-widget.py /path/to/opencode-darwin-arm64.zip /path/to/output
+```
+
+The runner verifies the archive digest and starts a local daemon with an
+empty plugin catalog. To keep the pinned client and use a local daemon, add
+`--candidate /path/to/daemon --candidate-config /path/to/daemon.json`. It registers the widget in the stock client's
+disposable `$XDG_CONFIG_HOME/opencode/cli.json` and launches
+`opencode --server "$URL" "$WORKSPACE"`.
+[Oracle manifest](../../conformance/rewrite/oracles.json) · [Widget fixture](fixture-v2-widget/)
+
+The runner sends F9 through the terminal and verifies the Solid widget updates
+in the home footer. It uses a fixture password and makes no model calls. The
+output includes the before and after screens, terminal input and output, and
+the runtime and fixture digests.
 
 ## Side-by-side compare
 
@@ -104,14 +213,13 @@ opcode-tui also uses `Ctrl+X` as leader key:
 ## Adding scenes
 
 - New scene: add keystrokes + `Screenshot out/NN-name.png` to a tape in `tapes/`.
-- New content: edit `fixture-session.json` directly (it's a hand-built JSON);
-  delete `state/data/` and re-run `capture.sh` to force a re-import.
+- New content: edit `fixture-session.json` directly. Each capture imports it into fresh state.
 
 ## Requirements
 
 - `vhs` (+ `ttyd`, `ffmpeg`) — install with `brew install vhs`
-- `opencode` ≥ 1.15.12 — `npm install -g opencode-ai`
-- `go` ≥ 1.22 — to build `opcode-tui`
+- `opencode` 2.4.5 — see `conformance/rewrite/oracles.json`
+- Go toolchain specified in `go.mod`
 - `curl` — for daemon health-check polling
 
 ## Reference

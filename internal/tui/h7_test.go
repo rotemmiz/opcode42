@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"image/color"
 	"strings"
 	"testing"
 
@@ -8,18 +9,41 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
+func TestNativeTerminalBackgroundReplyRespectsThemeLock(t *testing.T) {
+	original := NewV2(Config{URL: "http://127.0.0.1"})
+	t.Cleanup(original.Close)
+	if !original.termDark {
+		t.Fatal("expected the dark fallback before the terminal replies")
+	}
+	reply := tea.BackgroundColorMsg{Color: color.White}
+	updated, _ := original.Update(reply)
+	auto := updated.(Model)
+	if auto.termDark || auto.nativeTerminalDark || auto.themeName != "opcode42-light" {
+		t.Fatalf("light response left automatic theme %s (dark=%t)", auto.themeName, auto.termDark)
+	}
+	original.themeModeLocked = true
+	updated, _ = original.Update(reply)
+	locked := updated.(Model)
+	if !locked.termDark || locked.nativeTerminalDark || locked.themeName != "opcode42-dark" {
+		t.Fatalf("light response changed the locked theme %s (dark=%t)", locked.themeName, locked.termDark)
+	}
+}
+
 // Tests for plan 08f H7 (G.11 display-toggle palette entries + G.12 theme
 // mode/lock).
 
-func TestBuildFooter_BottomMargin(t *testing.T) {
+func TestBuildFooter_FlushToTerminalFloor(t *testing.T) {
 	m := New(Config{URL: "http://x", SessionID: "ses_1"})
 	m.width, m.height = 100, 40
 	m.streamWidth = m.leftColumnWidth() - 2*streamGutter
 	footer := m.buildFooter(m.leftColumnWidth())
 	composerOnly := m.composerView()
-	if lipgloss.Height(footer) < lipgloss.Height(composerOnly)+sessionBottomMargin {
-		t.Fatalf("footer height %d should include %d bottom margin rows over composer %d",
-			lipgloss.Height(footer), sessionBottomMargin, lipgloss.Height(composerOnly))
+	if got, want := lipgloss.Height(footer), lipgloss.Height(composerOnly)+sessionBottomMargin; got != want {
+		t.Fatalf("footer height %d, want composer %d + margin %d = %d",
+			got, lipgloss.Height(composerOnly), sessionBottomMargin, want)
+	}
+	if sessionBottomMargin != 0 {
+		t.Fatalf("sessionBottomMargin = %d, want 0 (composer flush to terminal floor)", sessionBottomMargin)
 	}
 }
 

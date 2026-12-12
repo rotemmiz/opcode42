@@ -14,8 +14,10 @@ The ledger records declaration status codes and authentication schemes.
 An empty authentication column means the OpenAPI operation declares no scheme.
 Fixture evidence can show additional runtime checks. Fixture links come from
 operation IDs explicitly recorded by the upstream capture. A linked capture
-documents one or more observed responses. Go implementation coverage and
-behavior remain pending until the native listener has route and live evidence.
+documents one or more observed responses. `v2-native-opt-in` identifies native
+Go routes with live candidate coverage. The candidate fixture column names the paired
+runner to reproduce that evidence. Release qualification still requires all
+applicable operation cases and client journeys.
 
 ## Behavior outside the OpenAPI operations
 
@@ -104,12 +106,46 @@ New messages retain their first committed sequence across updates. Legacy
 projection reads existing message and part data using the same snapshot as
 the page.
 
+## Session creation and import
+
+The paired fixture uses both daemons' native APIs to verify authenticated
+session creation and import, parent and workspace resolution, native and
+legacy transcript records, conflict precedence, and durable state after a
+restart. Conflicting imports leave sessions, transcripts, and the project
+catalog unchanged.
+
+```sh
+python3 -B conformance/rewrite/generate_session_write_schema.py --check
+python3 -B conformance/rewrite/v2_session_write_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/session-write-evidence.json
+```
+
 ## Server plugin feasibility
 
 The [server plugin probe](../../packages/opcode42-plugin-host/v2-probe/README.md)
 loads the unchanged 2.4.5 worktree fixture with a test-only Go/Bun worker and
 the checksum-pinned released server. A local tool and hook fixture exercises
 registration, nested Go storage callbacks, and cleanup on the worker.
+
+## Live event feed
+
+The event fixture opens multiple authenticated streams, checks the handshake and
+heartbeat cadence, and compares committed create and import events across
+subscribers. It checks that conflicting or repeated writes send no events and
+that reconnect delivers future events with a fresh stream identity even when
+the client supplies a prior event ID.
+
+~~~sh
+python3 -B conformance/rewrite/v2_event_bootstrap_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/event-feed-evidence.json
+~~~
+
+The Android workflow runs its saved-server and pagination journey against the
+Go development listener after the released-server device suite.
 
 ## Raw event filters
 
@@ -128,6 +164,60 @@ python3 conformance/rewrite/capture_event_filters.py /path/to/daemon /path/to/ca
 Use the [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
 for the candidate. Add `--record` on the pinned archive run to write a fresh
 observation for fixture review.
+
+## Prompt admission and inbox
+
+The paired runner drives both daemons over HTTP and SSE with the same local
+scripted provider. It checks ID retries, pending delivery modes, cancellation,
+attachment validation, consumed receipts, and the queue across a process restart.
+The wait probes compare an idle session, pending input without a worker, and a
+real turn held at the provider until interruption commits.
+
+~~~sh
+python3 -B conformance/rewrite/v2_prompt_admission_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/prompt-admission-evidence.json
+~~~
+
+For these workflows, the Go candidate uses the shared launch arguments
+~~~json
+["--experimental-v2", "--hostname", "127.0.0.1", "--port", "<port>"]
+~~~
+
+## Forms and permissions
+
+The paired runner reuses the Android decision seeds on the released binary and
+the Go candidate. It compares form and permission ownership, typed conditional
+answers, settlement conflicts, and which decisions survive daemon restart.
+
+~~~sh
+python3 -B conformance/rewrite/v2_decision_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/decision-evidence.json
+~~~
+
+## Scoped shell routes and model shell tools
+
+Compare shell ownership, creation, exit and removal events, and retained
+UTF-8 output pages against the pinned release.
+
+~~~sh
+python3 -B conformance/rewrite/v2_shell_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --output /path/to/shell-evidence.json
+~~~
+
+Run the same scripted shell tool through the Opcode TUI and verify the event
+sequence, active state and final durable transcript. Add `--wire-only` on
+hosts dedicated to daemon conformance.
+
+~~~sh
+python3 -B tools/tui-shots/capture-native-v2-tools.py \
+  /path/to/opcoded /path/to/terminal-evidence --candidate-config /path/to/daemon.json
+~~~
 
 ## Crash and restart
 
@@ -261,47 +351,6 @@ The released `opencode acp` command launches its own private server. Its
 reference lane checks JSON-RPC initialization, session creation, a scripted
 prompt, reply chunks, usage and EOF shutdown on that released backend. Use
 `--journey acp` to run this reference separately.
-
-## Released web browser
-
-The browser fixture opens the V2 server's own web origin using a fresh Chromium
-profile. It redeems a pairing link, opens the test Git project, types a Unicode
-prompt, observes a partial and complete scripted reply, and reloads the direct
-session URL. A separate authenticated HTTP read verifies the durable turn.
-
-Use Node.js 20 or newer, Playwright Core 1.59.1, and a local Chrome or Chromium
-executable. The driver intercepts direct page requests and WebSocket
-connections outside the fixture origin.
-
-```sh
-npm install --prefix /path/to/browser-tools --ignore-scripts playwright-core@1.59.1
-python3 conformance/rewrite/capture_released_web.py /path/to/archive /path/to/stock-evidence \
-  --playwright /path/to/browser-tools/node_modules/playwright-core --browser /path/to/chromium
-python3 conformance/rewrite/capture_released_web.py /path/to/archive /path/to/candidate-evidence \
-  --playwright /path/to/browser-tools/node_modules/playwright-core --browser /path/to/chromium \
-  --candidate /path/to/daemon --candidate-config /path/to/daemon.json
-```
-
-Use the pinned release archive in both lanes and the shared launch settings for
-the candidate, bound to `127.0.0.1`. The selected daemon serves the UI, including
-the deep session route. The fixture compares the root, deep route, and all observed bundled
-assets with the pinned release running separately in the candidate lane. The
-evidence includes asset digests, observed API statuses, and a transcript
-screenshot. Pairing credentials, browser profiles, and daemon logs are
-disposable. Add `--journey image` to exercise the browser's file chooser
-with the same PNG as the Android test. The fixture verifies exact PNG bytes
-in the saved attachment, the restored browser image, and the scripted model
-request. Use `--journey decisions` to answer a native two-part question and
-approve a separate, pending file-read permission with Allow once. The
-fixture checks both V2 reply requests, confirms the stored answer and
-cleared permission independently, and requires a fresh decision when
-the same file-read request repeats. Use `--journey workspace` to review
-tracked and untracked Git changes and exercise the released browser's
-session-owned persistent terminal. It checks the scoped V2 diff and
-unchanged checkout, terminal snapshot, ticketed WebSocket, distinct shell
-output, and removal from the session and by ID after closing the tab. Terminal tickets,
-query values, and raw terminal output are omitted from the evidence.
-Additional web and packaged desktop journeys have their own release gates.
 
 ## Released Linux ARM64 desktop
 

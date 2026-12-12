@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,7 +13,6 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/rotemmiz/opcode42/internal/mdns"
-	"github.com/rotemmiz/opcode42/internal/tui/theme"
 	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
@@ -35,7 +36,14 @@ const (
 	modalStash   // stashed prompt drafts (plan 08b §6)
 	modalConnect // mDNS server picker + manual URL entry (plan 08e §D2)
 	modalMessage // DialogMessage: revert/copy/fork a user turn (08f H9)
-	modalFork    // DialogForkFromTimeline: full or anchored fork (08f H9)
+	modalStagedRevert
+	modalConfirmRevert
+	modalNativeProjects
+	modalNativeWorktrees
+	modalNativeInbox
+	modalNativeInboxAction
+	modalNativeAuth
+	modalFork // DialogForkFromTimeline: full or anchored fork (08f H9)
 )
 
 // paletteAction identifies a command-palette entry (dispatched by id, not index,
@@ -84,6 +92,8 @@ const (
 	// Theme mode + lock (08f H7 / plan G.12).
 	paThemeSwitchMode // theme.switch_mode
 	paThemeModeLock   // theme.mode.lock
+	paNativeWorkspaces
+	paNativeInbox
 )
 
 type paletteCmd struct {
@@ -220,6 +230,9 @@ func (m Model) orderedSessions() []Session {
 	for i, s := range m.store.sessions {
 		out[len(out)-1-i] = s
 	}
+	if m.nativeMode {
+		slices.SortStableFunc(out, func(a, b Session) int { return cmp.Compare(b.native.updated, a.native.updated) })
+	}
 	return out
 }
 
@@ -289,8 +302,11 @@ func (m Model) sessionIDAtModalSel() string {
 func (m Model) modalItems() (title string, rows []string, footer string) {
 	switch m.modal {
 	case modalPalette:
-		for _, it := range paletteItems {
+		for _, it := range m.paletteChoices() {
 			rows = append(rows, m.paletteLabel(it))
+		}
+		if len(rows) == 0 {
+			rows = []string{"No matching commands"}
 		}
 		return "Commands", rows, "↑↓ move · enter select · esc close"
 	case modalSessions:
@@ -301,10 +317,17 @@ func (m Model) modalItems() (title string, rows []string, footer string) {
 				rows = append(rows, sessionRowLabel(s))
 			}
 		}
+		if m.nativeSessionsCursor != "" && !m.view.sessionsSubtree {
+			rows = append(rows, "Load older sessions")
+		}
 		if len(rows) == 0 {
 			rows = []string{"(no sessions — ctrl+n to create)"}
 		}
 		return "Sessions", rows, "enter open · ctrl+n new · ctrl+d delete · t subtree · esc close"
+	case modalNativeProjects, modalNativeWorktrees:
+		return m.nativeWorkspaceItems()
+	case modalNativeInbox, modalNativeInboxAction:
+		return m.nativeInboxItems()
 	case modalModels:
 		for _, ch := range m.choices {
 			mark := "  "
@@ -334,7 +357,7 @@ func (m Model) modalItems() (title string, rows []string, footer string) {
 		}
 		return "Agents", rows, "enter select · esc close"
 	case modalThemes:
-		for _, n := range theme.Palettes() {
+		for _, n := range m.themeChoices() {
 			mark := "  "
 			if n.Name == m.themeName {
 				mark = "● " // the active theme
@@ -346,15 +369,26 @@ func (m Model) modalItems() (title string, rows []string, footer string) {
 		for _, it := range m.timelineItems() {
 			rows = append(rows, truncate(it.title, 52))
 		}
+		if m.nativeMode && m.revertMessageID != "" {
+			rows = append(rows, "Review staged revert")
+		}
 		if len(rows) == 0 {
 			rows = []string{"(no turns yet)"}
 		}
 		return "Timeline", rows, "enter message actions · esc close"
+	case modalStagedRevert:
+		return "Staged revert", []string{"Clear revert", "Commit revert"}, "enter select · esc close"
+	case modalConfirmRevert:
+		return "Commit staged revert", []string{"Keep staged", "Commit and discard later turns"}, "enter select · esc close"
 	case modalMessage:
 		rows = []string{
 			"Revert  undo messages and file changes",
 			"Copy  message text to clipboard",
 			"Fork  create a new session",
+		}
+		if m.nativeMode {
+			rows[0] = "Stage revert"
+			rows = append(rows, "View turn changes")
 		}
 		return "Message Actions", rows, "enter select · esc close"
 	case modalFork:
@@ -395,6 +429,9 @@ func (m Model) modalItems() (title string, rows []string, footer string) {
 		return "Skills", rows, "esc close"
 	case modalHelp:
 		rows = helpRows()
+		if m.nativeMode {
+			rows = append(rows, "  ctrl+x W     choose a project or worktree")
+		}
 		return "Keybindings", rows, "esc close"
 	case modalVariant:
 		for _, v := range m.activeVariants() {
@@ -509,29 +546,44 @@ func (m Model) ensureModalListVisible() Model {
 // openModal opens a list modal at sel and resets the sticky list window.
 func (m Model) openModal(kind modalKind, sel int) Model {
 	m.modal, m.modalSel, m.modalListOff = kind, sel, 0
+	if kind == modalPalette {
+		m.paletteQuery = ""
+	}
 	return m.ensureModalListVisible()
 }
 
 // modalSelect dispatches the highlighted row.
 func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 	switch m.modal {
+	case modalNativeProjects, modalNativeWorktrees:
+		return m.selectNativeWorkspace()
+	case modalNativeInbox, modalNativeInboxAction:
+		return m.selectNativeInbox()
 	case modalPalette:
-		m.modal = modalNone
-		if m.modalSel >= len(paletteItems) {
+		choices := m.paletteChoices()
+		if m.modalSel >= len(choices) {
 			return m, nil
 		}
-		switch paletteItems[m.modalSel].action {
+		m.modal = modalNone
+		switch choices[m.modalSel].action {
+		case paNativeWorkspaces:
+			return m.openNativeWorkspacePicker()
+		case paNativeInbox:
+			return m.openNativeInbox()
 		case paNewSession:
-			return m, newSessionCmd(m.ctx, m.client)
+			return m, m.createSession()
 		case paSwitchSession:
 			m = m.openModal(modalSessions, 0)
+			if m.nativeMode {
+				return m, nil
+			}
 			return m, loadSessionsCmd(m.ctx, m.client)
 		case paSwitchModel: // open pre-highlighted on the active model, refresh
 			m = m.openModal(modalModels, m.modelSelIndex())
-			return m, loadProvidersCmd(m.ctx, m.client)
+			return m, m.requestModels()
 		case paSwitchAgent:
 			m = m.openModal(modalAgents, m.agentSelIndex())
-			return m, loadAgentsCmd(m.ctx, m.client)
+			return m, m.requestAgents()
 		case paSwitchTheme:
 			m = m.openModal(modalThemes, m.themeSelIndex())
 			return m, nil
@@ -558,7 +610,7 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			m.status = "interrupting…"
-			return m, abortSessionCmd(m.ctx, m.client, m.cfg.SessionID)
+			return m, m.abortSession(m.cfg.SessionID)
 		case paFork:
 			if m.cfg.SessionID == "" {
 				return m, nil
@@ -571,7 +623,7 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			if m.cfg.SessionID == "" {
 				return m, nil
 			}
-			return m, deleteSessionCmd(m.ctx, m.client, m.cfg.SessionID)
+			return m, m.deleteSession(m.cfg.SessionID)
 		case paDiff:
 			return m.openDiff()
 		case paTerminal:
@@ -586,10 +638,10 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			return m, nil
 		case paMCP:
 			m = m.openModal(modalMCP, 0)
-			return m, loadMCPCmd(m.ctx, m.client)
+			return m, m.requestMCP()
 		case paSkills:
 			m = m.openModal(modalSkills, 0)
-			return m, loadSkillsCmd(m.ctx, m.client)
+			return m, m.requestSkills()
 		case paConnect:
 			m = m.openConnectModal()
 			if m.discoverCtx != nil {
@@ -602,6 +654,9 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 		case paDocs:
 			return m, openDocsCmd()
 		case paRefresh:
+			if m.nativeMode {
+				return m, m.refreshNativeSessions()
+			}
 			return m, loadSessionsCmd(m.ctx, m.client)
 		case paTerminalTitle:
 			// terminal.title.toggle (plan 08f H6).
@@ -740,21 +795,29 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case modalSessions:
+		if m.native != nil && m.nativeSessionsCursor != "" && !m.view.sessionsSubtree && m.modalSel == len(m.orderedSessions()) {
+			return m, m.loadNativeSessions()
+		}
 		m.modal = modalNone
 		if id := m.sessionIDAtModalSel(); id != "" {
+			if m.nativeMode {
+				m, cmd := m.openSession(id)
+				return m.rerenderFull(), cmd
+			}
 			m.cfg.SessionID = id
 			m.screen = ScreenSession
 			// Plan 20: session switch → re-render all (the subsequent
 			// messagesLoadedMsg will trigger another re-render once the
 			// stream is loaded).
 			m = m.rerenderFull()
-			return m, loadMessagesCmd(m.ctx, m.client, m.cfg.SessionID)
+			return m, m.readSessionHistory(m.cfg.SessionID)
 		}
 	case modalModels:
 		m.modal = modalNone
 		if m.modalSel < len(m.choices) {
 			ch := m.choices[m.modalSel]
 			m.model = promptModel{Provider: ch.Provider, Model: ch.Model} // switching model resets the variant
+			m.nativeModelPicked = m.nativeMode
 			m.status = "model · " + m.model.label()
 			m.persist() // remember the model across runs
 			// Plan 20: model changed → re-render footer (status bar shows the
@@ -765,13 +828,14 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 		m.modal = modalNone
 		if m.modalSel < len(m.agents) {
 			m.agent = m.agents[m.modalSel].name
+			m.nativeAgentPicked = m.nativeMode
 			m.status = "agent · " + m.agent
 			// Plan 20: agent changed → re-render footer (status bar mode chip).
 			m = m.rerenderChrome()
 		}
 	case modalThemes:
 		m.modal = modalNone
-		if ps := theme.Palettes(); m.modalSel < len(ps) {
+		if ps := m.themeChoices(); m.modalSel < len(ps) {
 			m = m.applyTheme(ps[m.modalSel].Name, ps[m.modalSel].Palette)
 			m.status = "theme · " + m.themeName
 			m.persist() // remember the theme across runs
@@ -785,7 +849,22 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			m = m.openModal(modalMessage, 0)
 			return m, nil
 		}
+		if m.nativeMode && m.revertMessageID != "" {
+			return m.openModal(modalStagedRevert, 0), nil
+		}
 		m.modal = modalNone
+	case modalStagedRevert:
+		if m.modalSel == 1 {
+			return m.openModal(modalConfirmRevert, 0), nil
+		}
+		m.modal = modalNone
+		return m, m.requestRevert(clearNativeRevert, "")
+	case modalConfirmRevert:
+		if m.modalSel == 1 {
+			m.modal = modalNone
+			return m, m.requestRevert(commitNativeRevert, "")
+		}
+		return m.openModal(modalStagedRevert, 0), nil
 	case modalMessage:
 		id := m.messageActionID
 		sel := m.modalSel
@@ -804,11 +883,9 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			}
 			m.status = "reverting…"
 			m = m.rerenderChrome()
-			return m, revertCmd(m.ctx, m.client, m.cfg.SessionID, id)
+			return m, m.requestRevert(stageNativeRevert, id)
 		case 1: // Copy
 			if txt := m.userPromptText(id); txt != "" {
-				m.status = "copied turn"
-				m = m.rerenderChrome()
 				return m, copyClipboardCmd(txt, m.osc52Enabled)
 			}
 			return m, nil
@@ -818,7 +895,11 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			}
 			m.status = "forking…"
 			m = m.rerenderChrome()
-			return m, forkSessionCmd(m.ctx, m.client, m.cfg.SessionID, id, m.userPromptText(id))
+			return m, m.forkSession(m.cfg.SessionID, id, m.userPromptText(id))
+		case 3: // View turn changes
+			if m.nativeMode && id != "" {
+				return m.openNativeTurnDiff(id)
+			}
 		}
 	case modalFork:
 		sel := m.modalSel
@@ -830,7 +911,7 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 		m = m.rerenderChrome()
 		if sel == 0 {
 			// Full session (no message anchor).
-			return m, forkSessionCmd(m.ctx, m.client, m.cfg.SessionID, "", "")
+			return m, m.forkSession(m.cfg.SessionID, "", "")
 		}
 		items := m.timelineItems()
 		// Rows after "Full session" are newest-first (opencode reverse()).
@@ -839,12 +920,13 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		id := items[idx].messageID
-		return m, forkSessionCmd(m.ctx, m.client, m.cfg.SessionID, id, m.userPromptText(id))
+		return m, m.forkSession(m.cfg.SessionID, id, m.userPromptText(id))
 	case modalVariant:
 		vs := m.activeVariants()
 		m.modal = modalNone
 		if m.modalSel < len(vs) {
 			m.model.Variant = vs[m.modalSel]
+			m.nativeModelPicked = m.nativeMode
 			m.status = "variant · " + m.model.Variant
 			m.persist()
 			// Plan 20: variant changed → re-render footer (status bar variant
@@ -876,7 +958,7 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 		id := m.cfg.SessionID
 		m.modal, m.renameInput = modalNone, blurInput(m.renameInput)
 		if title != "" && id != "" {
-			return m, renameSessionCmd(m.ctx, m.client, id, title)
+			return m, m.renameSession(id, title)
 		}
 	}
 	return m, nil
@@ -913,37 +995,63 @@ func (m Model) buildModalPanel() modalPanelBuild {
 	s := m.styles
 	ink := s.On(s.P.BgElev) // all nested text must pin BgElev (not stream Bg)
 
-	// innerWidth is the usable content width inside Padding(1,2): width - 2*2 = width-4.
-	// All rows are padded/truncated to innerWidth for uniform background fill.
-	const (
-		width      = 56
-		innerWidth = width - 4 // width minus 2×horizontal padding (Padding(1,2) → 2 cols each side)
-	)
+	// The default card is 58 cells including the borders. Narrow terminals
+	// use the available columns, with reduced padding only at extreme sizes.
+	width := 58
+	if m.width > 0 {
+		width = min(width, max(3, m.width))
+	}
+	padding := min(2, (width-3)/2)
+	innerWidth := width - 2 - 2*padding
+	panelStyle := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(s.P.BorderActive).
+		BorderBackground(s.P.BgElev).
+		Background(s.P.BgElev).
+		Padding(1, padding).
+		Width(width)
 
-	// surfaceRow renders a plain (non-selected) row with the panel surface
-	// background so every trailing cell is painted. Each call returns a string
-	// whose visible width == innerWidth. (plan 08c M8)
+	// Labels and remote error messages each occupy one display row so long
+	// values cannot change the card geometry or its mouse hit targets.
+	whitespace := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", "    ")
+	fitRow := func(content string) string {
+		return truncate(whitespace.Replace(content), innerWidth)
+	}
 	surfaceRow := func(content string) string {
-		return ink.Row(innerWidth, content)
+		return ink.Row(innerWidth, fitRow(content))
+	}
+	footerRows := func(content string) string {
+		// Key instructions may wrap at the current width because they do
+		// not affect the selectable rows or change as selection moves.
+		return ink.Row(innerWidth, ink.Faint.Render(content))
+	}
+	selectedRow := func(content string) string {
+		return s.Selection.Width(innerWidth).Render(fitRow(content))
+	}
+	fieldRow := func(input textinput.Model) string {
+		available := max(1, innerWidth-lipgloss.Width(input.Prompt)-1)
+		if input.Width() == 0 || input.Width() > available {
+			input.SetWidth(available)
+			input.SetCursor(input.Position())
+		}
+		return surfaceRow(input.View())
 	}
 
 	// The rename overlay is a single text field, not a list — no selectable
 	// rows to hover/click.
-	if m.modal == modalRename {
+	if m.modal == modalRename || m.modal == modalNativeAuth {
+		title, field, footer := "Rename session", m.renameInput, "enter save · esc cancel"
+		if m.modal == modalNativeAuth {
+			title, field, footer = "Check the OpenCode server password", m.nativePasswordInput, "enter connect · esc cancel"
+		}
 		body := lipgloss.JoinVertical(lipgloss.Left,
-			surfaceRow(ink.Section.Render("Rename session")),
+			surfaceRow(ink.Section.Render(title)),
 			surfaceRow(""),
-			m.renameInput.View(),
+			fieldRow(field),
 			surfaceRow(""),
-			surfaceRow(ink.Faint.Render("enter save · esc cancel")),
+			footerRows(footer),
 		)
-		panel := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(s.P.BorderActive).
-			BorderBackground(s.P.BgElev).
-			Background(s.P.BgElev).
-			Padding(1, 2).Width(width + 2).Render(body) // v2: +2 for the border cols Width now includes
-		return modalPanelBuild{panel: panel}
+		return modalPanelBuild{panel: panelStyle.Render(body)}
 	}
 
 	// The connect overlay (plan 08e §D2) is a manual URL field + a nearby-
@@ -957,12 +1065,19 @@ func (m Model) buildModalPanel() modalPanelBuild {
 		lines = append(lines, surfaceRow(ink.Section.Render("Connect")))
 		lines = append(lines, surfaceRow(""))
 		lines = append(lines, surfaceRow(ink.Faint.Render("Daemon URL")))
-		lines = append(lines, m.connectURLInput.View())
+		lines = append(lines, fieldRow(m.connectURLInput))
+		if m.connectError != "" {
+			lines = append(lines, surfaceRow(ink.Faint.Render(m.connectError)))
+		}
 		lines = append(lines, surfaceRow(""))
 		lines = append(lines, surfaceRow(ink.Faint.Render("Nearby servers")))
 		var rowFirstLine, start, end int
 		if len(m.discoveredServers) == 0 {
-			lines = append(lines, surfaceRow(ink.Faint.Render("(browsing…)")))
+			hint := "(browsing…)"
+			if m.discoverCtx == nil {
+				hint = "(discovery disabled)"
+			}
+			lines = append(lines, surfaceRow(ink.Faint.Render(hint)))
 		} else {
 			const maxRows = 10
 			start, end = windowFrom(m.modalListOff, len(m.discoveredServers), maxRows)
@@ -973,7 +1088,7 @@ func (m Model) buildModalPanel() modalPanelBuild {
 			for i := start; i < end; i++ {
 				row := m.connectRowLabel(m.discoveredServers[i])
 				if i == m.modalSel && !m.connectFieldFocus {
-					lines = append(lines, s.Selection.Width(innerWidth).Render(" "+row))
+					lines = append(lines, selectedRow(" "+row))
 				} else {
 					lines = append(lines, surfaceRow(ink.Base.Render(" "+row)))
 				}
@@ -983,14 +1098,8 @@ func (m Model) buildModalPanel() modalPanelBuild {
 			}
 		}
 		lines = append(lines, surfaceRow(""))
-		lines = append(lines, surfaceRow(ink.Faint.Render("enter connect · tab URL/list · esc close")))
-		panel := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(s.P.BorderActive).
-			BorderBackground(s.P.BgElev).
-			Background(s.P.BgElev).
-			Padding(1, 2).Width(width + 2).
-			Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+		lines = append(lines, footerRows("enter connect · tab URL/list · esc close"))
+		panel := panelStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 		return modalPanelBuild{panel: panel, rowFirstLine: rowFirstLine, rowStart: start, rowEnd: end, ok: end > start}
 	}
 
@@ -1022,8 +1131,12 @@ func (m Model) buildModalPanel() modalPanelBuild {
 	// Filter affordance: a "/" hint that signals the list is filterable by
 	// typing — mirrors opencode's dialog-select.tsx filter input affordance
 	// (lines 363–389).
-	if isFilterableModal(m.modal) {
-		lines = append(lines, surfaceRow(ink.Faint.Render("Search  /")))
+	if isFilterableModal(m.modal) && (!m.nativeMode || m.modal == modalPalette) {
+		search := "Search  /"
+		if m.nativeMode && m.paletteQuery != "" {
+			search = "Search  " + m.paletteQuery
+		}
+		lines = append(lines, surfaceRow(ink.Faint.Render(search)))
 		lines = append(lines, surfaceRow(""))
 	}
 
@@ -1038,16 +1151,11 @@ func (m Model) buildModalPanel() modalPanelBuild {
 	}
 	rowFirstLine := len(lines)
 	for i := start; i < end; i++ {
-		// Truncate to one line so a long label can't wrap and inflate height
-		// when that row scrolls into (or is selected in) the window.
-		label := truncate(rows[i], innerWidth-1)
+		label := " " + rows[i]
 		if i == m.modalSel {
-			// Selection bar: amber bg, dark bold text — full inner width so the
-			// highlight extends to the right edge of the panel.
-			lines = append(lines, s.Selection.Width(innerWidth).Render(" "+label))
+			lines = append(lines, selectedRow(label))
 		} else {
-			// Non-selected rows: surface-filled so no transparent trailing cells.
-			lines = append(lines, surfaceRow(ink.Base.Render(" "+label)))
+			lines = append(lines, surfaceRow(ink.Base.Render(label)))
 		}
 	}
 	// Pad short windows so the list band is always maxRows tall when windowed
@@ -1065,16 +1173,9 @@ func (m Model) buildModalPanel() modalPanelBuild {
 		}
 	}
 	lines = append(lines, surfaceRow(""))
-	lines = append(lines, surfaceRow(ink.Faint.Render(footer)))
+	lines = append(lines, footerRows(footer))
 
-	panel := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(s.P.BorderActive).
-		BorderBackground(s.P.BgElev).
-		Background(s.P.BgElev).
-		Padding(1, 2).
-		Width(width + 2). // v2: +2 for the border cols Width now includes
-		Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+	panel := panelStyle.Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 
 	return modalPanelBuild{panel: panel, rowFirstLine: rowFirstLine, rowStart: start, rowEnd: end, ok: end > start}
 }

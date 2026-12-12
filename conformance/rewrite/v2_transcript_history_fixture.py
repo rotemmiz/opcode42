@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+from urllib.parse import quote
 
 sys.dont_write_bytecode = True
 from released_process_fixture import isolated_environment
@@ -153,6 +154,7 @@ def collect(daemon, state):
     rows = history(workspace, project)
     newest = rows[::-1]
     foreign_rows = [message(f"foreign_{i}", "user", 7 - i, text=f"Foreign entry {i}") for i in range(3)]
+    foreign_rows[0]["id"] = "msg_transcript_foreign_%2F/100%"
     bulk_rows = [message(f"bulk_{i:03}", "user", i % 2, text=f"Bulk entry {i}") for i in range(205)]
     newest_bulk = bulk_rows[::-1]
     groups = [(main, rows), (foreign, foreign_rows), (empty, []), (bulk, bulk_rows)]
@@ -193,6 +195,13 @@ def collect(daemon, state):
             return {}
         return page(label, expected_rows, [("cursor", token), *pairs], **kwargs)
 
+    def message_path(base, message_id):
+        return f"{base}/{quote(message_id, safe='')}"
+
+    def missing_message(session_id, message_id):
+        return response({"_tag": "MessageNotFoundError", "sessionID": session_id, "messageID": message_id,
+                         "message": "Message not found: " + message_id}, 404)
+
     def readiness(label, actual, pid):
         if actual["status"] != 200 or not isinstance(actual.get("body"), dict) or actual["body"].get("pid") != pid:
             raise ValueError(f"{label}: discovery did not confirm the launched daemon: {actual!r}")
@@ -215,6 +224,19 @@ def collect(daemon, state):
         page("empty-ledger", [], path=empty_path)
         page("unknown-query-ignored", newest, [("extra", "value")])
         page("empty-cursor-with-order", rows, [("cursor", ""), ("order", "asc")], order="asc")
+
+        for index, row in enumerate(rows):
+            record(f"point-record-{index}-{row['type']}", response({"data": row}), path=message_path(main_path, row["id"]))
+        foreign_id = foreign_rows[0]["id"]
+        record("point-message-literal-percent-and-slash", response({"data": foreign_rows[0]}),
+               path=message_path(foreign_path, foreign_id))
+        record("point-message-outside-session", missing_message(main["id"], foreign_id),
+               path=message_path(main_path, foreign_id))
+        record("point-message-missing", missing_message(main["id"], "msg_missing"), path=main_path + "/msg_missing")
+        record("point-message-missing-session", missing("ses_missing"), path=missing_path + "/msg_missing")
+        record("point-message-invalid-id", invalid("messageID", 'Expected a string starting with "msg_"', "Params"),
+               path=main_path + "/msg")
+        record("point-message-auth-before-id", AUTH_REQUIRED, path=main_path + "/bad", auth=None)
 
         first = page("descending-first", newest[:3], [("order", "desc"), ("limit", 3)])
         middle = turn("descending-next", first, "next", newest[3:7], [("limit", 4)])
@@ -315,6 +337,7 @@ def collect(daemon, state):
         readiness("restart", ready, pid)
         if pid == first_pid:
             failures.append("restart: discovery reported the same PID")
+        record("restart-point-message-restored", response({"data": rows[0]}), path=message_path(main_path, rows[0]["id"]))
         page("restart-native-history-restored", newest)
         page("restart-foreign-history-restored", foreign_rows[::-1], path=foreign_path)
         page("restart-empty-session-restored", [], path=empty_path)

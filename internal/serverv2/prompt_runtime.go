@@ -1,0 +1,501 @@
+package serverv2
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rotemmiz/opcode42/internal/id"
+	"github.com/rotemmiz/opcode42/internal/session"
+	"github.com/rotemmiz/opcode42/internal/transcript"
+	"github.com/rotemmiz/opcode42/internal/v2provider"
+)
+
+// PromptResolver selects a model and its streaming provider for a V2 session.
+type PromptResolver interface {
+	Resolve(context.Context, string, string, string, string, string) (v2provider.Selection, error)
+}
+
+type promptRuntime struct {
+	writer      sessionWriter
+	history     *transcript.Store
+	resolver    PromptResolver
+	tools       *promptTools
+	snapshotDir string
+	parent      context.Context
+
+	mu      sync.Mutex
+	runs    map[string]*promptRun
+	workers map[*promptRun]struct{}
+}
+
+type promptRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	next   promptWake
+	active bool
+	span   livePromptSpan
+}
+
+type promptWake uint8
+
+const (
+	wakeNone promptWake = iota
+	wakeSteer
+	wakeAll
+)
+
+type livePromptSpan struct {
+	messageID string
+	index     int
+	text      strings.Builder
+}
+
+type livePromptText struct {
+	messageID string
+	index     int
+	text      string
+}
+
+func newPromptRuntime(parent context.Context, writer sessionWriter, history *transcript.Store, resolver PromptResolver) *promptRuntime {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return &promptRuntime{
+		writer: writer, history: history, resolver: resolver, parent: parent, runs: make(map[string]*promptRun), workers: make(map[*promptRun]struct{}),
+	}
+}
+
+func (runtime *promptRuntime) wake(sessionID string) {
+	runtime.schedule(sessionID, wakeAll)
+}
+
+func (runtime *promptRuntime) schedule(sessionID string, mode promptWake) {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if runtime.parent.Err() != nil {
+		return
+	}
+	if existing := runtime.runs[sessionID]; existing != nil {
+		existing.next = max(existing.next, mode)
+		return
+	}
+	runtime.startLocked(sessionID, mode)
+}
+
+func (runtime *promptRuntime) startLocked(sessionID string, mode promptWake) {
+	ctx, cancel := context.WithCancel(runtime.parent)
+	run := &promptRun{cancel: cancel, done: make(chan struct{}), active: true}
+	runtime.runs[sessionID] = run
+	runtime.workers[run] = struct{}{}
+	go runtime.worker(ctx, sessionID, run, mode)
+}
+
+func (runtime *promptRuntime) worker(ctx context.Context, sessionID string, run *promptRun, mode promptWake) {
+	defer func() {
+		runtime.mu.Lock()
+		delete(runtime.workers, run)
+		close(run.done)
+		runtime.mu.Unlock()
+	}()
+	defer run.cancel()
+	for {
+		if err := runtime.execute(ctx, sessionID, run, mode); err != nil && !errors.Is(err, session.ErrNotFound) &&
+			!errors.Is(err, context.Canceled) {
+			slog.ErrorContext(ctx, "V2 prompt execution failed", "session", sessionID, "error", err)
+		}
+		runtime.mu.Lock()
+		if runtime.runs[sessionID] != run {
+			runtime.mu.Unlock()
+			return
+		}
+		if run.next != wakeNone && runtime.parent.Err() == nil {
+			mode = run.next
+			if ctx.Err() != nil {
+				runtime.startLocked(sessionID, mode)
+				runtime.mu.Unlock()
+				return
+			}
+			run.next, run.active = wakeNone, true
+			runtime.mu.Unlock()
+			continue
+		}
+		delete(runtime.runs, sessionID)
+		runtime.mu.Unlock()
+		return
+	}
+}
+
+// Called while the session mutation lock still covers the committed delete.
+func (runtime *promptRuntime) removeSession(sessionID string) {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if run := runtime.runs[sessionID]; run != nil {
+		delete(runtime.runs, sessionID)
+		run.cancel()
+	}
+}
+
+func (runtime *promptRuntime) activeSession(sessionID string) bool {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	run := runtime.runs[sessionID]
+	return run != nil && run.active
+}
+
+func (runtime *promptRuntime) activeSessions() []string {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	sessions := make([]string, 0, len(runtime.runs))
+	for id, run := range runtime.runs {
+		if run.active {
+			sessions = append(sessions, id)
+		}
+	}
+	return sessions
+}
+
+func (runtime *promptRuntime) liveText(sessionID string) livePromptText {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if run := runtime.runs[sessionID]; run != nil {
+		return livePromptText{messageID: run.span.messageID, index: run.span.index, text: run.span.text.String()}
+	}
+	return livePromptText{}
+}
+
+func (runtime *promptRuntime) wait(ctx context.Context) error {
+	runtime.mu.Lock()
+	done := make([]<-chan struct{}, 0, len(runtime.workers))
+	for run := range runtime.workers {
+		done = append(done, run.done)
+	}
+	runtime.mu.Unlock()
+	for _, run := range done {
+		select {
+		case <-run:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (runtime *promptRuntime) waitSession(w http.ResponseWriter, r *http.Request) {
+	sessionID, ok := sessionPathID(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	if _, err := runtime.writer.sessions.GetV2(ctx, sessionID); err != nil {
+		writeInboxError(w, r, sessionID, "", err)
+		return
+	}
+	for {
+		runtime.mu.Lock()
+		run := runtime.runs[sessionID]
+		runtime.mu.Unlock()
+		if run == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		select {
+		case <-run.done:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (runtime *promptRuntime) interrupt(w http.ResponseWriter, r *http.Request) {
+	sessionID, ok := sessionPathID(w, r)
+	if !ok {
+		return
+	}
+	resume := false
+	for value := range formValues(r.URL.RawQuery, "resume") {
+		if value != "true" && value != "false" {
+			writeJSON(w, http.StatusBadRequest, invalidRequest("Query", "resume", `Expected "true" | "false"`))
+			return
+		}
+		resume = value == "true"
+		break
+	}
+	if _, err := runtime.writer.sessions.GetV2(r.Context(), sessionID); err != nil {
+		writeInboxError(w, r, sessionID, "", err)
+		return
+	}
+	runtime.mu.Lock()
+	active := runtime.runs[sessionID]
+	interrupted := active != nil && active.active
+	if interrupted {
+		// Discard wake requests from before the interrupt unless the caller asked
+		// to resume. A later admission can request a fresh worker while this one drains.
+		active.next = wakeNone
+		if resume {
+			active.next = wakeSteer
+		}
+		active.cancel()
+	}
+	runtime.mu.Unlock()
+	if resume && !interrupted {
+		runtime.schedule(sessionID, wakeSteer)
+	}
+
+	writeJSON(w, http.StatusOK, struct {
+		Interrupted bool `json:"interrupted"`
+	}{interrupted})
+}
+
+func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run *promptRun, mode promptWake) error {
+	sessions := runtime.writer.sessions
+	row, err := sessions.GetV2(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	pending, err := sessions.ListInboxV2(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if _, found := nextInboxItem(pending, mode); !found {
+		return nil
+	}
+	turn := promptExecution{runtime: runtime, row: row, runState: run}
+	if turn.directory() == "" {
+		return errors.New("prompt execution requires a resolved directory")
+	}
+
+	now := time.Now().UnixMilli()
+	if err := turn.commit(ctx, "session.execution.started", "", now, nil,
+		session.V2TurnChange{Started: &now}); err != nil {
+		return err
+	}
+	err = turn.run(ctx, mode)
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	runtime.mu.Lock()
+	run.active = false
+	runtime.mu.Unlock()
+	// Finalization must commit even if the HTTP client or daemon stopped the stream.
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return errors.Join(err, turn.finish(finishCtx, err, runtime.parent.Err() != nil))
+}
+
+type promptExecution struct {
+	runtime             *promptRuntime
+	row                 session.ReadRow
+	runState            *promptRun
+	instructionBaseline session.V2InstructionBaseline
+}
+
+func (turn promptExecution) directory() string {
+	if turn.row.Directory != "" {
+		return turn.row.Directory
+	}
+	return turn.runtime.writer.cwd
+}
+
+func (turn *promptExecution) run(ctx context.Context, mode promptWake) error {
+	if err := turn.recoverUnfinished(ctx); err != nil {
+		return err
+	}
+	if turn.runtime.resolver == nil {
+		return errors.New("no model provider is configured")
+	}
+	selectModel := turn.modelSelector()
+	// Validate the first selection before consuming an inbox item.
+	if _, err := selectModel(ctx); err != nil {
+		return err
+	}
+	for ctx.Err() == nil {
+		delivery, err := turn.deliver(ctx, mode, true)
+		if err != nil || delivery == "" {
+			return err
+		}
+		batchSize := 1
+		if delivery == inboxSteer {
+			for {
+				next, err := turn.deliver(ctx, wakeSteer, false)
+				if err != nil {
+					return err
+				}
+				if next == "" {
+					break
+				}
+				batchSize++
+			}
+		}
+		if err := turn.step(ctx, selectModel, batchSize); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// Resolve the current selection before each provider call. The adapter can be
+// reused until the user changes the active agent, model, or variant.
+func (turn promptExecution) modelSelector() func(context.Context) (v2provider.Selection, error) {
+	type modelKey struct{ agent, provider, model, variant string }
+	var last modelKey
+	var selection v2provider.Selection
+	return func(ctx context.Context) (v2provider.Selection, error) {
+		row, err := turn.runtime.writer.sessions.GetV2(ctx, turn.row.ID)
+		if err != nil {
+			return v2provider.Selection{}, err
+		}
+		key := modelKey{agent: row.Agent, provider: row.ProviderID, model: row.ModelID}
+		if row.Native != nil && row.Native.Variant != nil {
+			key.variant = *row.Native.Variant
+		}
+		if selection.Provider != nil && key == last {
+			return selection, nil
+		}
+		selection, err = turn.runtime.resolver.Resolve(ctx, turn.directory(), key.agent, key.provider, key.model, key.variant)
+		last = key
+		return selection, err
+	}
+}
+
+func (turn *promptExecution) deliver(ctx context.Context, mode promptWake, startsStep bool) (string, error) {
+	writer := turn.runtime.writer
+	defer writer.lockMutations()()
+	if !turn.current() {
+		return "", session.ErrNotFound
+	}
+	items, err := writer.sessions.ListInboxV2(ctx, turn.row.ID)
+	if err != nil {
+		return "", err
+	}
+	item, found := nextInboxItem(items, mode)
+	if !found {
+		return "", nil
+	}
+	if startsStep {
+		if err := turn.observeInstructions(ctx); err != nil {
+			return "", err
+		}
+	}
+	var record map[string]any
+	if err := json.Unmarshal(item.Payload, &record); err != nil {
+		return "", err
+	}
+	now := time.Now().UnixMilli()
+	record["id"], record["type"], record["time"] = item.ID, item.Type, session.InboxTime{Created: now}
+	native, err := json.Marshal(record)
+	if err != nil {
+		return "", err
+	}
+	delivered, seq, err := writer.sessions.DeliverInboxV2(ctx, turn.row.ID, item.ID, native)
+	if err != nil || !delivered {
+		return "", err
+	}
+	writer.events.publishSession("session.inbox.delivered", seq, 1, turn.directory(),
+		inboxEventData{SessionID: turn.row.ID, InboxID: item.ID}, turn.row.ID, now)
+	return item.Delivery, nil
+}
+
+func nextInboxItem(items []session.InboxItem, mode promptWake) (session.InboxItem, bool) {
+	for _, item := range items {
+		if item.Delivery == inboxSteer {
+			return item, true
+		}
+	}
+	if len(items) > 0 && mode == wakeAll {
+		return items[0], true
+	}
+	return session.InboxItem{}, false
+}
+
+// current is checked under the shared session mutation lock so a worker
+// removed with its session cannot write into a recreated session of the same ID.
+func (turn promptExecution) current() bool {
+	turn.runtime.mu.Lock()
+	defer turn.runtime.mu.Unlock()
+	return turn.runtime.runs[turn.row.ID] == turn.runState
+}
+
+func (turn promptExecution) emitDelta(messageID string, index int, kind, text string) error {
+	writer := turn.runtime.writer
+	defer writer.lockMutations()()
+	if !turn.current() {
+		return session.ErrNotFound
+	}
+	turn.runtime.mu.Lock()
+	span := &turn.runState.span
+	if span.messageID != messageID || span.index != index {
+		*span = livePromptSpan{messageID: messageID, index: index}
+	}
+	span.text.WriteString(text)
+	turn.runtime.mu.Unlock()
+	writer.events.publishVolatile("session."+kind+".delta", turn.directory(), map[string]any{
+		"sessionID": turn.row.ID, "assistantMessageID": messageID, "ordinal": index, "delta": text,
+	})
+	return nil
+}
+
+func (turn promptExecution) commit(ctx context.Context, kind, directory string, created int64, fields map[string]any, change session.V2TurnChange) error {
+	return turn.commitVersion(ctx, kind, 1, directory, created, fields, change)
+}
+
+func (turn promptExecution) commitVersion(ctx context.Context, kind string, version int, directory string, created int64, fields map[string]any, change session.V2TurnChange) error {
+	writer := turn.runtime.writer
+	defer writer.lockMutations()()
+	if !turn.current() {
+		return session.ErrNotFound
+	}
+	if change.Started != nil && turn.row.Native != nil && len(turn.row.Native.Revert) != 0 {
+		events, err := writer.sessions.CommitV2Revert(ctx, turn.row.ID)
+		if err != nil {
+			return err
+		}
+		writer.publishMutations(events)
+	}
+	seq, err := writer.sessions.CommitV2TurnEvent(ctx, turn.row.ID, change)
+	if err != nil {
+		return err
+	}
+	if fields == nil {
+		fields = make(map[string]any, 1)
+	}
+	fields["sessionID"] = turn.row.ID
+	writer.events.publishSession(kind, seq, version, directory, fields, turn.row.ID, created)
+	return nil
+}
+
+func (turn promptExecution) finish(ctx context.Context, cause error, shuttingDown bool) error {
+	now := time.Now().UnixMilli()
+	kind, outcome := "session.execution.succeeded", "succeeded"
+	fields := make(map[string]any)
+	if cause != nil {
+		if errors.Is(cause, context.Canceled) {
+			kind, outcome = "session.execution.interrupted", "interrupted"
+			reason := "user"
+			if shuttingDown {
+				reason = "shutdown"
+			}
+			fields["reason"] = reason
+		} else {
+			kind, outcome = "session.execution.failed", "failed"
+			fields["error"] = promptFailure(cause)
+		}
+	}
+	idle := map[string]any{"id": id.Ascending(id.Message), "type": "idle", "time": session.InboxTime{Created: now}, "outcome": outcome}
+	if fault, ok := fields["error"]; ok {
+		idle["error"] = fault
+	}
+	record, err := json.Marshal(idle)
+	if err != nil {
+		return fmt.Errorf("encode V2 idle record: %w", err)
+	}
+	return turn.commit(ctx, kind, "", now, fields, session.V2TurnChange{
+		Append: []json.RawMessage{record}, Completed: &now, Outcome: outcome,
+	})
+}

@@ -14,13 +14,14 @@ WORKLOAD = ROOT / "bench" / "workloads" / "streamed-text.v1.json"
 
 
 @contextmanager
-def scripted_model(state, log, *, chunk_delays_ms=(350, 1500, 1500), image_sha256=None):
+def scripted_model(state, log, *, chunk_delays_ms=(350, 1500, 1500), image_sha256=None, workload_file=None):
     """Run a loopback provider and yield its V2 OPENCODE_CONFIG_CONTENT object."""
     state = Path(state).resolve()
     state.mkdir(parents=True, exist_ok=True)
     binary = state / "scripted-model"
-    workload_path = state / WORKLOAD.name
-    workload = json.loads(WORKLOAD.read_bytes())
+    source = Path(workload_file) if workload_file is not None else WORKLOAD
+    workload_path = state / source.name
+    workload = json.loads(source.read_bytes())
     script = workload["script"]
     chunks = script["chunks"]
     if len(chunk_delays_ms) != len(chunks):

@@ -54,8 +54,9 @@ func loadMessagesCmd(ctx context.Context, c *opcode42client.Opcode42Client, sess
 // last assistant message's tokens directly (feature-plugins/sidebar/context.tsx).
 // Plan 08e §E5.
 func (s store) ingestHistory(sessionID string, items []wireWithParts) store {
+	incoming := make([]Message, 0, len(items))
 	for _, it := range items {
-		s.messages[sessionID] = upsertByID(s.messages[sessionID], it.Info, func(m Message) string { return m.ID })
+		incoming = append(incoming, it.Info)
 		for _, p := range it.Parts {
 			mid := p.MessageID
 			if mid == "" {
@@ -64,6 +65,7 @@ func (s store) ingestHistory(sessionID string, items []wireWithParts) store {
 			s.parts[mid] = upsertByID(s.parts[mid], p, func(pt Part) string { return pt.ID })
 		}
 	}
+	s.messages[sessionID] = mergeMessages(s.messages[sessionID], incoming...)
 	// E5: backfill the session's aggregated tokens from the last assistant
 	// message when the session row carries none yet. The session's tokens
 	// arrive via session.updated SSE; on a switch we load history before that
