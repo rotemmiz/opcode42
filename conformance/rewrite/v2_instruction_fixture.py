@@ -43,6 +43,11 @@ COMPACTION_TOOL_RESULT = "Tool result before automatic compaction."
 OVERFLOW_PROMPT = "Primary overflow input "
 NATIVE_TOOL_PROMPT = "Run the native Responses tool fixture."
 NATIVE_REPLY = "Fixture Responses reply."
+ENDPOINT_ORIGINAL = "Original user before endpoint compaction."
+ENDPOINT_RETAINED = "User retained by the provider endpoint."
+ENDPOINT_INVALID = "Endpoint compaction returns no checkpoint."
+ENDPOINT_OVERFLOW = "Fill the endpoint provider context."
+ENDPOINT_SESSION = "ses_native_endpoint_fixture"
 BACKGROUND_SEED = "Background compaction seed."
 BACKGROUND_REPLY = "Response retained beside the background summary."
 BACKGROUND_SUMMARY = "## Objective\n- Prepared before the next request."
@@ -61,11 +66,13 @@ def provider(held, release, summary_started, summary_release):
 
         def do_POST(self):
             nonlocal rate_limited
-            if self.path not in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
+            if self.path not in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/responses/compact"):
                 self.send_error(404)
                 return
             value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(value)
+            if self.path == "/v1/responses/compact":
+                return self.responses_compact(value)
             if self.path == "/v1/responses":
                 return self.responses_stream(value)
             if self.path == "/v1/messages":
@@ -148,7 +155,9 @@ def provider(held, release, summary_started, summary_release):
             number = len(requests)
             items = value["input"]
             last = items[-1]
-            usage = {"input_tokens": 22, "output_tokens": 5, "total_tokens": 27, "input_tokens_details": {"cached_tokens": 2}}
+            input_tokens = 175000 if message_text(last) == ENDPOINT_OVERFLOW else 22
+            usage = {"input_tokens": input_tokens, "output_tokens": 5, "total_tokens": input_tokens + 5,
+                     "input_tokens_details": {"cached_tokens": 2}}
             response = {"id": f"resp_fixture_{number}", "status": "completed", "usage": usage}
             frames = [{"type": "response.created", "response": {"id": response["id"], "status": "in_progress", "output": []}}]
             duplicate = False
@@ -179,6 +188,28 @@ def provider(held, release, summary_started, summary_release):
                 {"type": "response.completed", "response": {**response, "output": [item, item] if duplicate else [item]}},
             ])
             self.reply("".join("data: " + json.dumps(frame) + "\n\n" for frame in frames).encode(), "text/event-stream")
+
+        def responses_compact(self, value):
+            number = len(requests)
+            last_user = next((message_text(item) for item in reversed(value["input"]) if item.get("role") == "user"), "")
+            response = {"object": "response.compaction", "output": [
+                {"type": "message", "role": "developer", "content": "Provider echo of retired instructions."},
+                {"type": "message", "id": "endpoint_user", "role": "user", "status": "completed", "content": [
+                    {"type": "input_text", "text": ENDPOINT_RETAINED},
+                    {"type": "input_image", "image_url": "https://example.invalid/fixture.png", "detail": "low"},
+                    {"type": "input_file", "filename": "fixture.pdf", "file_data": "data:application/pdf;base64,JVBERg=="},
+                ]},
+                {"type": "reasoning", "id": "endpoint_reasoning", "encrypted_content": "reasoning-ciphertext", "summary": [
+                    {"type": "summary_text", "text": "First note."}, {"type": "summary_text", "text": "Second note."},
+                ]},
+                {"type": "message", "id": "endpoint_assistant", "role": "assistant", "status": "completed", "phase": "final_answer",
+                 "content": [{"type": "output_text", "text": "Assistant retained by the endpoint."}]},
+            ], "usage": {"input_tokens": 31, "output_tokens": 9, "total_tokens": 40,
+                         "input_tokens_details": {"cached_tokens": 4}, "output_tokens_details": {"reasoning_tokens": 3}}}
+            if last_user != ENDPOINT_INVALID:
+                response["output"].append({"type": "compaction", "id": f"cmp_endpoint_{number}",
+                                           "encrypted_content": f"endpoint-encrypted-{number}"})
+            self.reply(json.dumps(response).encode(), "application/json")
 
         def anthropic_stream(self, model):
             events = [
@@ -237,6 +268,12 @@ def provider(held, release, summary_started, summary_release):
                 "package": "@opencode/ai/providers/openai",
                 "settings": {**config["providers"]["fixture"]["settings"], "transport": "http"},
                 "models": {"gpt-5.4-mini": responses, "other": {**responses, "modelID": "gpt-5.4-mini"}},
+            }
+            config["providers"]["fixture-xai"] = {
+                "package": "@opencode/ai/providers/xai",
+                "settings": {**config["providers"]["fixture"]["settings"], "transport": "http"},
+                "models": {"grok-4-1-fast": {**responses, "name": "xAI endpoint fixture",
+                                            "capabilities": {"tools": True, "input": ["text", "image", "pdf"], "output": ["text"]}}},
             }
             yield config, requests
         finally:
@@ -935,6 +972,74 @@ def capture(daemon, state, report):
             if not valid:
                 failures.append(f"native-responses: {label} did not match")
 
+    def endpoint_compaction_cases():
+        sid = ENDPOINT_SESSION
+        path = SESSION.format(sid)
+        waiting = f"/api/experimental/session/{sid}/wait"
+        model = {"providerID": "fixture-xai", "id": "grok-4-1-fast", "variant": "default"}
+        user = {"id": "msg_native_endpoint_seed", "type": "user", "text": ENDPOINT_ORIGINAL, "time": {"created": 1_730_000_000_000}}
+        import_history("native-endpoint", sid, sid, model, workspace, [user])
+
+        def compact(label):
+            mid = "msg_native_endpoint_" + label
+            offset = len(model_requests)
+            call(label + "-endpoint-receipt", "POST", path + "/compact", {"id": mid}, expect=200)
+            call(label + "-endpoint-wait", "POST", waiting, expect=(204, None))
+            history = data(call(label + "-endpoint-history", "GET", path + "/message?order=asc", expect=200))
+            checkpoint = next(item for item in history if item["id"] == mid)
+            return checkpoint, model_requests[offset:]
+
+        first, requests = compact("initial")
+        proof = checks["native-endpoint"] = {
+            "standalone-body": len(requests) == 1 and requests[0]["tools"] and any(
+                item.get("role") == "user" and message_text(item) == ENDPOINT_ORIGINAL for item in requests[0]["input"])
+                and all(field not in requests[0] for field in ("stream", "store", "tool_choice", "max_output_tokens"))
+                and all(item["type"] != "compaction_trigger" for item in requests[0]["input"]),
+            "completed": first["status"] == "completed",
+        }
+        if not proof["completed"]:
+            raise ValueError(f"standalone checkpoint did not complete: {first!r}")
+        window = first["native"]["messages"]
+        checkpoint = window[-1]["content"][0]
+        proof.update(replacement=[row["role"] for row in window] == ["user", "assistant", "assistant", "assistant"] and
+                     window[0]["content"][0]["text"] == ENDPOINT_RETAINED and ENDPOINT_ORIGINAL not in json.dumps(window) and
+                     checkpoint["provider"] == model["providerID"] and first["model"] == model,
+                     usage=first["tokens"] == {"input": 27, "output": 6, "reasoning": 3, "cache": {"read": 4, "write": 0}})
+        call("endpoint-generate", "POST", path + "/generate", {"prompt": "Continue after endpoint compaction."}, expect=200)
+        replay = model_requests[-1]["input"]
+        retained = next((item for item in replay if item.get("id") == "endpoint_user"), {})
+        reasoning = [item for item in replay if item["type"] == "reasoning"]
+        proof.update(replay=retained.get("content") == [
+            {"type": "input_text", "text": ENDPOINT_RETAINED},
+            {"type": "input_image", "image_url": "https://example.invalid/fixture.png", "detail": "low"},
+            {"type": "input_file", "filename": "fixture.pdf", "file_data": "data:application/pdf;base64,JVBERg=="},
+        ] and {"type": "compaction", "id": checkpoint["id"], "encrypted_content": checkpoint["encrypted"]} in replay and
+            any(item.get("id") == "endpoint_assistant" and item.get("phase") == "final_answer" for item in replay) and
+            all(text not in json.dumps(replay) for text in (ENDPOINT_ORIGINAL, "retired instructions")),
+            reasoning=reasoning == [{"type": "reasoning", "id": "endpoint_reasoning", "encrypted_content": "reasoning-ciphertext",
+                                     "summary": [{"type": "summary_text", "text": "First note."},
+                                                 {"type": "summary_text", "text": "Second note."}]}])
+        call("endpoint-overflow-prompt", "POST", path + "/prompt", {"text": ENDPOINT_OVERFLOW}, expect=200)
+        call("endpoint-overflow-wait", "POST", waiting, expect=(204, None))
+        offset = len(model_requests)
+        call("endpoint-after-overflow-prompt", "POST", path + "/prompt", {"text": "Continue after automatic compaction."}, expect=200)
+        call("endpoint-after-overflow-wait", "POST", waiting, expect=(204, None))
+        second = data(call("endpoint-automatic-history", "GET", path + "/context", expect=200))[0]
+        requests = model_requests[offset:]
+        proof["automatic"] = (second.get("reason") == "auto" and second["status"] == "completed" and len(requests) == 2 and
+                              "stream" not in requests[0] and checkpoint["encrypted"] in json.dumps(requests[0]) and
+                              second["native"]["messages"][:-1] == window[:-1] and checkpoint["encrypted"] not in json.dumps(second) and
+                              second["native"]["messages"][-1]["content"][0]["encrypted"] in json.dumps(requests[1]))
+        call("invalid-endpoint-prompt", "POST", path + "/prompt", {"text": ENDPOINT_INVALID}, expect=200)
+        call("invalid-endpoint-prompt-wait", "POST", waiting, expect=(204, None))
+        invalid, requests = compact("invalid")
+        current = data(call("endpoint-after-invalid-history", "GET", path + "/context", expect=200))
+        proof["invalid"] = invalid["status"] == "failed" and invalid["error"]["type"] == "provider.invalid-output" and (
+            len(requests) == 1 and current[0]["id"] == second["id"])
+        if not all(proof.values()):
+            failures.append(f"native-endpoint: {proof!r}")
+        return current[0]["native"]["messages"][-1]["content"][0]["encrypted"]
+
     def background_compaction_cases(stream):
         for case in ("held", "stale", "disabled"):
             summary_started.clear()
@@ -1184,8 +1289,17 @@ def capture(daemon, state, report):
             compact_during_tool_turn(stream)
             primary_overflow_cases(stream)
             native_checkpoint_cases(stream)
+            endpoint_ciphertext = endpoint_compaction_cases()
             background_compaction_cases(stream)
             plugin_compaction_cases(stream)
+        with server(daemon, state, workspace, env) as (port, _pid, _ready):
+            call("endpoint-restart-generate", "POST", SESSION.format(ENDPOINT_SESSION) + "/generate",
+                 {"prompt": "Continue from the stored endpoint checkpoint."}, expect=200)
+            replay = json.dumps(model_requests[-1]["input"])
+            restored = endpoint_ciphertext in replay and ENDPOINT_RETAINED in replay and ENDPOINT_ORIGINAL not in replay
+            checks["native-endpoint"]["restart"] = restored
+            if not restored:
+                failures.append("native-endpoint: restart did not replay the stored provider window")
 
 
 def comparable(report):
