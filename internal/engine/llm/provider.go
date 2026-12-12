@@ -54,3 +54,9 @@ type Provider interface {
 	// Capability returns this provider/model's capability flags.
 	Capability() Capability
 }
+
+// NativeCompactor is implemented by transports that can produce and replay a
+// provider-owned checkpoint.
+type NativeCompactor interface {
+	Compact(context.Context, *Request) (CompactionPart, *TokenUsage, error)
+}

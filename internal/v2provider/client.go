@@ -52,7 +52,7 @@ func (r *Resolver) client(ctx context.Context, providerID, canonical, wireModel 
 		ToolCalls: model.ToolCall, Reasoning: model.Reasoning,
 		Vision: model.HasModality("image"), PDFInput: model.HasModality("pdf"),
 	}
-	providerPackage := firstNonempty(text(modelConfig["package"]), text(entry["package"]), text(entry["npm"]), provider.NPM)
+	providerPackage := languagePackage(entry, modelConfig, provider)
 	if isAnthropic(canonical, providerPackage) {
 		baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
 		opts := anthropic.Options{
@@ -69,10 +69,19 @@ func (r *Resolver) client(ctx context.Context, providerID, canonical, wireModel 
 	if credential.OAuth {
 		delete(headers, "authorization")
 	}
-	return openai.New(openai.Options{
+	opts := openai.Options{
 		BaseURL: baseURL, APIKey: credential.APIKey, Model: wireModel, Headers: headers, Capability: capability,
 		RequireFinish: true, EncodePDF: true,
-	}), nil
+	}
+	switch providerPackage {
+	case "@opencode/ai/providers/openai", "@opencode/ai/providers/openai/responses":
+		return openai.NewResponses(opts, providerID), nil
+	}
+	return openai.New(opts), nil
+}
+
+func languagePackage(entry, modelConfig map[string]any, provider catalog.Provider) string {
+	return firstNonempty(text(modelConfig["package"]), text(entry["package"]), text(entry["npm"]), provider.NPM)
 }
 
 func configuredBaseURL(entry map[string]any) string {

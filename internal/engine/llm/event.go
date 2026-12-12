@@ -69,6 +69,7 @@ type Event struct {
 	// provider-error
 	StatusCode int           `json:"statusCode,omitempty"`
 	RetryAfter time.Duration `json:"-"`
+	NoRetry    bool          `json:"-"`
 	Message    string        `json:"message,omitempty"`
 
 	// Provider-specific passthrough (e.g. Anthropic reasoning signature).

@@ -24,6 +24,7 @@ type ProviderHTTPError struct {
 	Code       string
 	Message    string
 	Body       string
+	NoRetry    bool
 	RetryAfter time.Duration
 }
 
@@ -94,7 +95,8 @@ func ProviderFailure(event Event) ProviderHTTPError {
 	if code == "" {
 		code = envelope.Error.Type
 	}
-	return ProviderHTTPError{Status: event.StatusCode, Code: code, Message: message, Body: event.Message, RetryAfter: event.RetryAfter}
+	return ProviderHTTPError{Status: event.StatusCode, Code: code, Message: message, Body: event.Message,
+		RetryAfter: event.RetryAfter, NoRetry: event.NoRetry}
 }
 
 // HTTPRetryAfter parses the standard retry hint with the pinned upper bound.

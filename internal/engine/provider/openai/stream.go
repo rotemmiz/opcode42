@@ -49,11 +49,20 @@ type usageChunk struct {
 
 // Stream opens a chat-completions stream and returns a channel of llm.Event.
 func (c *Client) Stream(ctx context.Context, req *llm.Request) (<-chan llm.Event, error) {
-	body, err := json.Marshal(c.buildRequest(req))
+	//nolint:bodyclose // openStream transfers the response body to consume or responseFailure.
+	resp, err := c.post(ctx, "/chat/completions", req.Headers, c.buildRequest(req))
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(), bytes.NewReader(body))
+	return openStream(ctx, resp, c.consume), nil
+}
+
+func (c *Client) post(ctx context.Context, route string, headers map[string]string, input any) (*http.Response, error) {
+	body, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+route, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -65,38 +74,38 @@ func (c *Client) Stream(ctx context.Context, req *llm.Request) (<-chan llm.Event
 	for k, v := range c.Headers {
 		httpReq.Header.Set(k, v)
 	}
-	for k, v := range req.Headers {
+	for k, v := range headers {
 		httpReq.Header.Set(k, v)
 	}
 
-	//nolint:bodyclose // resp.Body is closed by consume() (success) or below (error).
 	resp, err := c.HTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("openai stream: %w", err)
 	}
 
-	ch := make(chan llm.Event)
-	if resp.StatusCode != http.StatusOK {
-		errBody, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		go func() {
-			defer close(ch)
-			emit(ctx, ch, llm.Event{
-				Type:       llm.EventProviderError,
-				StatusCode: resp.StatusCode,
-				Message:    strings.TrimSpace(string(errBody)),
-				RetryAfter: llm.HTTPRetryAfter(resp.Header.Get("Retry-After")),
-			})
-		}()
-		return ch, nil
-	}
-
-	go c.consume(ctx, resp.Body, ch)
-	return ch, nil
+	return resp, nil
 }
 
-func (c *Client) endpoint() string {
-	return strings.TrimRight(c.BaseURL, "/") + "/chat/completions"
+func openStream(ctx context.Context, resp *http.Response, consume func(context.Context, io.ReadCloser, chan<- llm.Event)) <-chan llm.Event {
+	if resp.StatusCode != http.StatusOK {
+		ch := make(chan llm.Event, 1)
+		ch <- responseFailure(resp)
+		close(ch)
+		return ch
+	}
+	ch := make(chan llm.Event)
+	go consume(ctx, resp.Body, ch)
+	return ch
+}
+
+func responseFailure(resp *http.Response) llm.Event {
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(resp.Body)
+	return llm.Event{
+		Type: llm.EventProviderError, StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(body)),
+		RetryAfter: llm.HTTPRetryAfter(resp.Header.Get("Retry-After")),
+		NoRetry:    resp.Header.Get("X-Should-Retry") == "false",
+	}
 }
 
 // emit sends ev unless ctx is cancelled; returns false if cancelled.
@@ -202,15 +211,8 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 	if reasoningOpen && !emit(ctx, ch, llm.Event{Type: llm.EventReasoningEnd, ID: reasoningID}) {
 		return
 	}
-	for _, idx := range toolOrder {
-		acc := tools[idx]
-		if !emit(ctx, ch, llm.Event{Type: llm.EventToolInputEnd, ID: acc.id}) {
-			return
-		}
-		input := parseArgs(acc.args.String())
-		if !emit(ctx, ch, llm.Event{Type: llm.EventToolCall, ID: acc.id, Name: acc.name, Input: input}) {
-			return
-		}
+	if !emitToolCalls(ctx, ch, tools, toolOrder) {
+		return
 	}
 	reason := "stop"
 	if finishReason != "" {
@@ -220,6 +222,17 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 		return
 	}
 	emit(ctx, ch, llm.Event{Type: llm.EventFinish})
+}
+
+func emitToolCalls(ctx context.Context, ch chan<- llm.Event, tools map[int]*toolAccum, order []int) bool {
+	for _, index := range order {
+		tool := tools[index]
+		if !emit(ctx, ch, llm.Event{Type: llm.EventToolInputEnd, ID: tool.id}) ||
+			!emit(ctx, ch, llm.Event{Type: llm.EventToolCall, ID: tool.id, Name: tool.name, Input: parseArgs(tool.args.String())}) {
+			return false
+		}
+	}
+	return true
 }
 
 // handleToolDelta accumulates a streamed tool-call fragment, emitting

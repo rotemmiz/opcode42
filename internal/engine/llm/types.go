@@ -37,7 +37,16 @@ const (
 	// ContentToolResult is the result of a tool invocation (lives on a RoleTool
 	// message).
 	ContentToolResult ContentKind = "tool-result"
+	// ContentCompaction is opaque state replayed by the provider that produced it.
+	ContentCompaction ContentKind = "compaction"
 )
+
+// CompactionPart holds a provider-native checkpoint.
+type CompactionPart struct {
+	Provider  string
+	ID        string
+	Encrypted string
+}
 
 // ContentPart is one element of a ModelMessage's content. It is a tagged union;
 // only the fields relevant to Kind are populated. This mirrors the AI SDK's
@@ -66,7 +75,8 @@ type ContentPart struct {
 
 	// Provider-specific passthrough (e.g. Anthropic reasoning signature). Only
 	// replayed to the same provider that produced it.
-	ProviderMetadata map[string]any `json:"providerMetadata,omitempty"`
+	ProviderMetadata map[string]any  `json:"providerMetadata,omitempty"`
+	Checkpoint       *CompactionPart `json:"-"`
 }
 
 // ModelMessage is a single provider-neutral chat message: a role plus ordered
