@@ -30,7 +30,7 @@ type nativeMCP struct {
 
 type mcpLocation struct {
 	ctx         context.Context
-	cancel      context.CancelFunc
+	cancel      context.CancelCauseFunc
 	manager     *mcp.Manager
 	done        chan struct{}
 	work        sync.WaitGroup
@@ -96,7 +96,7 @@ func (runtime *nativeMCP) scope(directory string) (*mcpLocation, error) {
 		return nil, err
 	}
 	servers := nativeMCPConfig(documents, directory, permission.policies)
-	ctx, cancel := context.WithCancel(runtime.ctx)
+	ctx, cancel := context.WithCancelCause(runtime.ctx)
 	scope = &mcpLocation{
 		ctx:       ctx,
 		cancel:    cancel,
@@ -238,7 +238,7 @@ func (runtime *nativeMCP) detach(directory string) *mcpLocation {
 	scope := runtime.scopes[directory]
 	if scope != nil {
 		delete(runtime.scopes, directory)
-		scope.cancel()
+		scope.cancel(locationInteractionCancelled)
 	}
 	runtime.mu.Unlock()
 	return scope

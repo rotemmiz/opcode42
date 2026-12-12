@@ -165,13 +165,17 @@ def collect(daemon, state, report):
             time.sleep(0.05)
         raise ValueError(f"{label}: catalog failed to settle: {response!r}")
 
-    def turn(label, directory):
+    def start_turn(label, directory, permission):
         session = "ses_mcp_fixture_" + label
         path = "/api/session/" + session
         call(label + "-session", "/api/session", {"id": session, "title": label, "location": {"directory": str(directory)},
              "model": {"providerID": "fixture", "id": "echo"},
-             "permissions": [{"action": TOOL, "resource": "*", "effect": label}]}, write=True)
+             "permissions": [{"action": TOOL, "resource": "*", "effect": permission}]}, write=True)
         call(label + "-prompt", path + "/prompt", {"id": "msg_mcp_fixture_" + label, "text": TEXT}, write=True)
+        return session, path
+
+    def turn(label, directory):
+        session, path = start_turn(label, directory, label)
         related = lambda event: event.get("data", {}).get("sessionID") == session
         if label == "ask":
             event = drain(lambda item: related(item) and item["type"] in (ASKED, "session.execution.failed", DONE))
@@ -208,6 +212,38 @@ def collect(daemon, state, report):
         expected_result = [{"role": "tool", "tool_call_id": CALL, "content": label + ":" + INPUT["text"]}]
         check(label + "-provider-result", results, expected_result)
 
+    def reload_turn(directory):
+        session, path = start_turn("reload", directory, "ask")
+        related = lambda event: event.get("data", {}).get("sessionID") == session
+        asked = drain(lambda event: related(event) and event["type"] == ASKED)
+        child_log = logs["ask"]
+        before = len(child_log.read_text().splitlines())
+        call("reload-while-waiting-for-permission", "/api/location/reload", write=True, status=204)
+        call("reload-turn-wait", f"/api/experimental/session/{session}/wait", write=True, status=204)
+        finished = drain(lambda event: related(event) and event["type"] in (DONE, "session.execution.failed"))
+        check("reload-turn-outcome", finished["type"], DONE)
+        scoped_shutdown = lambda event: event["type"] == "location.shutdown" and event.get("location") == {"directory": str(directory)}
+        shutdown = next((event for event in events if scoped_shutdown(event)), None) or drain(scoped_shutdown)
+        shutdown_index = events.index(shutdown)
+        rejected = [event for event in events[:shutdown_index] if event["type"] == REPLIED and related(event)]
+        check("reload-rejects-before-shutdown", [(event.get("location"), event["data"]["requestID"], event["data"]["reply"])
+              for event in rejected], [(None, asked["data"]["id"], "reject")])
+        tool_fault = {"type": "aborted", "message": "Interaction cancelled because the location shut down"}
+        step_fault = {"type": "aborted", "message": "Step interrupted"}
+        check("reload-tool-failure", [event["data"]["error"] for event in events
+              if related(event) and event["type"] == "session.tool.failed"], [tool_fault])
+        check("reload-step-failure", [(event["data"]["error"], event["data"].get("rawFinish")) for event in events
+              if related(event) and event["type"] == "session.step.failed"], [(step_fault, "tool_calls")])
+        history = call("reload-turn-history", path + "/message?order=asc")["body"]["data"]
+        steps = [row for row in history if row["type"] == "assistant"]
+        check("reload-turn-durable-steps", [(row["finish"], row.get("error")) for row in steps],
+              [("error", step_fault), ("stop", None)])
+        check("reload-turn-durable-tool", [part["state"].get("error") for row in steps[:1]
+              for part in row["content"] if part["type"] == "tool"], [tool_fault])
+        children = [json.loads(line) for line in child_log.read_text().splitlines()]
+        check("reload-turn-replaces-child-without-dispatch", [(row["method"], row["pid"] != children[0]["pid"])
+              for row in children[before:]], [("initialize", True)])
+
     with model_provider() as (origin, provider_requests):
         report["provider_requests"] = provider_requests
         for label, directory in configured_locations.items():
@@ -232,7 +268,8 @@ def collect(daemon, state, report):
                 config["policies"] = [{"action": "mcp.use", "resource": "fixture", "effect": "deny"}]
             (directory / "opencode.json").write_text(json.dumps(config))
         with server(daemon, state, workspace, env) as (port, _pid, _ready), ExitStack() as stack:
-            types = (STATUS, RESOURCES, ASKED, REPLIED, DONE, "session.execution.failed")
+            types = (STATUS, RESOURCES, ASKED, REPLIED, DONE, "session.execution.failed", "location.shutdown",
+                     "session.tool.failed", "session.step.failed")
             stream = Stream(stack, port, "native MCP", query=urlencode([("types", kind) for kind in types]))
             report["raw_frames"] = stream.frames
             scoped_body("empty-inventory", call("empty-inventory", MCP), workspace, [])
@@ -266,6 +303,7 @@ def collect(daemon, state, report):
                                    and event.get("location", {}).get("directory") == str(locations["ask"])), None)
             check("resource-event", resource_event is not None and "durable" not in resource_event, True)
             check("distinct-echo-processes", len({rows[0]["pid"] for rows in report["mcp_jsonl"].values()}), 2)
+            reload_turn(locations["ask"])
             # A connected control server proves this scope finished loading.
             catalog("managed-deny-inventory", denied, [
                 {"name": "resources", "status": {"status": "connected"}, "title": "Fixture resources"},

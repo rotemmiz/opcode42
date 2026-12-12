@@ -139,7 +139,8 @@ func (turn promptExecution) runStep(ctx context.Context, selected v2provider.Sel
 		defer cancel()
 		return false, errors.Join(err, step.flushAndFail(finishCtx, err))
 	}
-	return step.assistant.Finish == "tool-calls" && len(step.toolCalls) > 0, nil
+	interrupted := step.assistant.Error != nil && step.assistant.Error.Type == "aborted"
+	return (step.assistant.Finish == "tool-calls" || interrupted) && len(step.toolCalls) > 0, nil
 }
 
 func (step *promptStep) stream(ctx context.Context, selected v2provider.Selection, history []llm.ModelMessage) error {
@@ -213,7 +214,12 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 	if err := step.markStreamed(ctx); err != nil {
 		return err
 	}
-	if err := step.runTools(ctx, selected.Agent); err != nil {
+	switch err := step.runTools(ctx, selected.Agent); {
+	case errors.Is(err, locationInteractionCancelled):
+		fault := promptFailure(context.Canceled)
+		step.assistant.Error = &fault
+		finish = "error"
+	case err != nil:
 		return err
 	}
 	return step.complete(ctx, selected, finish, rawFinish, usage)
@@ -293,9 +299,13 @@ func (step *promptStep) complete(ctx context.Context, selected v2provider.Select
 	default:
 		step.assistant.Finish = "unknown"
 	}
-	fields := map[string]any{
-		"assistantMessageID": step.assistant.ID, "finish": step.assistant.Finish,
-		"tokens": session.Tokens{}, "cost": 0,
+	fields := map[string]any{"assistantMessageID": step.assistant.ID, "tokens": session.Tokens{}, "cost": 0}
+	kind := "session.step.ended"
+	if step.assistant.Error == nil {
+		fields["finish"] = step.assistant.Finish
+	} else {
+		kind = "session.step.failed"
+		fields["error"] = step.assistant.Error
 	}
 	if rawFinish != "" {
 		fields["rawFinish"] = rawFinish
@@ -319,7 +329,7 @@ func (step *promptStep) complete(ctx context.Context, selected v2provider.Select
 		return err
 	}
 	change.Update = record
-	if err := step.turn.commit(ctx, "session.step.ended", step.turn.directory(), now, fields, change); err != nil {
+	if err := step.turn.commit(ctx, kind, step.turn.directory(), now, fields, change); err != nil {
 		return err
 	}
 	if usage != nil {

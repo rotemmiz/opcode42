@@ -138,6 +138,12 @@ func (step *promptStep) runTools(ctx context.Context, agent string) error {
 			return ctx.Err()
 		}
 		if err != nil {
+			if errors.Is(err, locationInteractionCancelled) {
+				if err := step.failUnfinishedTools(ctx, locationInteractionCancelled); err != nil {
+					return err
+				}
+				return locationInteractionCancelled
+			}
 			if err := step.failTool(ctx, span, err); err != nil {
 				return err
 			}

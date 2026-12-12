@@ -9,15 +9,22 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
+var locationInteractionCancelled = promptFault{Type: "aborted", Message: "Interaction cancelled because the location shut down"}
+
 func (tools *promptTools) executeMCP(ctx context.Context, turn promptExecution, scope *mcpLocation, messageID, agent string, span *assistantSpan) ([]json.RawMessage, map[string]any, error) {
 	unavailable := promptFault{Type: "tool.execution", Message: fmt.Sprintf("Tool %q is unavailable", span.Name)}
-	if scope == nil || scope.ctx.Err() != nil || !scope.manager.HasTool(ctx, span.Name) {
+	if scope == nil {
 		return nil, nil, unavailable
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer context.AfterFunc(scope.ctx, cancel)()
-	if scope.ctx.Err() != nil {
+	stop := context.AfterFunc(scope.ctx, cancel)
+	defer stop()
+	available := scope.manager.HasTool(ctx, span.Name)
+	if cause := context.Cause(scope.ctx); cause != nil {
+		return nil, nil, cause
+	}
+	if !available {
 		return nil, nil, unavailable
 	}
 	var input map[string]any
@@ -29,6 +36,9 @@ func (tools *promptTools) executeMCP(ctx context.Context, turn promptExecution, 
 		Action: span.Name, Resources: resources, Save: &resources, Metadata: map[string]any{"input": input}, Agent: &agent,
 		Source: &permissionSource{Type: "tool", MessageID: messageID, ID: span.ID},
 	})
+	if cause := context.Cause(scope.ctx); cause != nil {
+		return nil, nil, cause
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -40,6 +50,9 @@ func (tools *promptTools) executeMCP(ctx context.Context, turn promptExecution, 
 		return nil, nil, promptFault{Type: "tool.execution", Message: message}
 	}
 	result, found, err := scope.manager.CallToolResult(ctx, span.Name, input)
+	if cause := context.Cause(scope.ctx); cause != nil && (err != nil || !found) {
+		return nil, nil, cause
+	}
 	if err != nil {
 		return nil, nil, promptFault{Type: "tool.execution", Message: err.Error()}
 	}
