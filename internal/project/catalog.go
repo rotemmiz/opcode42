@@ -74,6 +74,20 @@ func (c *Catalog) Discover(ctx context.Context, found Discovered) (*Info, error)
 	return changedProject, nil
 }
 
+// RecordInitializedVCS records the project and reports if its checkout is new.
+func (c *Catalog) RecordInitializedVCS(ctx context.Context, found Discovered) (bool, error) {
+	var exists bool
+	err := c.WithDiscovery(ctx, found, func(tx *sql.Tx, discover func() (bool, error)) error {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM project_checkout WHERE project_id = ? AND directory = ?)`,
+			found.ID, found.Directory).Scan(&exists); err != nil {
+			return err
+		}
+		_, err := discover()
+		return err
+	})
+	return !exists && err == nil, err
+}
+
 // WithDiscovery runs write in a catalog-owned transaction. Calling discover
 // records the resolved project in that transaction after any caller checks.
 // The catalog tracks activity only once the entire transaction commits.

@@ -185,12 +185,6 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/fs/find", files.find)
 	mux.Get("/api/fs/read", files.read)
 	mux.Get("/api/fs/read/*", files.read)
-	vcs := vcsRoutes{cwd: opts.Cwd}
-	mux.Get("/api/vcs", vcs.get)
-	mux.Get("/api/vcs/base", vcs.base)
-	mux.Get("/api/vcs/branch", vcs.branches)
-	mux.Get("/api/vcs/diff", vcs.diff)
-	mux.Get("/api/vcs/status", vcs.status)
 	terminals := newPTYRoutes(opts.Cwd, events)
 	terminals.cors = opts.CORS
 	terminals.stopping = opts.Stopping
@@ -309,6 +303,13 @@ func New(opts Options) (*Server, error) {
 		forms: forms, permissions: permissions, loaded: make(map[string]*liveLocation),
 	}
 	mcpRuntime.locations = locations
+	vcs := vcsRoutes{cwd: opts.Cwd, projects: opts.Projects, locations: locations, events: events}
+	mux.Get("/api/vcs", vcs.get)
+	mux.Post("/api/vcs/init", vcs.initRepository)
+	mux.Get("/api/vcs/base", vcs.base)
+	mux.Get("/api/vcs/branch", vcs.branches)
+	mux.Get("/api/vcs/diff", vcs.diff)
+	mux.Get("/api/vcs/status", vcs.status)
 	mux.Get("/api/debug/location", locations.list)
 	mux.Delete("/api/debug/location", locations.evict)
 	mux.Post("/api/location/reload", locations.reload)

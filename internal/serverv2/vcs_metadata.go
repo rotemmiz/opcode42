@@ -11,9 +11,17 @@ import (
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
+
+	"github.com/rotemmiz/opcode42/internal/project"
+	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
-type vcsRoutes struct{ cwd string }
+type vcsRoutes struct {
+	cwd       string
+	projects  *project.Catalog
+	locations *locationLifecycle
+	events    *eventFeed
+}
 
 type vcsResponse[T any] struct {
 	Location sessionLocation `json:"location"`
@@ -46,8 +54,16 @@ func (routes vcsRoutes) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	found := resolveLiveLocationProject(ctx, worktree.Resolve(directory))
 	var result vcsInfo
-	if vcsGitWorktree(ctx, directory) != "" {
+	switch found.VCS {
+	case "hg":
+		result.Provider = "hg"
+		result.Branch.Default = "default"
+		if branch, err := locationHgCommand(ctx, found.Directory, "branch").Output(); err == nil {
+			result.Branch.Current = trimVCSString(string(branch))
+		}
+	case "git":
 		result.Provider = "git"
 		result.Branch.Current = vcsGitBranch(ctx, directory)
 		if branch := vcsGitDefaultBranch(ctx, directory); branch != nil {
@@ -106,10 +122,14 @@ func (routes vcsRoutes) branches(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeVCSUnavailable(w http.ResponseWriter, message string) {
+	writeVCSServiceUnavailable(w, "vcs", message)
+}
+
+func writeVCSServiceUnavailable(w http.ResponseWriter, service, message string) {
 	writeJSON(w, http.StatusServiceUnavailable, struct {
 		apiError
 		Service string `json:"service"`
-	}{apiError{Tag: "ServiceUnavailableError", Message: message}, "vcs"})
+	}{apiError{Tag: "ServiceUnavailableError", Message: message}, service})
 }
 
 func vcsGitWorktree(ctx context.Context, directory string) string {
