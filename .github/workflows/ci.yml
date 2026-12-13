@@ -4,12 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build-test-lint:
+    # The offline repair grader runs Docker containers.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,13 +71,18 @@ jobs:
     # The generated API surface (internal/api/gen/opcode42.gen.go) is committed and
     # used by every build; this job asserts it is reproducible from the vendored
     # spec so a stale or hand-edited commit fails CI. Regenerate with `make gen`.
-    runs-on: ubuntu-latest
+    runs-on: &ci-runner >-
+      ${{ vars.OPCODE42_CI_RUNNER == 'colima' && github.repository == 'rotemmiz/opcode42' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          'opcode42-colima-x64' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - name: Regenerate
         run: make gen
       - name: Assert committed codegen is up to date
@@ -90,19 +97,25 @@ jobs:
     # Needs Go (for the 3.1->3.0 downconvert) + a JDK (for openapi-generator) +
     # a Swift toolchain (for the Swift compile gate).
     # The Swift 6.0 Linux toolchain is available for Ubuntu 24.04.
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ vars.OPCODE42_CI_RUNNER == 'colima' && github.repository == 'rotemmiz/opcode42' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          'opcode42-colima-x64' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
         with:
+          cache-disabled: ${{ runner.environment == 'self-hosted' }}
           # sdk/kotlin has no Gradle wrapper (it's a standalone library module, not
           # the Android app); pin a Gradle so the `gradle` CLI is on PATH for the
           # compile step below.
@@ -111,6 +124,7 @@ jobs:
         with:
           swift-version: "6.0"
       - name: Cache pinned OpenAPI generator
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.cache/opcode42-sdk
@@ -137,15 +151,16 @@ jobs:
     # `goreleaser check` lints .goreleaser.yaml and the snapshot build proves all
     # platform binaries are produced. Docker images are release-only and skipped
     # here so no registry credentials are needed.
-    runs-on: ubuntu-latest
+    runs-on: *ci-runner
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - name: Check goreleaser config
         uses: goreleaser/goreleaser-action@v6
         with:
@@ -171,12 +186,14 @@ jobs:
     # deterministic JVM unit tests — including the SSE wire-parsing tests that
     # pin the Opcode42/opencode {id,type,properties} + payload-envelope contract.
     # Live-daemon / LLM flows are manual-verify (tasks/verify.md), not gated here.
-    runs-on: ubuntu-latest
+    runs-on: *ci-runner
     defaults:
       run:
         working-directory: android
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -186,6 +203,8 @@ jobs:
           packages: platform-tools build-tools;35.0.0
           log-accepted-android-sdk-licenses: false
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: ${{ runner.environment == 'self-hosted' }}
       - name: Build (assembleDebug)
         run: ./gradlew assembleDebug --no-daemon --stacktrace
       - name: Unit tests
