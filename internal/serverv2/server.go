@@ -85,6 +85,7 @@ type Server struct {
 	plugins       *pluginbridge.V2Host
 	mcp           *nativeMCP
 	config        *configRoutes
+	fileWatches   *fileWatches
 }
 
 // Wait waits for prompt workers after the daemon cancels their lifecycle context.
@@ -97,7 +98,7 @@ func (server *Server) Close(ctx context.Context) error {
 	if server.persistentPTY != nil {
 		defer server.persistentPTY.Close()
 	}
-	err := server.terminals.close(ctx)
+	err := errors.Join(server.terminals.close(ctx), server.fileWatches.close())
 	if server.sessionShell != nil {
 		err = errors.Join(err, server.sessionShell.shutdown(ctx))
 	}
@@ -181,12 +182,14 @@ func New(opts Options) (*Server, error) {
 			opts.PromptResolver = opts.Provider
 		}
 	}
-	files := filesystemRoutes{cwd: opts.Cwd}
+	files := filesystemRoutes{cwd: opts.Cwd, watches: newFileWatches(events)}
 	mux.Get("/api/fs/list", files.list)
 	mux.Get("/api/fs/find", files.find)
 	mux.Get("/api/fs/read", files.read)
 	mux.Get("/api/fs/read/*", files.read)
 	mux.Post("/api/experimental/fs/write", files.write)
+	mux.Post("/api/experimental/fs/watch", files.watch)
+	mux.Delete("/api/experimental/fs/watch", files.unwatch)
 	terminals := newPTYRoutes(opts.Cwd, events)
 	terminals.cors = opts.CORS
 	terminals.stopping = opts.Stopping
@@ -373,7 +376,7 @@ func New(opts Options) (*Server, error) {
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, locations.middleware(mux)), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
 		sessionShell: sessionShell, terminals: terminals, persistentPTY: opts.PersistentPTY,
-		plugins: opts.Plugins, mcp: mcpRuntime, config: configRoutes,
+		plugins: opts.Plugins, mcp: mcpRuntime, config: configRoutes, fileWatches: files.watches,
 	}, nil
 }
 
@@ -449,6 +452,13 @@ func authorize(config auth.Config, next http.Handler) http.Handler {
 type apiError struct {
 	Tag     string `json:"_tag"`
 	Message string `json:"message"`
+}
+
+func writeServiceUnavailable(w http.ResponseWriter, service, message string) {
+	writeJSON(w, http.StatusServiceUnavailable, struct {
+		apiError
+		Service string `json:"service"`
+	}{apiError{Tag: "ServiceUnavailableError", Message: message}, service})
 }
 
 type invalidRequestError struct {

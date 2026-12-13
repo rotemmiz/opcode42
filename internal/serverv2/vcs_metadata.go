@@ -122,14 +122,7 @@ func (routes vcsRoutes) branches(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeVCSUnavailable(w http.ResponseWriter, message string) {
-	writeVCSServiceUnavailable(w, "vcs", message)
-}
-
-func writeVCSServiceUnavailable(w http.ResponseWriter, service, message string) {
-	writeJSON(w, http.StatusServiceUnavailable, struct {
-		apiError
-		Service string `json:"service"`
-	}{apiError{Tag: "ServiceUnavailableError", Message: message}, service})
+	writeServiceUnavailable(w, "vcs", message)
 }
 
 func vcsGitWorktree(ctx context.Context, directory string) string {

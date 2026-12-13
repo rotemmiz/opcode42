@@ -55,7 +55,7 @@ func (routes vcsRoutes) initRepository(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err != nil:
 		slog.WarnContext(ctx, "initialize V2 repository", "provider", provider, "error", err)
-		writeVCSServiceUnavailable(w, provider, "VCS initialization failed")
+		writeServiceUnavailable(w, provider, "VCS initialization failed")
 		return
 	case !registered:
 		writeJSON(w, http.StatusBadRequest, struct {
@@ -74,7 +74,7 @@ func (routes vcsRoutes) initRepository(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	resolved := resolveLocationProject(ctx, root)
 	if resolved.VCS == "" {
-		writeVCSServiceUnavailable(w, provider, "VCS initialization failed")
+		writeServiceUnavailable(w, provider, "VCS initialization failed")
 		return
 	}
 	fresh, err := routes.projects.RecordInitializedVCS(ctx, project.Discovered{

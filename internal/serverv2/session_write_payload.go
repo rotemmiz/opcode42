@@ -122,6 +122,7 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 		"persistentPTYUpdate":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/persistentPTYUpdate"),
 		"mcpAdd":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/mcpAdd"),
 		"configPatch":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/configPatch"),
+		"filesystemWatch":       compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/filesystemWatch"),
 	}
 })
 

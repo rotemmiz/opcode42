@@ -13,7 +13,10 @@ import (
 	"golang.org/x/text/language"
 )
 
-type filesystemRoutes struct{ cwd string }
+type filesystemRoutes struct {
+	cwd     string
+	watches *fileWatches
+}
 
 type filesystemEntry struct {
 	Path string `json:"path"`
