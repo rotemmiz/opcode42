@@ -7,6 +7,7 @@ import errno
 from hashlib import sha256
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import gzip
 import json
 import os
 from pathlib import Path
@@ -66,7 +67,7 @@ def background_tool_command(mode):
 
 
 @contextmanager
-def provider(held, release, summary_started, summary_release, *, authorization=None):
+def provider(held, release, summary_started, summary_release, *, authorization=None, wire=None):
     requests, hook_requests = [], []
     rate_limited = False
 
@@ -80,8 +81,13 @@ def provider(held, release, summary_started, summary_release, *, authorization=N
             if path not in ("/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/responses/compact"):
                 self.send_error(404)
                 return
-            value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
+            value = json.loads(body)
             requests.append(value)
+            if wire is not None:
+                wire.append({"path": self.path, "headers": {key.lower(): item for key, item in self.headers.items()}, "body": value})
             if authorization is not None:
                 authorization.append(self.headers.get("Authorization"))
             if self.headers.get("x-fixture-kind"):

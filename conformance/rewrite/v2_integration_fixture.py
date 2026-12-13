@@ -16,6 +16,7 @@ from capture_v2_persistent_restart import process, require, until, vanished
 from released_process_fixture import isolated_environment
 from v2_bootstrap_fixture import PASSWORD, USER, initialize_repository, server
 from v2_daemon import select_daemon
+from v2_codex_fixture import exercise_codex
 from v2_instruction_fixture import provider
 from v2_integration_oauth_fixture import exercise_oauth
 from v2_integration_refresh_fixture import exercise_refresh
@@ -316,10 +317,13 @@ def exercise_command(daemon, state, plugin_host):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oracle", type=Path, required=True)
-    for name in ("candidate", "candidate-config", "output", "record-catalog", "plugin-host"):
+    for name in ("candidate", "candidate-config", "output", "plugin-host"):
         parser.add_argument("--" + name, type=Path)
+    recording = parser.add_mutually_exclusive_group()
+    recording.add_argument("--record-catalog", type=Path)
+    recording.add_argument("--record-codex-catalog", type=Path)
     args = parser.parse_args()
-    if not args.record_catalog and not all((args.candidate, args.candidate_config, args.output)):
+    if not (args.record_catalog or args.record_codex_catalog) and not all((args.candidate, args.candidate_config, args.output)):
         parser.error("--candidate, --candidate-config and --output are required for pairing")
     report = {}
     with tempfile.TemporaryDirectory(prefix="opcode42-v2-integration-") as tmp:
@@ -330,11 +334,17 @@ def main():
         if args.record_catalog:
             record_catalog(oracle, stock, args.record_catalog)
             return
+        if args.record_codex_catalog:
+            exercise_codex(oracle, stock, request, record_catalog=args.record_codex_catalog)
+            return
         candidate_dir = root / "candidate"
         candidate_dir.mkdir()
         candidate = select_daemon(args.candidate, args.candidate_config, candidate_dir)
         for label, daemon, state in (("oracle", oracle, stock), ("candidate", candidate, candidate_dir)):
             checks = exercise(daemon, state)
+            codex_state = state / "codex"
+            codex_state.mkdir()
+            checks.update(exercise_codex(daemon, codex_state, request))
             if args.plugin_host:
                 command_state = state / "command"
                 command_state.mkdir()

@@ -75,7 +75,7 @@ python3 -B conformance/rewrite/v2_project_catalog_fixture.py \
 
 ## Integration catalog
 
-The integration fixture compares each location's catalog, environment connections, form validation, and credential ordering across restart. With the staged Bun plugin host, it also pairs command and OAuth sign-in, token refresh, and remote sign-out using an upstream Promise plugin. Loopback model requests check the selected synthetic credential.
+The integration fixture compares each location's catalog, environment connections, form validation, and credential ordering across restart. It also pairs the 2.4.5 offline Codex subscription inventory and sends synthetic Codex and API-key requests to a local Responses gateway. With the staged Bun plugin host, it also pairs command and OAuth sign-in, token refresh, and remote sign-out using an upstream Promise plugin. Loopback model requests check the selected synthetic credential.
 
 ```sh
 python3 -B conformance/rewrite/v2_integration_fixture.py \
@@ -91,6 +91,10 @@ To refresh the bundled integration definitions, use the checksum-pinned archive 
 python3 -B conformance/rewrite/v2_integration_fixture.py \
   --oracle /path/to/pinned/archive \
   --record-catalog internal/v2provider/integration_catalog.json
+
+python3 -B conformance/rewrite/v2_integration_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --record-codex-catalog internal/v2provider/codex_catalog.json
 ```
 
 ## Session reads
