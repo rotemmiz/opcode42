@@ -13,6 +13,7 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/credential"
+	nativeoauth "github.com/rotemmiz/opcode42/internal/oauth"
 	"github.com/rotemmiz/opcode42/internal/v2provider"
 )
 
@@ -150,6 +151,9 @@ func (oauth *oauthCredentials) call(ctx context.Context, directory string, entry
 			}
 			return outcome.Value, nil
 		}
+	}
+	if operation == "integration.oauth.refresh" && entry.IntegrationID == "openai" && nativeoauth.IsCodexMethod(methodID) {
+		return nativeoauth.RefreshCodex(ctx, entry.Value)
 	}
 	return nil, nil
 }
