@@ -23,6 +23,7 @@ type locationLifecycle struct {
 	terminals   *ptyRoutes
 	forms       *v2Forms
 	permissions *permissionRuntime
+	commands    *commandAttempts
 
 	mutation sync.Mutex
 	mu       sync.Mutex
@@ -229,6 +230,7 @@ type disposedServices struct {
 }
 
 func (locations *locationLifecycle) dispose(directory string) (disposedServices, error) {
+	locations.commands.evict(directory)
 	unlock := locations.permissions.writer.lockMutations()
 	mcp := locations.mcp.detach(directory)
 	locations.forms.evict(directory)

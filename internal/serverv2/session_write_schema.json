@@ -3831,6 +3831,29 @@
       ],
       "additionalProperties": false,
       "$comment": "methodID,answer,label"
+    },
+    "integrationCommand": {
+      "type": "object",
+      "properties": {
+        "methodID": {
+          "$ref": "#/$defs/Integration.MethodID"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "methodID"
+      ],
+      "additionalProperties": false,
+      "$comment": "methodID,label"
     }
   }
 }

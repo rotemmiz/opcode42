@@ -90,6 +90,7 @@ type Server struct {
 	config        *configRoutes
 	fileWatches   *fileWatches
 	migration     *v1Migration
+	commands      *commandAttempts
 }
 
 // Wait waits for prompt workers after the daemon cancels their lifecycle context.
@@ -102,7 +103,7 @@ func (server *Server) Close(ctx context.Context) error {
 	if server.persistentPTY != nil {
 		defer server.persistentPTY.Close()
 	}
-	err := errors.Join(server.migration.close(ctx), server.terminals.close(ctx), server.fileWatches.close())
+	err := errors.Join(server.commands.close(ctx), server.migration.close(ctx), server.terminals.close(ctx), server.fileWatches.close())
 	if server.sessionShell != nil {
 		err = errors.Join(err, server.sessionShell.shutdown(ctx))
 	}
@@ -308,6 +309,7 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/command", catalog.commands)
 	mux.Get("/api/plugin", plugins.list)
 	mux.Post("/api/rpc/{rpcID}/{method}", plugins.rpc)
+	var commands *commandAttempts
 	if opts.Credentials != nil {
 		credentials := &credentialRoutes{store: opts.Credentials, events: events}
 		mux.Get("/api/credential", credentials.list)
@@ -321,11 +323,16 @@ func New(opts Options) (*Server, error) {
 			mux.Get("/api/integration/{integrationID}", func(w http.ResponseWriter, r *http.Request) { integrations.read(w, r, true) })
 			mux.Post("/api/integration/{integrationID}/connect/key", integrations.connect("key", "integrationKey"))
 			mux.Post("/api/integration/{integrationID}/connect/external", integrations.connect("external", "integrationExternal"))
+			commands = &commandAttempts{routes: integrations, attempts: make(map[string]*commandAttempt)}
+			path := "/api/integration/{integrationID}/connect/command"
+			mux.Post(path, commands.connect)
+			mux.Get(path+"/{attemptID}", commands.lookup)
+			mux.Delete(path+"/{attemptID}", commands.lookup)
 		}
 	}
 	locations := &locationLifecycle{
 		cwd: opts.Cwd, config: configRoutes, mcp: mcpRuntime, plugins: plugins, terminals: terminals,
-		forms: forms, permissions: permissions, loaded: make(map[string]*liveLocation),
+		forms: forms, permissions: permissions, commands: commands, loaded: make(map[string]*liveLocation),
 	}
 	mcpRuntime.locations = locations
 	vcs := vcsRoutes{cwd: opts.Cwd, projects: opts.Projects, locations: locations, events: events}
@@ -400,7 +407,7 @@ func New(opts Options) (*Server, error) {
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, locations.middleware(mux)), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
 		sessionShell: sessionShell, terminals: terminals, persistentPTY: opts.PersistentPTY,
-		plugins: opts.Plugins, mcp: mcpRuntime, config: configRoutes, fileWatches: files.watches, migration: migration,
+		plugins: opts.Plugins, mcp: mcpRuntime, config: configRoutes, fileWatches: files.watches, migration: migration, commands: commands,
 	}, nil
 }
 

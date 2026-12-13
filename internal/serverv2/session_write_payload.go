@@ -127,6 +127,7 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 		"credentialUpdate":      compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/credentialUpdate"),
 		"integrationKey":        compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/integrationKey"),
 		"integrationExternal":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/integrationExternal"),
+		"integrationCommand":    compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/integrationCommand"),
 	}
 })
 
