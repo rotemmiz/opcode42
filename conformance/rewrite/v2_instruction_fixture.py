@@ -3,10 +3,12 @@
 
 import argparse
 from contextlib import ExitStack, closing, contextmanager
+import errno
 from hashlib import sha256
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -52,8 +54,15 @@ ENDPOINT_SESSION = "ses_native_endpoint_fixture"
 BACKGROUND_SEED = "Background compaction seed."
 BACKGROUND_REPLY = "Response retained beside the background summary."
 BACKGROUND_SUMMARY = "## Objective\n- Prepared before the next request."
+BACKGROUND_TOOL_PROMPT = "Background shell fixture "
+BACKGROUND_TOOL_OPTIONS = {"manual": {}, "timeout": {"timeout": 500}, "explicit": {"background": True}}
+BACKGROUND_TOOL_OUTPUT = "Background shell fixture finished."
 PLUGIN_SUMMARY = "## Objective\n- Supplied by the plugin."
 COMPACTION_PLUGIN = Path(__file__).resolve().parent / "fixtures" / "plugin-compaction"
+
+
+def background_tool_command(mode):
+    return f"touch .tool-ready-{mode}; cat .tool-release-{mode}"
 
 
 @contextmanager
@@ -135,11 +144,14 @@ def provider(held, release, summary_started, summary_release):
                 history = "\n".join(message_text(item) for item in value["messages"][:-2])
                 text = "Summary without a heading." if "Automatic compaction seed rejected" in history else COMPACTION_SUMMARY
             common = {"id": "chatcmpl-fixture", "created": 1, "model": value["model"], "object": "chat.completion.chunk"}
-            tool_call = prompt in (COMPACTION_TOOL_PROMPT, MODEL_RESOLVE_TOOL)
+            mode = prompt.removeprefix(BACKGROUND_TOOL_PROMPT)
+            shell_options = BACKGROUND_TOOL_OPTIONS.get(mode) if prompt.startswith(BACKGROUND_TOOL_PROMPT) else None
+            tool_call = prompt in (COMPACTION_TOOL_PROMPT, MODEL_RESOLVE_TOOL) or shell_options is not None
             delta = {"role": "assistant", "content": text}
             finish = "stop"
             if tool_call:
-                args = {"command": "printf '%s' '" + COMPACTION_TOOL_RESULT + "'", "description": "Print a fixture marker"}
+                command = background_tool_command(mode) if shell_options is not None else "printf '%s' '" + COMPACTION_TOOL_RESULT + "'"
+                args = {"command": command, "description": "Print a fixture marker", **(shell_options or {})}
                 delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_automatic_compaction", "type": "function",
                                                              "function": {"name": "shell", "arguments": json.dumps(args)}}]}
                 finish = "tool_calls"
@@ -1335,6 +1347,91 @@ def capture(daemon, state, report):
         if not all(proof.values()):
             failures.append(f"model-resolve: {proof!r}")
 
+    def background_tool_case(stream, mode):
+        sid = "ses_background_tool_" + mode
+        path = SESSION.format(sid)
+        endpoint = path + "/background"
+        waiting = f"/api/experimental/session/{sid}/wait"
+        history = path + "/message?order=asc"
+        manual = mode == "manual"
+
+        def probe(label, *args, **kwargs):
+            return call(f"background-tool-{mode}-{label}", *args, **kwargs)
+
+        create(sid)
+        if manual:
+            probe("invalid", "POST", SESSION.format("invalid") + "/background", expect=400)
+            probe("unknown", "POST", SESSION.format("ses_background_missing") + "/background", expect=404)
+            probe("unauthorized", "POST", endpoint, auth=None, expect=401)
+            probe("idle", "POST", endpoint, expect=(204, None))
+        empty = data(probe("idle-history", "GET", history, expect=200))
+        release_file = workspace / (".tool-release-" + mode)
+        os.mkfifo(release_file)
+        ready = workspace / (".tool-ready-" + mode)
+        offset = len(model_requests)
+        probe("prompt", "POST", path + "/prompt", {"id": "msg_background_tool_" + mode, "text": BACKGROUND_TOOL_PROMPT + mode}, expect=200)
+        deadline = time.monotonic() + 8
+        shell_id = None
+        try:
+            for _ in range(250):
+                event = stream.frame(deadline)
+                if event is not None and event["type"] == "session.tool.progress" and event["data"]["sessionID"] == sid:
+                    shell_id = event["data"].get("metadata", {}).get("shellID")
+                    if shell_id:
+                        break
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if not shell_id or not ready.exists():
+                raise ValueError(f"background fixture shell did not start: {shell_id!r}")
+            if manual:
+                probe("move", "POST", endpoint, expect=(204, None))
+            probe("detached-wait", "POST", waiting, expect=(204, None))
+            probe("repeat", "POST", endpoint, expect=(204, None))
+            before = data(probe("detached-history", "GET", history, expect=200))
+            scope = urlencode({"location[directory]": str(workspace)})
+            shell = data(probe("still-running-detail", "GET", f"/api/shell/{shell_id}?{scope}", expect=200))
+            continued = model_requests[offset:]
+        finally:
+            deadline = time.monotonic() + 2
+            while ready.exists() and time.monotonic() < deadline:
+                try:
+                    fd = os.open(release_file, os.O_WRONLY | os.O_NONBLOCK)
+                except OSError as error:
+                    if error.errno != errno.ENXIO:
+                        raise
+                    time.sleep(0.03)
+                else:
+                    with os.fdopen(fd, "w") as release:
+                        release.write(BACKGROUND_TOOL_OUTPUT)
+                    break
+
+        deadline = time.monotonic() + 8
+        while True:
+            after = data(probe("completed-history", "GET", history, expect=200))
+            notices = [row for row in after if row["type"] == "synthetic"]
+            if any(row.get("metadata", {}).get("shellID") == shell_id for row in notices) or time.monotonic() >= deadline:
+                break
+            time.sleep(0.08)
+        probe("final-wait", "POST", waiting, expect=(204, None))
+        tools = [part for row in before if row["type"] == "assistant" for part in row.get("content", []) if part["type"] == "tool"]
+        move_notes = [row for row in notices if "User requested that active blocking work" in row["text"]]
+        done_notes = [row for row in notices if row.get("metadata", {}).get("shellID") == shell_id]
+        early = json.dumps(continued[-1]["messages"]) if len(continued) > 1 else ""
+        final = json.dumps(model_requests[-1]["messages"])
+        proof = checks["session-background-" + mode] = {
+            "idle": empty == [],
+            "running-after-detach": shell["status"] == "running" and len(continued) == 2,
+            "same-tool": len(tools) == 1 and tools[0]["state"]["status"] == "completed" and
+                         tools[0]["state"]["metadata"]["shellID"] == shell_id and tools[0]["state"]["metadata"]["status"] == "running",
+            "move-note": (len(move_notes) == 1 and background_tool_command(mode) in move_notes[0]["text"] and
+                          "User requested that active blocking work" in early) if manual else not move_notes,
+            "one-completion": len(done_notes) == 1 and done_notes[0]["metadata"]["state"] == "completed" and
+                              done_notes[0]["metadata"]["jobID"] == shell_id and BACKGROUND_TOOL_OUTPUT in done_notes[0]["text"] and
+                              "<background-result" in final and BACKGROUND_TOOL_OUTPUT in final,
+        }
+        if not all(proof.values()):
+            failures.append(f"session-background-{mode}: {proof!r}")
+
     held, release, summary_started, summary_release = Event(), Event(), Event(), Event()
     with provider(held, release, summary_started, summary_release) as (config, model_requests, hook_requests):
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
@@ -1424,6 +1521,8 @@ def capture(daemon, state, report):
             plugin_location = plugin_compaction_cases(stream)
             model_request_cases(plugin_location)
             model_resolve_cases(plugin_location)
+            for mode in BACKGROUND_TOOL_OPTIONS:
+                background_tool_case(stream, mode)
         with server(daemon, state, workspace, env) as (port, _pid, _ready):
             call("endpoint-restart-generate", "POST", SESSION.format(ENDPOINT_SESSION) + "/generate",
                  {"prompt": "Continue from the stored endpoint checkpoint."}, expect=200)

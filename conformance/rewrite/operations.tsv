@@ -153,7 +153,7 @@ v2.4.5	session.remove	DELETE	/api/session/{sessionID}	Sessions	standard	204,400,
 v2.4.5	session.get	GET	/api/session/{sessionID}	Sessions	standard	200,400,401,404		fixtures/android-interactions-v2.4.5.json,fixtures/v2-crash-restart-v2.4.5.json	v2_session_reads_fixture.py	v2-native-opt-in
 v2.4.5	session.update	PATCH	/api/session/{sessionID}	Sessions	standard	204,400,401,404		fixtures/v2-crash-restart-v2.4.5.json	v2_event_bootstrap_fixture.py	v2-native-opt-in
 v2.4.5	session.switchAgent	POST	/api/session/{sessionID}/agent	Sessions	standard	204,400,401,404			v2_session_write_fixture.py	v2-native-opt-in
-v2.4.5	session.background	POST	/api/session/{sessionID}/background	Sessions	standard	204,400,401,404				v2-listener-pending
+v2.4.5	session.background	POST	/api/session/{sessionID}/background	Sessions	standard	204,400,401,404			v2_instruction_fixture.py	v2-native-opt-in
 v2.4.5	session.command	POST	/api/session/{sessionID}/command	Sessions	standard	204,400,401,404,500			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	session.compact	POST	/api/session/{sessionID}/compact	Sessions	standard	200,400,401,404,409			v2_instruction_fixture.py	v2-native-opt-in
 v2.4.5	session.context	GET	/api/session/{sessionID}/context	Sessions	standard	200,400,401,404,500			v2_transcript_history_fixture.py	v2-native-opt-in
