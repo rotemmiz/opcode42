@@ -39,7 +39,7 @@ CANDIDATE_FIXTURES = {
         "permission.request.list permission.saved.list permission.saved.update permission.saved.remove "
         "session.permission.list session.permission.create session.permission.get session.permission.reply"
     ),
-    "v2_project_catalog_fixture.py": "project.list",
+    "v2_project_catalog_fixture.py": "project.list project.update",
     "v2_worktree_fixture.py": "worktree.create worktree.list worktree.remove worktree.refresh",
     "v2_filesystem_reads_fixture.py": "fs.list fs.read",
     "v2_vcs_metadata_fixture.py": "vcs.get vcs.base vcs.branch.list",

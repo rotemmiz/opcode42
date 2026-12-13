@@ -239,6 +239,34 @@ def collect(daemon, state, observations, mappings):
         events("remove-other-clone-linked", 1)
         inventory("list-after-removing-other-clone-linked", external, locked)
 
+        def startup(label, script):
+            body = request(label, "PATCH", f"/api/project/{project}", 200, {"commands": {"start": script}})
+            if body.get("commands") != ({"start": script} if script else None):
+                raise ValueError(f"{label}: persisted startup command: {body!r}")
+            observations[label]["body"].pop("time")
+
+        startup("configure-start", 'printf "%s\\n%s\\n%s\\n" "$PWD" "$OPENCODE_WORKTREE_BASE" "$OPENCODE_WORKTREE_PATH" > started.txt')
+        started = create("startup-success")
+        state_of("startup-success", primary, started, exists=True, registered=True,
+                 contents={"started.txt": f"{started}\n{primary}\n{started}\n"})
+        events("startup-success", 1)
+
+        script = "printf partial > untracked.txt; printf 'fixture stderr\\n' >&2; exit 17"
+        startup("configure-failing-start", script)
+        failed = destination / "startup-failure"
+        request("failing-start", "POST", WORKTREE, 400, {
+            "projectID": project, "directory": str(destination), "name": failed.name,
+        }, worktree_error(f"Command failed (exit 17): bash -lc {script}: fixture stderr"))
+        state_of("startup-rolled-back", primary, failed, exists=False, registered=False)
+        events("startup-rolled-back", 2)
+        inventory("startup-failure-not-listed", started, external, locked)
+
+        startup("clear-startup-command", "")
+        cleared = create("startup-cleared")
+        if (cleared / "started.txt").exists():
+            raise ValueError("Clearing the command left it active")
+        events("startup-cleared", 1)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

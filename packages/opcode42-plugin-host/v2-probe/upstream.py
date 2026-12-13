@@ -167,6 +167,22 @@ def verify_worktree(launch, project, destination, env, password):
         if child.exists() or checkout.exists() or comparable(final) != comparable(baseline):
             raise RuntimeError(f"Removing the checkouts did not restore the prior worktree list: {final!r}")
 
+        project_path = "/api/project/" + scope["projectID"]
+        script = 'printf "%s\\n%s\\n" "$OPENCODE_WORKTREE_BASE" "$OPENCODE_WORKTREE_PATH" > started.txt'
+        request("PATCH", project_path, {"commands": {"start": script}})
+        started = create("startup", branch=branch)
+        if (started / "started.txt").read_text() != f"{project}\n{started}\n":
+            raise RuntimeError("The startup script did not receive the plugin worktree paths")
+        remove(started, True)
+
+        failing = "printf partial > untracked.txt; exit 17"
+        request("PATCH", project_path, {"commands": {"start": failing}})
+        rejected = request("POST", WORKTREE, {**scope, "name": "startup-failed", "branch": branch}, expected_status=400)
+        if rejected.get("data", {}).get("message") != f"Command failed (exit 17): bash -lc {failing}":
+            raise RuntimeError(f"Unexpected startup error for a plugin checkout: {rejected!r}")
+        if (destination / "startup-failed").exists() or comparable(request("GET", list_route)) != comparable(baseline):
+            raise RuntimeError("The selected strategy did not roll back its failed startup checkout")
+
     paths = {str(project.parent): "<fixture-root>"}
     worktree = {
         "create_status": 200, "delete_status": 204, "checkout_removed": True,
@@ -176,6 +192,7 @@ def verify_worktree(launch, project, destination, env, password):
         "restart_inventory": normalize(restored, paths), "refresh_status": 204,
         "dirty_remove_status": 400, "dirty_remove_error": normalize(error, paths),
         "dirty_checkout_preserved": True, "forced_delete_status": 204,
+        "startup_paths_verified": True, "failed_startup_checkout_removed": True,
     }
     return worktree, discovery, {**restart_discovery, "pid_changed": True}
 
