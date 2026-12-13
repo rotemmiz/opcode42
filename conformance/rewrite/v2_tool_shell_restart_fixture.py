@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pair detached tool-shell recovery after planned and unplanned restarts."""
+"""Pair tool-shell and interrupted execution recovery across restarts."""
 
 import argparse
 import json
@@ -20,6 +20,9 @@ from capture_v2_persistent_restart import HANDOFF, SHUTDOWN, clear_owned, proces
 from restart_process_fixture import available_port, crash_server, restart_environment, restart_server
 from v2_daemon import select_daemon
 from v2_instruction_fixture import BACKGROUND_TOOL_OUTPUT, BACKGROUND_TOOL_PROMPT, background_tool_command, provider
+
+
+RESTART_TEXT = "The server restarted while you were working. Continue from where you left off without repeating completed work."
 
 
 def exercise(daemon, state, report, scenario):
@@ -57,6 +60,9 @@ def exercise(daemon, state, report, scenario):
     def notices(mode):
         return [row for row in history(mode) if row["type"] == "synthetic" and
                 row.get("metadata", {}).get("shellID") == shells[mode]["id"]]
+
+    def restart_notices(mode):
+        return [row for row in history(mode) if row.get("metadata", {}).get("notice") == "restart"]
 
     def pending_receipt(mode):
         rows = call("GET", f"/api/session/{session(mode)}/inbox")["data"]
@@ -114,9 +120,6 @@ def exercise(daemon, state, report, scenario):
             require([(job["id"], job["status"]) for job in jobs] == [(shell_id, "running")],
                     "The original foreground shell was not the adopted job")
 
-        def restart_notices():
-            return [row for row in history(mode) if row.get("metadata", {}).get("notice") == "restart"]
-
         if offline:
             release_shell(mode)
             until(lambda: vanished([owned[1]]), "foreground shell to finish while HTTP is offline")
@@ -126,7 +129,7 @@ def exercise(daemon, state, report, scenario):
                 until(lambda: notices(mode), "offline foreground completion")
             else:
                 verify_job()
-            until(restart_notices, "restart notice")
+            until(lambda: restart_notices(mode), "restart notice")
             wait(mode)
             records = history(mode)
             original = next(row for row in records if row["id"] == assistant_id)
@@ -135,7 +138,7 @@ def exercise(daemon, state, report, scenario):
                     tool["status"] == "completed" and tool["metadata"]["shellID"] == shell_id and
                     tool["metadata"]["status"] == "running" and (offline or tool["metadata"]["pid"] == owned[1]["pid"]),
                     "The original tool call did not settle as backgrounded in the interrupted step")
-            restart = restart_notices()
+            restart = restart_notices(mode)
             require(len(restart) == 1 and restart[0]["description"] == "Continuing after restart" and
                     len(requests) == 2 and restart[0]["text"] in json.dumps(requests[-1]["messages"]) and
                     shell_id in json.dumps(requests[-1]["messages"]), "The interrupted execution did not resume once")
@@ -146,7 +149,7 @@ def exercise(daemon, state, report, scenario):
             if not offline:
                 verify_job()
             wait(mode)
-            require(restart_notices() == restart and len(requests) == 2,
+            require(restart_notices(mode) == restart and len(requests) == 2,
                     "Repeating the handoff duplicated the restart notice or resumed execution")
             if not offline:
                 release_shell(mode)
@@ -162,20 +165,52 @@ def exercise(daemon, state, report, scenario):
         report[scenario] = {"same_helper": True, "finished_offline": offline, "original_tool_settled": True, "resumed_once": True,
                             "repeat_handoff_did_not_resume": True, "completion_delivered_once": True}
 
+    def verify_unprepared(listen, env, assistant_id, requests):
+        mode = "manual"
+        until(lambda: vanished(owned), "unprepared owner crash to stop the helper and shell")
+        with listen(env, "unprepared-restart"):
+            until(lambda: len(requests) >= 2, "interrupted execution to resume")
+            wait(mode)
+            records = history(mode)
+            original = next(row for row in records if row["id"] == assistant_id)
+            tool = original["content"][0]["state"]
+            require(original["finish"] == "error" and original["error"] == {"type": "aborted", "message": "Step interrupted"} and
+                    tool["status"] == "error" and tool["error"] == {"type": "aborted", "message": "Tool execution interrupted: shell"},
+                    "An unretained shell should fail its original call and step")
+            restart = restart_notices(mode)
+            messages = json.dumps(requests[-1]["messages"])
+            require(len(restart) == 1 and restart[0]["text"] == RESTART_TEXT and
+                    restart[0]["description"] == "Continuing after restart" and len(requests) == 2 and
+                    RESTART_TEXT in messages and BACKGROUND_TOOL_PROMPT + mode in messages,
+                    "Recovery did not continue the original prompt exactly once")
+            require(records[-1]["type"] == "idle" and records[-1]["outcome"] == "succeeded" and
+                    not active_shells() and not call("GET", "/api/experimental/job")["data"],
+                    "Recovery did not settle successfully or reran the lost shell")
+        with listen(env, "unprepared-replay"):
+            wait(mode)
+            require(restart_notices(mode) == restart and len(requests) == 2,
+                    "A later boot repeated the settled execution")
+        report[scenario] = {"helper_and_shell_lost": True, "original_tool_aborted": True, "resumed_once": True,
+                            "next_idle_outcome": "succeeded", "later_boot_did_not_resume": True}
+
     held, released, summary, summary_released = (Event() for _ in range(4))
     try:
         with provider(held, released, summary, summary_released) as (config, requests, _):
             env = restart_environment(state / "home", workspace, daemon.settings, config, password)
+            settings = daemon.settings
             if managed:
                 # The stock managed listener runs the boot recovery sweep.
                 service_config = Path(env["XDG_CONFIG_HOME"]) / "opencode" / "service.json"
                 service_config.parent.mkdir(parents=True, exist_ok=True)
                 with os.fdopen(os.open(service_config, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
                     json.dump({"password": password}, stream)
-                report["daemon"]["arguments"] = [*daemon.settings["arguments"], "--service"]
+                report["daemon"]["arguments"] = [*settings["arguments"], "--service"]
+            elif foreground:
+                settings = {**settings, "arguments": [*settings["arguments"], "--resume-interrupted"]}
+                report["managed_foreground_arguments"] = settings["arguments"]
 
-            def listen(environment, name):
-                return restart_server(daemon.binary, daemon.settings, port, workspace, environment, password,
+            def listen(environment, name, target=port):
+                return restart_server(daemon.binary, settings, target, workspace, environment, password,
                                       state / (name + ".log"), managed=managed)
 
             with listen(env, "before") as old:
@@ -208,16 +243,17 @@ def exercise(daemon, state, report, scenario):
                 jobs = call("GET", "/api/experimental/job?status=running")["data"]
                 expected = set() if foreground else {row["id"] for row in shells.values()}
                 require({row["id"] for row in jobs} == expected, "Unexpected running jobs before handoff")
-                if scenario == "crash":
+                if scenario in ("crash", "foreground-unprepared"):
                     if not managed:
                         # A separate Go listener can open the shared database while the owner is live.
                         other = available_port()
-                        with restart_server(daemon.binary, daemon.settings, other, workspace, env, password,
-                                            state / "observer.log"):
+                        before = len(requests)
+                        with listen(env, "observer", other):
                             for mode in shells:
                                 require(not call("GET", f"/api/session/{session(mode)}/inbox", target=other)["data"],
-                                        "A second listener recovered a live owner's shell")
-                        report["live_owner_preserved"] = True
+                                        "A second listener recovered a live owner's execution or shell")
+                            require(len(requests) == before, "A second listener started a model turn")
+                        report["live_execution_owner_preserved" if foreground else "live_owner_preserved"] = True
                     crash_server(old, port)
                 else:
                     handoff = call("POST", HANDOFF)["handoff"]
@@ -227,6 +263,9 @@ def exercise(daemon, state, report, scenario):
 
             if scenario == "crash":
                 verify_crash(listen, env, requests)
+                return
+            if scenario == "foreground-unprepared":
+                verify_unprepared(listen, env, original["id"], requests)
                 return
             if foreground:
                 verify_foreground(listen, env, handoff, original["id"], requests)
@@ -295,7 +334,7 @@ def main():
             state.mkdir()
             report[label] = daemon.evidence()
             try:
-                for scenario in ("handoff", "crash", "foreground", "foreground-crash", "foreground-offline"):
+                for scenario in ("handoff", "crash", "foreground", "foreground-crash", "foreground-offline", "foreground-unprepared"):
                     exercise(daemon, state / scenario, report[label], scenario)
             except (OSError, RuntimeError, ValueError, KeyError) as error:
                 failures.append(f"{label}: {error}")
