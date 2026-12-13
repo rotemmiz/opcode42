@@ -26,12 +26,13 @@ type V2PluginPrompt func(context.Context, string, json.RawMessage, json.RawMessa
 
 // V2PluginCallbacks binds a worker to the services in its owning location.
 type V2PluginCallbacks struct {
-	Prompt            V2PluginPrompt
-	Ready             func()
-	ReadSkills        func() (any, error)
-	SkillsChanged     func()
-	ReadReferences    func() any
-	ReferencesChanged func()
+	Prompt             V2PluginPrompt
+	Ready              func()
+	IntegrationChanged func()
+	ReadSkills         func() (any, error)
+	SkillsChanged      func()
+	ReadReferences     func() any
+	ReferencesChanged  func()
 }
 
 // V2Host owns the lazily started native plugin workers.
@@ -68,6 +69,7 @@ type V2Plugin struct {
 	vcsInit         bool
 	referenceEditor bool
 	skills          atomic.Bool
+	integrations    atomic.Bool
 	peer            *conn
 	process         *os.Process
 	done            <-chan struct{}
@@ -268,6 +270,7 @@ func v2PluginSpecs(entries []config.Entry, directory string) []v2PluginSpec {
 }
 
 func (host *V2Host) activate(directory string, scope *v2PluginScope) {
+	var replacedIntegrations bool
 	for {
 		host.mu.Lock()
 		if host.scopes[directory] != scope {
@@ -282,6 +285,7 @@ func (host *V2Host) activate(directory string, scope *v2PluginScope) {
 				retained = append(retained, worker)
 			} else {
 				retired = append(retired, worker)
+				replacedIntegrations = replacedIntegrations || worker.EditsIntegrations()
 			}
 		}
 		scope.plugins = retained
@@ -308,8 +312,14 @@ func (host *V2Host) activate(directory string, scope *v2PluginScope) {
 		}
 		host.mu.Unlock()
 		if settled {
-			if !evicted && scope.hooks.Ready != nil {
-				scope.hooks.Ready()
+			if !evicted {
+				if scope.hooks.Ready != nil {
+					scope.hooks.Ready()
+				}
+				if scope.hooks.IntegrationChanged != nil &&
+					(replacedIntegrations || slices.ContainsFunc(workers, (*V2Plugin).EditsIntegrations)) {
+					scope.hooks.IntegrationChanged()
+				}
 			}
 			return
 		}
@@ -396,6 +406,16 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 				callbacks.SkillsChanged()
 			}
 			return nil, nil
+		case "integration.changed":
+			var active bool
+			if err := json.Unmarshal(params, &active); err != nil {
+				return nil, err
+			}
+			plugin.integrations.Store(active)
+			if callbacks.IntegrationChanged != nil {
+				callbacks.IntegrationChanged()
+			}
+			return nil, nil
 		case "reference.list":
 			if callbacks.ReadReferences != nil {
 				return callbacks.ReadReferences(), nil
@@ -429,12 +449,13 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 	activation, err := plugin.peer.call(ctx, "activate", map[string]any{"directory": spec.target, "options": json.RawMessage(spec.options)})
 	if err == nil {
 		var result struct {
-			ID              string                     `json:"pluginID"`
-			Methods         map[string]json.RawMessage `json:"methods"`
-			Worktrees       []string                   `json:"worktrees"`
-			VCSInit         bool                       `json:"vcsInit"`
-			ReferenceEditor bool                       `json:"referenceEditor"`
-			SkillTransforms bool                       `json:"skillTransforms"`
+			ID                    string                     `json:"pluginID"`
+			Methods               map[string]json.RawMessage `json:"methods"`
+			Worktrees             []string                   `json:"worktrees"`
+			VCSInit               bool                       `json:"vcsInit"`
+			ReferenceEditor       bool                       `json:"referenceEditor"`
+			SkillTransforms       bool                       `json:"skillTransforms"`
+			IntegrationTransforms bool                       `json:"integrationTransforms"`
 		}
 		err = json.Unmarshal(activation, &result)
 		if err == nil && result.ID == "" {
@@ -445,6 +466,7 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 			plugin.worktrees = result.Worktrees
 			plugin.vcsInit = result.VCSInit
 			plugin.referenceEditor = result.ReferenceEditor
+			plugin.integrations.Store(result.IntegrationTransforms)
 			if result.SkillTransforms {
 				plugin.skills.Store(true)
 			}
@@ -527,6 +549,11 @@ func (plugin *V2Plugin) InitializeVCS(ctx context.Context, provider string, scop
 	}
 	err = json.Unmarshal(raw, &result)
 	return result.Registered, result.Initialized, err
+}
+
+// EditsIntegrations reports whether a live worker has integration transforms.
+func (plugin *V2Plugin) EditsIntegrations() bool {
+	return plugin.integrations.Load() && plugin.running()
 }
 
 // ApplySkills replays the worker's transforms over the current catalog.

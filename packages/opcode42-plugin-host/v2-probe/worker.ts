@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { Console } from "node:console"
 import { createInterface } from "node:readline"
+import type { Plugin } from "@opencode/plugin"
 import { Host } from "@opencode/plugin/host"
 import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 
@@ -52,6 +53,15 @@ type ReferenceEditor = {
   list: () => readonly (readonly [string, ReferenceSource])[]
   get: (name: string) => ReferenceSource | undefined
 }
+type IntegrationTransform = Parameters<Plugin.Context["integration"]["transform"]>[0]
+type IntegrationEditor = Parameters<IntegrationTransform>[0]
+type IntegrationMethod = Parameters<IntegrationEditor["method"]["remove"]>[1]
+type IntegrationEntry = NonNullable<ReturnType<IntegrationEditor["get"]>> & { methods: IntegrationMethod[] }
+
+function sameIntegrationMethod(a: IntegrationMethod, b: IntegrationMethod) {
+  return a.type === b.type && (!("id" in a) || !("id" in b) || a.id === b.id)
+}
+
 let nextID = 0
 let cleanup: (() => unknown) | undefined
 let pluginID: string | undefined
@@ -106,6 +116,7 @@ async function activate(params: { directory: string; name?: string; options: unk
   const operation = (name: string) => (...args: unknown[]) => callback(name, { pluginID: plugin.id, args })
   type SessionHook = { execute: (event: object) => unknown; providerID?: string }
   const sessionHooks = new Map<string, SessionHook[]>()
+  const integrationTransforms = new Set<{ apply: IntegrationTransform }>()
   const skillTransforms = new Set<{ apply: (editor: SkillEditor) => void }>()
   const vcsTransforms = new Set<{ apply: (editor: VcsEditor) => void }>()
   const referenceTransforms = new Set<{ apply: (editor: ReferenceEditor) => void }>()
@@ -115,6 +126,44 @@ async function activate(params: { directory: string; name?: string; options: unk
   const referenceChanged = async () => {
     if (pluginID) await callback("reference.changed", null)
   }
+  handlers.set("integration.apply", (input: IntegrationEntry[]) => {
+    const entries = new Map(input.map((entry) => [entry.id, entry]))
+    const ensure = (id: string): IntegrationEntry => {
+      let entry = entries.get(id)
+      if (!entry) {
+        entry = { id, name: id, methods: [] }
+        entries.set(id, entry)
+      }
+      return entry
+    }
+    const editor: IntegrationEditor = {
+      list: () => [...entries.values()],
+      get: (id) => entries.get(id),
+      update: (id, apply) => {
+        const entry = ensure(id)
+        apply(entry)
+        entry.id = id
+      },
+      remove: (id) => { entries.delete(id) },
+      method: {
+        list: (id) => entries.get(id)?.methods ?? [],
+        update: ({ integrationID, method }) => {
+          const methods = ensure(integrationID).methods
+          const index = methods.findIndex((candidate) => sameIntegrationMethod(candidate, method))
+          if (index === -1) methods.push(method)
+          else methods[index] = method
+        },
+        remove: (id, method) => {
+          const methods = entries.get(id)?.methods
+          if (!methods) return
+          const index = methods.findIndex((candidate) => sameIntegrationMethod(candidate, method))
+          if (index !== -1) methods.splice(index, 1)
+        },
+      },
+    }
+    for (const { apply } of integrationTransforms) apply(editor)
+    return [...entries.values()]
+  })
   handlers.set("reference.apply", (input: NamedReference[] | null) => {
     const sources = new Map((input ?? []).map(({ name, source }) => [name, source]))
     const editor: ReferenceEditor = {
@@ -158,6 +207,22 @@ async function activate(params: { directory: string; name?: string; options: unk
   try {
     cleanup = await plugin.setup({
       options: params.options,
+      integration: {
+        async transform(apply: IntegrationTransform) {
+          const registration = { apply }
+          integrationTransforms.add(registration)
+          if (pluginID) await callback("integration.changed", true)
+          return {
+            async dispose() {
+              if (integrationTransforms.delete(registration) && pluginID)
+                await callback("integration.changed", integrationTransforms.size > 0)
+            },
+          }
+        },
+        async reload() {
+          if (pluginID) await callback("integration.changed", integrationTransforms.size > 0)
+        },
+      },
       reference: {
         list: () => callback("reference.list", null),
         async transform(apply: (editor: ReferenceEditor) => void) {
@@ -264,7 +329,8 @@ async function activate(params: { directory: string; name?: string; options: unk
     })
     pluginID = plugin.id
     return { pluginID, server, methods, worktrees, vcsInit: true, referenceEditor: true,
-             skillTransforms: skillTransforms.size > 0, metrics: metrics() }
+             skillTransforms: skillTransforms.size > 0, integrationTransforms: integrationTransforms.size > 0,
+             metrics: metrics() }
   } catch (error) {
     handlers.clear()
     throw error

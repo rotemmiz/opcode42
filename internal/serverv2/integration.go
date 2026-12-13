@@ -1,6 +1,7 @@
 package serverv2
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,6 +17,7 @@ type integrationRoutes struct {
 	cwd         string
 	provider    *v2provider.Resolver
 	credentials *credentialRoutes
+	plugins     *pluginRoutes
 }
 
 type integrationConnection struct {
@@ -65,7 +67,11 @@ func (routes integrationRoutes) read(w http.ResponseWriter, r *http.Request, one
 		writeUnexpected(w, r, err)
 		return
 	}
-	entries := routes.provider.Integrations(r.Context(), config.MergeDocuments(documents))
+	entries, err := routes.entries(r.Context(), directory, documents)
+	if err != nil {
+		writeUnexpected(w, r, err)
+		return
+	}
 	entry, found := entries[requested]
 	if one && !found {
 		writeCatalogNotFound(w, "integration", requested)
@@ -113,23 +119,8 @@ func (routes integrationRoutes) connect(kind, schema string) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		documents, err := config.LoadV2Documents(directory)
-		if err != nil {
-			writeUnexpected(w, r, err)
-			return
-		}
-		permissions, err := loadPermissionConfig(documents)
-		if err != nil {
-			writeUnexpected(w, r, err)
-			return
-		}
-		if permissionRuleEffect(permissions.policies, "integration.connect", id) == permissionDeny {
-			writeIntegrationPolicyDenied(w, id)
-			return
-		}
-		entry, found := routes.provider.Integrations(r.Context(), config.MergeDocuments(documents))[id]
-		if !found {
-			writeCatalogNotFound(w, "integration", id)
+		entry, ok := routes.connectable(w, r, directory, id)
+		if !ok {
 			return
 		}
 		method := slices.IndexFunc(entry.Methods, func(method v2provider.IntegrationMethod) bool {
@@ -156,34 +147,101 @@ func (routes integrationRoutes) connect(kind, schema string) http.HandlerFunc {
 		if len(payload.Answer) != 0 {
 			value["metadata"] = payload.Answer
 		}
-		routes.save(w, r, entry, value, payload.Label)
+		if err := routes.save(r.Context(), entry, value, payload.Label); err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-func (routes integrationRoutes) save(w http.ResponseWriter, r *http.Request, integration v2provider.Integration,
-	value map[string]any, label *string,
-) {
-	data, err := json.Marshal(value)
+func (routes integrationRoutes) entries(ctx context.Context, directory string, documents []map[string]any) (map[string]v2provider.Integration, error) {
+	workers, err := routes.plugins.load(ctx, directory)
+	if err != nil {
+		return nil, err
+	}
+	entries := routes.provider.Integrations(ctx, config.MergeDocuments(documents))
+	for _, worker := range workers {
+		if !worker.EditsIntegrations() {
+			continue
+		}
+		raw, err := worker.Call(ctx, "integration.apply", v2provider.OrderedIntegrations(entries))
+		if err != nil {
+			return nil, err
+		}
+		var rows []v2provider.Integration
+		if err := json.Unmarshal(raw, &rows); err != nil {
+			return nil, err
+		}
+		clear(entries)
+		for _, row := range rows {
+			entries[row.ID] = row
+		}
+	}
+	return entries, nil
+}
+
+func (routes integrationRoutes) connectable(w http.ResponseWriter, r *http.Request, directory, id string) (v2provider.Integration, bool) {
+	documents, err := config.LoadV2Documents(directory)
 	if err != nil {
 		writeUnexpected(w, r, err)
-		return
+		return v2provider.Integration{}, false
 	}
-	ctx := r.Context()
+	permissions, err := loadPermissionConfig(documents)
+	if err != nil {
+		writeUnexpected(w, r, err)
+		return v2provider.Integration{}, false
+	}
+	if permissionRuleEffect(permissions.policies, "integration.connect", id) == permissionDeny {
+		writeIntegrationPolicyDenied(w, id)
+		return v2provider.Integration{}, false
+	}
+	return routes.find(w, r, directory, id, documents)
+}
+
+func (routes integrationRoutes) find(w http.ResponseWriter, r *http.Request, directory, id string, documents []map[string]any) (v2provider.Integration, bool) {
+	var err error
+	if documents == nil {
+		documents, err = config.LoadV2Documents(directory)
+		if err != nil {
+			writeUnexpected(w, r, err)
+			return v2provider.Integration{}, false
+		}
+	}
+	entries, err := routes.entries(r.Context(), directory, documents)
+	if err != nil {
+		writeUnexpected(w, r, err)
+		return v2provider.Integration{}, false
+	}
+	entry, found := entries[id]
+	if !found {
+		writeCatalogNotFound(w, "integration", id)
+	}
+	return entry, found
+}
+
+func (routes integrationRoutes) save(ctx context.Context, integration v2provider.Integration, value any, label *string) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
 	routes.credentials.mu.Lock()
 	defer routes.credentials.mu.Unlock()
 	entry := credential.Entry{ID: credential.NewID(), IntegrationID: integration.ID, Value: data}
 	if label == nil {
 		saved, err := routes.credentials.store.Connections(ctx)
 		if err != nil {
-			writeUnexpected(w, r, err)
-			return
+			return err
 		}
 		entry.Label = availableConnectionLabel(integration.Name, saved[integration.ID])
 	} else {
 		entry.Label = *label
 	}
 	_, change, err := routes.credentials.store.Create(ctx, entry, true)
-	routes.credentials.finish(w, r, change, err)
+	if err == nil {
+		routes.credentials.publish(change)
+	}
+	return err
 }
 
 func availableConnectionLabel(name string, connections []credential.Connection) string {

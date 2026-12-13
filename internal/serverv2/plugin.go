@@ -85,7 +85,8 @@ func (routes *pluginRoutes) snapshot(directory string) ([]*pluginbridge.V2Plugin
 
 func (routes *pluginRoutes) callbacks(directory string) pluginbridge.V2PluginCallbacks {
 	return pluginbridge.V2PluginCallbacks{
-		Prompt: routes.inbox.pluginPrompt,
+		Prompt:             routes.inbox.pluginPrompt,
+		IntegrationChanged: func() { routes.events.publishVolatile("integration.updated", directory, struct{}{}) },
 		Ready: func() {
 			routes.events.publishVolatile("plugin.updated", directory, struct{}{})
 			routes.config.changed()
