@@ -2313,6 +2313,51 @@
       "additionalProperties": false,
       "$comment": "messageID,files"
     },
+    "projectUpdate": {
+      "type": "object",
+      "properties": {
+        "canonical": {
+          "$ref": "#/$defs/AbsolutePath"
+        },
+        "name": {
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/$defs/Project.Icon"
+        },
+        "commands": {
+          "$ref": "#/$defs/Project.Commands"
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "canonical,name,icon,commands"
+    },
+    "Project.Icon": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "override": {
+          "type": "string"
+        },
+        "color": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "url,override,color"
+    },
+    "Project.Commands": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "start"
+    },
     "worktreeCreate": {
       "$ref": "#/$defs/Worktree.CreateInput"
     },

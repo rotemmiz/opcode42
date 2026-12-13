@@ -83,6 +83,7 @@ def generate():
     include("synthetic", request("/api/session/{sessionID}/synthetic"))
     include("sessionSkill", request("/api/experimental/session/{sessionID}/skill"))
     include("revertStage", request("/api/session/{sessionID}/revert/stage"))
+    include("projectUpdate", request("/api/project/{projectID}", "patch"))
     include("worktreeCreate", request("/api/worktree"))
     include("worktreeRemove", request("/api/worktree", "delete"))
     include("worktreeRefresh", request("/api/worktree/refresh"))

@@ -27,12 +27,25 @@ type Discovered struct {
 
 // Info is a native V2 catalog entry.
 type Info struct {
-	ID        string   `json:"id"`
-	Canonical string   `json:"canonical"`
-	VCS       *string  `json:"vcs,omitempty"`
-	Name      *string  `json:"name,omitempty"`
-	Time      Time     `json:"time"`
-	Sandboxes []string `json:"sandboxes"`
+	ID        string    `json:"id"`
+	Canonical string    `json:"canonical"`
+	VCS       *string   `json:"vcs,omitempty"`
+	Name      *string   `json:"name,omitempty"`
+	Icon      *Icon     `json:"icon,omitempty"`
+	Commands  *Commands `json:"commands,omitempty"`
+	Time      Time      `json:"time"`
+	Sandboxes []string  `json:"sandboxes"`
+}
+
+// Icon contains user-selected project appearance.
+type Icon struct {
+	Override *string `json:"override,omitempty"`
+	Color    *string `json:"color,omitempty"`
+}
+
+// Commands contains the scripts configured for a project.
+type Commands struct {
+	Start *string `json:"start,omitempty"`
 }
 
 // Time holds milliseconds since the Unix epoch.
@@ -195,8 +208,10 @@ func recordCheckout(ctx context.Context, tx *sql.Tx, id, directory, strategy str
 
 const selectProjects = `
 	SELECT p.id, c.canonical, c.vcs, p.name,
-	       c.time_created, c.time_updated, c.time_active, c.time_archived, c.sandboxes
-	FROM project_catalog AS c JOIN project AS p ON p.id = c.project_id`
+	       c.time_created, c.time_updated, c.time_active, c.time_archived, c.sandboxes,
+	       s.icon_override, s.icon_color, s.start_command
+	FROM project_catalog AS c JOIN project AS p ON p.id = c.project_id
+	LEFT JOIN project_settings AS s ON s.project_id = c.project_id`
 
 // List returns the persisted V2 projects, most recently active first.
 func (c *Catalog) List(ctx context.Context, includeArchived bool) ([]Info, error) {
@@ -225,10 +240,19 @@ func (c *Catalog) List(ctx context.Context, includeArchived bool) ([]Info, error
 
 func scanInfo(row interface{ Scan(...any) error }) (Info, error) {
 	var info Info
+	var icon Icon
+	var commands Commands
 	var sandboxes []byte
 	if err := row.Scan(&info.ID, &info.Canonical, &info.VCS, &info.Name,
-		&info.Time.Created, &info.Time.Updated, &info.Time.Active, &info.Time.Archived, &sandboxes); err != nil {
+		&info.Time.Created, &info.Time.Updated, &info.Time.Active, &info.Time.Archived, &sandboxes,
+		&icon.Override, &icon.Color, &commands.Start); err != nil {
 		return Info{}, err
+	}
+	if icon.Override != nil || icon.Color != nil {
+		info.Icon = &icon
+	}
+	if commands.Start != nil {
+		info.Commands = &commands
 	}
 	if err := json.Unmarshal(sandboxes, &info.Sandboxes); err != nil {
 		return Info{}, fmt.Errorf("read project %q sandboxes: %w", info.ID, err)
