@@ -24,6 +24,7 @@ type configRoutes struct {
 	runtime *nativeMCP
 	plugins *pluginRoutes
 	puller  *resource.V2SkillPuller
+	repos   *resource.ReferenceCache
 	pulls   sync.WaitGroup
 
 	writer  sync.Mutex
@@ -43,6 +44,7 @@ type configLocation struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	entries      atomic.Pointer[[]config.Entry]
+	references   atomic.Pointer[referenceSnapshot]
 	skills       atomic.Pointer[skillSnapshot]
 	skillLayers  *skillLayers
 	pluginReady  <-chan struct{}
@@ -66,6 +68,7 @@ func newConfigRoutes(cwd, version string, runtime *nativeMCP) *configRoutes {
 	return &configRoutes{
 		cwd: cwd, version: version, runtime: runtime, scopes: make(map[string]*configLocation),
 		puller: resource.NewV2SkillPuller(runtime.ctx),
+		repos:  resource.NewReferenceCache(runtime.ctx),
 		inputs: make(map[configWatchInput]int), watches: make(map[string]int), changes: make(chan struct{}, 1), done: make(chan struct{}),
 	}
 }
@@ -175,6 +178,7 @@ func (routes *configRoutes) reload(directory string, scope *configLocation, refr
 	}
 	if refreshSkills {
 		routes.reloadSkills(directory, scope, entries)
+		routes.reloadReferences(directory, scope, entries)
 	}
 }
 
@@ -317,6 +321,8 @@ func (routes *configRoutes) watch() {
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
+	references := time.NewTicker(time.Hour)
+	defer references.Stop()
 	for {
 		select {
 		case <-routes.runtime.ctx.Done():
@@ -328,6 +334,8 @@ func (routes *configRoutes) watch() {
 			return
 		case <-routes.changes:
 			timer.Reset(100 * time.Millisecond)
+		case <-references.C:
+			routes.refreshReferenceLocations()
 		case <-timer.C:
 			routes.mu.Lock()
 			scopes := maps.Clone(routes.scopes)
