@@ -303,12 +303,16 @@ func earlierEpoch(reference float64, event *float64) *float64 {
 }
 
 func acceptJSON(w http.ResponseWriter, r *http.Request) bool {
+	return acceptBodyType(w, r, "application/json")
+}
+
+func acceptBodyType(w http.ResponseWriter, r *http.Request, expected string) bool {
 	contentType := r.Header.Get("Content-Type")
 	if contentType == "" {
-		return true
+		contentType = "application/json"
 	}
 	media, _, err := mime.ParseMediaType(contentType)
-	if err == nil && media == "application/json" {
+	if err == nil && media == expected {
 		return true
 	}
 	w.Header().Set("Content-Type", "text/plain")

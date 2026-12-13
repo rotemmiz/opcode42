@@ -186,6 +186,7 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/fs/find", files.find)
 	mux.Get("/api/fs/read", files.read)
 	mux.Get("/api/fs/read/*", files.read)
+	mux.Post("/api/experimental/fs/write", files.write)
 	terminals := newPTYRoutes(opts.Cwd, events)
 	terminals.cors = opts.CORS
 	terminals.stopping = opts.Stopping
