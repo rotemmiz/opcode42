@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rotemmiz/opcode42/internal/credential"
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 )
 
@@ -27,6 +28,10 @@ func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) (Inventory
 	if err != nil {
 		return Inventory{}, err
 	}
+	codex, err := r.codexConnection(ctx)
+	if err != nil {
+		return Inventory{}, err
+	}
 	ids := map[string]struct{}{}
 	for id := range metadata {
 		ids[id] = struct{}{}
@@ -37,12 +42,13 @@ func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) (Inventory
 	result := Inventory{Providers: []map[string]any{}, Models: []map[string]any{}}
 	preferred := parseModel(cfg["model"])
 	if preferred.provider == "" {
-		preferred = defaultConfiguredModel(configured, cfg)
+		preferred = defaultConfiguredModel(configured, cfg, codex != nil)
 	}
 	if preferred.provider == "" {
-		preferred = defaultCatalogModel(metadata, credentials, configured, cfg)
+		preferred = defaultCatalogModel(metadata, credentials, configured, cfg, codex != nil)
 	}
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		usingCodex := id == "openai" && codex != nil
 		entry := object(configured[id])
 		canonical := text(entry["canonical"])
 		provider := metadata[firstNonempty(canonical, id)]
@@ -50,14 +56,18 @@ func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) (Inventory
 			!providerConnected(id, provider, entry, credentials) {
 			continue
 		}
-		row := providerDefinition(id, configured, metadata, nil)
+		row := providerDefinition(id, configured, metadata, codex, nil)
 		pkg := firstNonempty(text(row["package"]), "@opencode/ai/providers/openai-compatible")
 		settings := object(row["settings"])
 		result.Providers = append(result.Providers, row)
 
 		models := object(entry["models"])
 		modelIDs := make(map[string]struct{}, len(provider.Models)+len(models))
-		for id := range provider.Models {
+		available := provider.Models
+		if usingCodex {
+			available = codexModels().models
+		}
+		for id := range available {
 			modelIDs[id] = struct{}{}
 		}
 		for id := range models {
@@ -65,10 +75,16 @@ func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) (Inventory
 		}
 		for _, modelID := range slices.Sorted(maps.Keys(modelIDs)) {
 			modelEntry := object(models[modelID])
-			if boolean(modelEntry["disabled"]) {
+			if boolean(modelEntry["disabled"]) || (usingCodex && !codexAllows(modelID, modelEntry)) {
 				continue
 			}
-			model := inventoryModel(id, pkg, modelID, provider, settings, modelEntry)
+			if usingCodex {
+				modelEntry = codexModelEntry(modelID, modelEntry)
+			}
+			model := inventoryModel(id, pkg, modelID, provider, settings, modelEntry, usingCodex)
+			if usingCodex {
+				model["headers"] = mergeProviderHeaders(object(row["headers"]), object(model["headers"]))
+			}
 			result.Models = append(result.Models, model)
 			if id == preferred.provider && modelID == preferred.model {
 				result.Default = model
@@ -82,11 +98,20 @@ func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) (Inventory
 }
 
 // Provider returns the definition by ID even if it requires activation.
-func (r *Resolver) Provider(ctx context.Context, cfg map[string]any, id string) map[string]any {
-	return providerDefinition(id, providerConfigs(cfg), r.loadCatalog(ctx), nil)
+func (r *Resolver) Provider(ctx context.Context, cfg map[string]any, id string) (map[string]any, error) {
+	configured := providerConfigs(cfg)
+	var codex *credential.OAuthConnection
+	if id == "openai" || text(object(configured[id])["canonical"]) != "" {
+		var err error
+		codex, err = r.codexConnection(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return providerDefinition(id, configured, r.loadCatalog(ctx), codex, nil), nil
 }
 
-func providerDefinition(id string, configured map[string]any, metadata catalog.Catalog, seen map[string]bool) map[string]any {
+func providerDefinition(id string, configured map[string]any, metadata catalog.Catalog, codex *credential.OAuthConnection, seen map[string]bool) map[string]any {
 	if seen[id] {
 		return nil
 	}
@@ -105,6 +130,15 @@ func providerDefinition(id string, configured map[string]any, metadata catalog.C
 			row["settings"] = map[string]any{"baseURL": meta.API}
 		}
 	}
+	if id == "openai" && codex != nil {
+		headers := make(map[string]any)
+		for key, value := range codexHeaders(codex) {
+			headers[key] = value
+		}
+		row["headers"] = headers
+		settings := object(row["settings"])
+		settings["baseURL"] = codexBaseURL
+	}
 	if entry == nil {
 		return row
 	}
@@ -113,7 +147,7 @@ func providerDefinition(id string, configured map[string]any, metadata catalog.C
 			seen = make(map[string]bool)
 		}
 		seen[id] = true
-		if base := providerDefinition(canonical, configured, metadata, seen); base != nil {
+		if base := providerDefinition(canonical, configured, metadata, codex, seen); base != nil {
 			// Canonical definitions supply transport settings. The alias owns
 			// its public identity and may select its own integration.
 			for _, field := range []string{"name", "package", "settings", "headers", "body", "compatibility"} {
@@ -142,20 +176,29 @@ func providerDefinition(id string, configured map[string]any, metadata catalog.C
 	if body := mergeProviderObject(object(row["body"]), object(entry["body"])); body != nil {
 		row["body"] = body
 	}
-	if overlay := object(entry["headers"]); overlay != nil {
-		headers := make(map[string]any)
-		maps.Copy(headers, object(row["headers"]))
-		for _, key := range slices.Sorted(maps.Keys(overlay)) {
-			for original := range headers {
-				if strings.EqualFold(original, key) {
-					delete(headers, original)
-				}
-			}
-			headers[key] = overlay[key]
-		}
+	if headers := mergeProviderHeaders(object(row["headers"]), object(entry["headers"])); headers != nil {
 		row["headers"] = headers
 	}
 	return row
+}
+
+func mergeProviderHeaders(base, overlay map[string]any) map[string]any {
+	if overlay == nil {
+		return base
+	}
+	headers := maps.Clone(base)
+	if headers == nil {
+		headers = make(map[string]any, len(overlay))
+	}
+	for _, key := range slices.Sorted(maps.Keys(overlay)) {
+		for original := range headers {
+			if strings.EqualFold(original, key) {
+				delete(headers, original)
+			}
+		}
+		headers[key] = overlay[key]
+	}
+	return headers
 }
 
 func mergeProviderObject(base, overlay map[string]any) map[string]any {
@@ -216,11 +259,18 @@ func providerConnected(id string, provider catalog.Provider, entry map[string]an
 	return entry != nil || firstEnv(provider.Env) != "" || credentials[providerIntegrationID(id, entry)]
 }
 
-func inventoryModel(providerID, pkg, alias string, provider catalog.Provider, settings, entry map[string]any) map[string]any {
+func inventoryModel(providerID, pkg, alias string, provider catalog.Provider, settings, entry map[string]any, usingCodex bool) map[string]any {
 	modelID := firstNonempty(text(entry["modelID"]), text(entry["id"]), alias)
 	model, ok := provider.Models[alias]
 	if !ok {
 		model = provider.Models[modelID]
+	}
+	if usingCodex {
+		if pinned, ok := codexModels().models[alias]; ok {
+			model = pinned
+		}
+		model = codexLimit(model, modelID)
+		model.Cost = nil
 	}
 	model = withModelConfig(model, alias, entry)
 	input, output := []string{"text"}, []string{"text"}

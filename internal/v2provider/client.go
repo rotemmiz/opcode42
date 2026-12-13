@@ -1,9 +1,7 @@
 package v2provider
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"net/url"
 	"os"
 	"slices"
@@ -16,19 +14,17 @@ import (
 	"github.com/rotemmiz/opcode42/internal/engine/provider/openai"
 )
 
-func (r *Resolver) client(ctx context.Context, directory, providerID, canonical, wireModel, baseURL string, provider catalog.Provider, model catalog.Model,
-	entry, modelConfig, variant, request map[string]any,
-) (llm.Provider, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+func modelClient(providerID, canonical, wireModel, baseURL, explicitURL string, auth requestAuth,
+	provider catalog.Provider, model catalog.Model,
+	entry, modelConfig, variant, request, body map[string]any,
+) llm.Provider {
 	settings := object(entry["settings"])
 	options := object(entry["options"])
-	credential, err := r.requestCredential(ctx, directory, providerID, canonical, provider, entry)
-	if err != nil {
-		return nil, fmt.Errorf("resolve credentials for provider %q: %w", providerID, err)
-	}
 	headers := make(map[string]string)
+	usingCodex := providerID == "openai" && auth.Codex != nil
+	if usingCodex {
+		headers = codexHeaders(auth.Codex)
+	}
 	for _, scope := range []map[string]any{options, settings, entry, modelConfig, variant, request} {
 		for key, value := range object(scope["headers"]) {
 			if value, ok := value.(string); ok {
@@ -44,30 +40,46 @@ func (r *Resolver) client(ctx context.Context, directory, providerID, canonical,
 	if isAnthropic(canonical, providerPackage) {
 		baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
 		opts := anthropic.Options{
-			BaseURL: baseURL, APIKey: credential.APIKey, Model: wireModel, Headers: headers, Capability: capability,
+			BaseURL: baseURL, APIKey: auth.APIKey, Model: wireModel, Headers: headers, Capability: capability,
 			RequireFinish: true, EncodePDF: true,
 		}
-		if credential.OAuth {
+		if auth.OAuth {
 			opts.APIKey = ""
 			delete(headers, "x-api-key")
-			headers["authorization"] = "Bearer " + credential.APIKey
+			headers["authorization"] = "Bearer " + auth.APIKey
 		}
-		return anthropic.New(opts), nil
+		return anthropic.New(opts)
 	}
-	if credential.OAuth {
+	if auth.OAuth {
 		delete(headers, "authorization")
 	}
 	opts := openai.Options{
-		BaseURL: baseURL, APIKey: credential.APIKey, Model: wireModel, Headers: headers, Capability: capability,
+		BaseURL: baseURL, APIKey: auth.APIKey, Model: wireModel, Headers: headers, Capability: capability,
 		RequireFinish: true, EncodePDF: true,
+		Encoding: firstNonempty(text(settings["encoding"]), text(options["encoding"])),
+	}
+	if usingCodex {
+		if opts.Encoding == "" && explicitURL == "" {
+			opts.Encoding = "zstd"
+		}
+		opts.ServiceTier = text(body["service_tier"])
+		reasoning := object(body["reasoning"])
+		opts.ReasoningEffort = firstNonempty(
+			text(reasoning["effort"]), text(object(variant["settings"])["reasoningEffort"]),
+			text(object(modelConfig["settings"])["reasoningEffort"]), text(settings["reasoningEffort"]),
+		)
+		if opts.ReasoningEffort != "" {
+			opts.ReasoningSummary = firstNonempty(text(reasoning["summary"]), text(object(variant["settings"])["reasoningSummary"]), "auto")
+		}
+		return openai.NewResponses(opts, providerID)
 	}
 	switch providerPackage {
 	case "@opencode/ai/providers/openai", "@opencode/ai/providers/openai/responses":
-		return openai.NewResponses(opts, providerID), nil
+		return openai.NewResponses(opts, providerID)
 	case "@opencode/ai/providers/xai":
-		return openai.NewEndpointResponses(opts, providerID), nil
+		return openai.NewEndpointResponses(opts, providerID)
 	}
-	return openai.New(opts), nil
+	return openai.New(opts)
 }
 
 // ValidBaseURL checks the API root accepted for a configured model or request hook.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
 	"github.com/rotemmiz/opcode42/internal/session"
@@ -28,18 +29,36 @@ func (runtime *promptRuntime) prepareModelRequest(ctx context.Context, row sessi
 	return runtime.applyModelRequestHook(ctx, hooks, row, kind, selected, request)
 }
 
+func sessionAffinity(row session.ReadRow) string {
+	if row.ParentID != "" {
+		return row.ParentID
+	}
+	if row.Native != nil && row.Native.Fork != nil {
+		return row.Native.Fork.SessionID
+	}
+	return row.ID
+}
+
 func (runtime *promptRuntime) applyModelRequestHook(ctx context.Context, hooks sessionHooks, row session.ReadRow, kind string,
 	selected v2provider.Selection, request *llm.Request) error {
 	const method = "session.hook.model.request"
+	if selected.Codex {
+		if request.Headers == nil {
+			request.Headers = make(map[string]string, 2)
+		}
+		for key := range request.Headers {
+			if strings.EqualFold(key, "originator") || strings.EqualFold(key, "session-id") {
+				delete(request.Headers, key)
+			}
+		}
+		request.Headers["originator"] = "opencode"
+		request.Headers["session-id"] = sessionAffinity(row)
+		request.MaxOutputTokens = 0
+	}
 	if !hooks.has(method) {
 		return nil
 	}
-	affinity := row.ID
-	if row.ParentID != "" {
-		affinity = row.ParentID
-	} else if row.Native != nil && row.Native.Fork != nil {
-		affinity = row.Native.Fork.SessionID
-	}
+	affinity := sessionAffinity(row)
 	headers := map[string]string{
 		"x-opencode-session-id": row.ID, "x-opencode-project": row.ProjectID,
 		"x-session-affinity": affinity, "X-Session-Id": affinity, "x-opencode-session": affinity,

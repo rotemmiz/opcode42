@@ -55,6 +55,7 @@ type Selection struct {
 	NativeCompaction bool
 	CacheTTL         string
 	RequestScoped    bool
+	Codex            bool
 }
 
 // ModelResolveHook may replace the catalog model or variant for one request.
@@ -104,9 +105,16 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 	}
 
 	providers := providerConfigs(cfg)
+	var codex *credential.OAuthConnection
+	if ref.provider == "" || ref.provider == "openai" {
+		codex, err = r.codexConnection(ctx)
+		if err != nil {
+			return Selection{}, err
+		}
+	}
 	var cat catalog.Catalog
 	if ref.provider == "" {
-		ref = defaultConfiguredModel(providers, cfg)
+		ref = defaultConfiguredModel(providers, cfg, codex != nil)
 		ref.variant = variant
 	}
 	entry := object(providers[ref.provider])
@@ -119,7 +127,7 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 		if err != nil {
 			return Selection{}, err
 		}
-		ref = defaultCatalogModel(cat, active, providers, cfg)
+		ref = defaultCatalogModel(cat, active, providers, cfg, codex != nil)
 		ref.variant = variant
 		entry = object(providers[ref.provider])
 		modelConfig = object(object(entry["models"])[ref.model])
@@ -136,9 +144,17 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 
 	canonical := firstNonempty(text(entry["canonical"]), ref.provider)
 	providerMeta := cat[canonical]
+	catalogProvider := providerMeta
+	usingCodex := ref.provider == "openai" && codex != nil
+	if usingCodex {
+		catalogProvider.Models = codexModels().models
+		if !codexAllows(ref.model, modelConfig) {
+			return Selection{}, modelUnavailable(ref)
+		}
+	}
 	original := ref
 	if hook != nil {
-		if !knownChatModel(modelConfig, providerMeta, ref.model) {
+		if !knownChatModel(modelConfig, catalogProvider, ref.model) {
 			return Selection{}, modelUnavailable(ref)
 		}
 		selected, err := hook(agent.Name, ref.sessionRef())
@@ -154,18 +170,35 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 		}
 		if ref.model != original.model {
 			modelConfig = object(object(entry["models"])[ref.model])
-			if modelConfig == nil && cat == nil {
+			if !usingCodex && modelConfig == nil && cat == nil {
 				providerMeta = r.loadCatalog(ctx)[canonical]
+				catalogProvider = providerMeta
 			}
-			if !knownChatModel(modelConfig, providerMeta, ref.model) {
+			if (usingCodex && !codexAllows(ref.model, modelConfig)) ||
+				!knownChatModel(modelConfig, catalogProvider, ref.model) {
 				return Selection{}, modelUnavailable(ref)
 			}
 		}
+	}
+	auth, err := r.requestCredential(ctx, directory, ref.provider, canonical, providerMeta, entry)
+	if err != nil {
+		return Selection{}, fmt.Errorf("resolve credentials for provider %q: %w", ref.provider, err)
+	}
+	usingCodex = ref.provider == "openai" && auth.Codex != nil
+	if usingCodex {
+		modelConfig = codexModelEntry(ref.model, modelConfig)
 	}
 	wireModel := firstNonempty(text(modelConfig["modelID"]), text(modelConfig["id"]), ref.model)
 	modelMeta, ok := providerMeta.Models[ref.model]
 	if !ok {
 		modelMeta = providerMeta.Models[wireModel]
+	}
+	if usingCodex {
+		if pinned, found := codexModels().models[ref.model]; found {
+			modelMeta = pinned
+		}
+		modelMeta = codexLimit(modelMeta, wireModel)
+		modelMeta.Cost = nil
 	}
 	modelMeta = withModelConfig(modelMeta, ref.model, modelConfig)
 	variantConfig := findVariant(modelConfig["variants"], ref.variant)
@@ -173,17 +206,16 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 		return Selection{}, ModelRouteError(fmt.Sprintf("Variant unavailable for %s/%s: %s", ref.provider, ref.model, ref.variant))
 	}
 	request := object(agentConfig["request"])
-	baseURL := firstNonempty(os.Getenv("OPCODE_PROVIDER_BASE_URL"), configuredBaseURL(entry), providerMeta.API, builtinBaseURL(canonical))
+	explicitURL := firstNonempty(os.Getenv("OPCODE_PROVIDER_BASE_URL"), configuredBaseURL(entry))
+	baseURL := firstNonempty(explicitURL, providerMeta.API, builtinBaseURL(canonical))
+	if usingCodex {
+		baseURL = codexRequestURL(explicitURL)
+	}
 	if baseURL == "" {
 		return Selection{}, fmt.Errorf("no base URL for provider %q", ref.provider)
 	}
 	if !ValidBaseURL(baseURL) {
 		return Selection{}, fmt.Errorf("invalid base URL for provider %q", ref.provider)
-	}
-	client, err := r.client(ctx, directory, ref.provider, canonical, wireModel, baseURL, providerMeta, modelMeta,
-		entry, modelConfig, variantConfig, request)
-	if err != nil {
-		return Selection{}, err
 	}
 
 	system := resource.SystemInstructions(directory, cfg)
@@ -196,6 +228,8 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 		maps.Copy(body, object(entry["body"]))
 		compaction = firstNonempty(text(object(object(entry["settings"])["compaction"])["type"]), compaction)
 	}
+	client := modelClient(ref.provider, canonical, wireModel, baseURL, explicitURL, auth, providerMeta, modelMeta,
+		entry, modelConfig, variantConfig, request, body)
 	if compaction == "native" {
 		if _, ok := client.(llm.NativeCompactor); !ok {
 			route := "chat"
@@ -217,6 +251,7 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 		Compaction:       object(cfg["compaction"]),
 		NativeCompaction: compaction == "native",
 		RequestScoped:    hook != nil,
+		Codex:            usingCodex,
 		CacheTTL: firstNonempty(text(object(object(modelConfig["settings"])["cache"])["ttl"]),
 			text(object(object(entry["settings"])["cache"])["ttl"])),
 	}, nil
@@ -338,14 +373,18 @@ func providerEnabled(cfg map[string]any, provider string) bool {
 	return (enabled == nil || slices.Contains(enabled, provider)) && !slices.Contains(stringList(cfg["disabled_providers"]), provider)
 }
 
-func defaultConfiguredModel(providers, cfg map[string]any) modelRef {
+func defaultConfiguredModel(providers, cfg map[string]any, usingCodex bool) modelRef {
 	for _, providerID := range slices.Sorted(maps.Keys(providers)) {
 		if !providerEnabled(cfg, providerID) {
 			continue
 		}
 		models := object(object(providers[providerID])["models"])
 		for _, modelID := range slices.Sorted(maps.Keys(models)) {
-			if !boolean(object(models[modelID])["disabled"]) {
+			entry := object(models[modelID])
+			if usingCodex && providerID == "openai" && !codexAllows(modelID, entry) {
+				continue
+			}
+			if !boolean(entry["disabled"]) {
 				return modelRef{provider: providerID, model: modelID}
 			}
 		}
@@ -353,11 +392,17 @@ func defaultConfiguredModel(providers, cfg map[string]any) modelRef {
 	return modelRef{}
 }
 
-func defaultCatalogModel(cat catalog.Catalog, credentials map[string]bool, providers, cfg map[string]any) modelRef {
+func defaultCatalogModel(cat catalog.Catalog, credentials map[string]bool, providers, cfg map[string]any, usingCodex bool) modelRef {
 	for _, providerID := range slices.Sorted(maps.Keys(cat)) {
 		provider := cat[providerID]
 		entry := object(providers[providerID])
 		if !providerEnabled(cfg, providerID) || !providerConnected(providerID, provider, entry, credentials) {
+			continue
+		}
+		if usingCodex && providerID == "openai" {
+			if id := codexDefault(object(entry["models"])); id != "" {
+				return modelRef{provider: providerID, model: id}
+			}
 			continue
 		}
 		for _, modelID := range slices.Sorted(maps.Keys(provider.Models)) {

@@ -51,7 +51,11 @@ func (routes catalogRoutes) providers(w http.ResponseWriter, r *http.Request) {
 			writeCatalogNotFound(w, "provider", id)
 			return
 		}
-		item := routes.provider.Provider(r.Context(), config.MergeDocuments(documents), id)
+		item, err := routes.provider.Provider(r.Context(), config.MergeDocuments(documents), id)
+		if err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
 		if item == nil {
 			writeCatalogNotFound(w, "provider", id)
 			return

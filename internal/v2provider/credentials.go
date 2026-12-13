@@ -11,6 +11,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/credstore"
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 	"github.com/rotemmiz/opcode42/internal/engine/provider/credresolve"
+	"github.com/rotemmiz/opcode42/internal/oauth"
 )
 
 // OAuthRefresh updates a selected OAuth value, or returns nil if it was removed during refresh.
@@ -19,6 +20,11 @@ type OAuthRefresh func(context.Context, string, credential.Entry) (json.RawMessa
 // WithOAuthRefresh attaches native integration callbacks before serving model requests.
 func (r *Resolver) WithOAuthRefresh(refresh OAuthRefresh) {
 	r.refreshOAuth = refresh
+}
+
+type requestAuth struct {
+	credresolve.Credential
+	Codex *credential.OAuthConnection
 }
 
 func providerIntegrationID(providerID string, entry map[string]any) string {
@@ -49,18 +55,18 @@ func (r *Resolver) connectedCredentials(ctx context.Context) (map[string]bool, e
 
 func (r *Resolver) requestCredential(ctx context.Context, directory, providerID, canonical string, provider catalog.Provider,
 	entry map[string]any,
-) (credresolve.Credential, error) {
+) (requestAuth, error) {
 	integration := providerIntegrationID(providerID, entry)
 	if r.credentials != nil {
 		current, err := r.selectedCredential(ctx, directory, integration)
 		if err != nil {
-			return credresolve.Credential{}, err
+			return requestAuth{}, err
 		}
 		if current != nil {
 			return *current, nil
 		}
 		if value := firstEnv(integrationEnvironment(integration, entry, provider.Env)); value != "" {
-			return credresolve.Credential{APIKey: value}, nil
+			return requestAuth{Credential: credresolve.Credential{APIKey: value}}, nil
 		}
 	}
 	settings, options := object(entry["settings"]), object(entry["options"])
@@ -70,17 +76,19 @@ func (r *Resolver) requestCredential(ctx context.Context, directory, providerID,
 	}
 	apiKey := firstNonempty(text(settings["apiKey"]), text(options["apiKey"]), storedAPIKey(r.legacyCredentials(), providerID),
 		legacyEnv, os.Getenv("OPCODE_PROVIDER_API_KEY"))
-	return credresolve.Resolve(ctx, r.oauth, providerID, apiKey)
+	auth, err := credresolve.Resolve(ctx, r.oauth, providerID, apiKey)
+	return requestAuth{Credential: auth}, err
 }
 
-func (r *Resolver) selectedCredential(ctx context.Context, directory, integration string) (*credresolve.Credential, error) {
+func (r *Resolver) selectedCredential(ctx context.Context, directory, integration string) (*requestAuth, error) {
 	entry, err := r.credentials.Active(ctx, integration)
 	if err != nil || entry == nil {
 		return nil, err
 	}
 	type storedValue struct {
-		Type, Key, Access string
-		Expires           int64
+		Type, Key, Access, MethodID string
+		Expires                     int64
+		Metadata                    map[string]any
 	}
 	var value storedValue
 	if err := json.Unmarshal(entry.Value, &value); err != nil {
@@ -98,9 +106,17 @@ func (r *Resolver) selectedCredential(ctx context.Context, directory, integratio
 	}
 	switch value.Type {
 	case "key":
-		return &credresolve.Credential{APIKey: value.Key}, nil
+		return &requestAuth{Credential: credresolve.Credential{APIKey: value.Key}}, nil
 	case "oauth":
-		return &credresolve.Credential{APIKey: value.Access, OAuth: true}, nil
+		auth := &requestAuth{Credential: credresolve.Credential{APIKey: value.Access, OAuth: true}}
+		if integration == "openai" && oauth.IsCodexMethod(value.MethodID) {
+			connection := &credential.OAuthConnection{MethodID: value.MethodID}
+			if id, ok := value.Metadata["accountID"].(string); ok {
+				connection.AccountID = &id
+			}
+			auth.Codex = connection
+		}
+		return auth, nil
 	case "external":
 		return nil, fmt.Errorf("external credential for integration %q requires its connector", integration)
 	default:
