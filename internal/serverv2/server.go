@@ -306,7 +306,7 @@ func New(opts Options) (*Server, error) {
 	mux.Post("/api/rpc/{rpcID}/{method}", plugins.rpc)
 	locations := &locationLifecycle{
 		cwd: opts.Cwd, config: configRoutes, mcp: mcpRuntime, plugins: plugins, terminals: terminals,
-		forms: forms, permissions: permissions, loaded: make(map[string]*sync.RWMutex),
+		forms: forms, permissions: permissions, loaded: make(map[string]*liveLocation),
 	}
 	mcpRuntime.locations = locations
 	mux.Get("/api/debug/location", locations.list)

@@ -216,6 +216,8 @@ func (writer sessionWriter) sessionAt(ctx context.Context, sessionID, parentID, 
 	var location locationProject
 	if info, err := os.Stat(canonical); err == nil && !info.IsDir() {
 		location = locationProject{ID: locationID("", canonical), Directory: canonical, Canonical: canonical}
+	} else if cached := cachedLiveLocationProject(ctx, lookup); cached != nil {
+		location = *cached
 	} else {
 		location = resolveLocationProject(ctx, canonical)
 	}

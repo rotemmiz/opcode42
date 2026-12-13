@@ -56,7 +56,7 @@ func locationHandler(cwd string, catalog *project.Catalog, events *eventFeed) ht
 		}
 		_ = dir.Close()
 		holdLocation(r.Context(), localPath)
-		found := resolveLocationProject(r.Context(), worktree.Resolve(localPath))
+		found := resolveLiveLocationProject(r.Context(), worktree.Resolve(localPath))
 		updated, err := catalog.Discover(r.Context(), project.Discovered{
 			ID: found.ID, Directory: found.Directory, Canonical: found.Canonical, VCS: found.VCS,
 		})
@@ -118,31 +118,37 @@ func validateWorkspaceDirectory(w http.ResponseWriter, r *http.Request, director
 }
 
 func resolveLocationProject(ctx context.Context, directory string) locationProject {
+	root, provider := locationVCSRoot(directory)
+	switch provider {
+	case "git":
+		if project, ok := gitLocationProject(ctx, root); ok {
+			return project
+		}
+	case "hg":
+		id := cachedLocationID(filepath.Join(root, ".hg"))
+		if id == "" {
+			if output, err := locationHgCommand(ctx, root, "log", "-r", "roots(all())", "-T", "{node}\n").Output(); err == nil {
+				id = firstLocationRoot(string(output))
+			}
+		}
+		return locationProject{ID: locationID(id, root), Directory: root, Canonical: root, VCS: provider}
+	}
+	return locationProject{ID: locationID("", directory), Directory: directory, Canonical: directory}
+}
+
+func locationVCSRoot(directory string) (root, provider string) {
 	for current := directory; ; current = filepath.Dir(current) {
 		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
-			if project, ok := gitLocationProject(ctx, current); ok {
-				return project
-			}
-			break
+			return current, "git"
 		}
 		if _, err := os.Stat(filepath.Join(current, ".hg")); err == nil {
-			id := cachedLocationID(filepath.Join(current, ".hg"))
-			if id == "" {
-				cmd := exec.CommandContext(ctx, "hg", "log", "-r", "roots(all())", "-T", "{node}\n")
-				cmd.Dir = current
-				// A location lookup must not load repository hooks or extensions.
-				cmd.Env = append(cmd.Environ(), "HGPLAIN=1", "HGRCSKIPREPO=1", "HGRCPATH="+os.DevNull)
-				if output, err := cmd.Output(); err == nil {
-					id = firstLocationRoot(string(output))
-				}
-			}
-			return locationProject{ID: locationID(id, current), Directory: current, Canonical: current, VCS: "hg"}
+			return current, "hg"
 		}
 		if filepath.Dir(current) == current {
 			break
 		}
 	}
-	return locationProject{ID: locationID("", directory), Directory: directory, Canonical: directory}
+	return "", ""
 }
 
 func gitLocationProject(ctx context.Context, root string) (locationProject, bool) {
@@ -199,6 +205,14 @@ func locationGitCommand(ctx context.Context, directory string, arguments ...stri
 	// History lookup uses local objects even in a partial clone. An empty allowlist
 	// also blocks transport helpers on Git versions without GIT_NO_LAZY_FETCH.
 	cmd.Env = append(cmd.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_OPTIONAL_LOCKS=0")
+	return cmd
+}
+
+func locationHgCommand(ctx context.Context, directory string, arguments ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "hg", arguments...)
+	cmd.Dir = directory
+	// Workspace operations must not load repository hooks or extensions.
+	cmd.Env = append(cmd.Environ(), "HGPLAIN=1", "HGRCSKIPREPO=1", "HGRCPATH="+os.DevNull)
 	return cmd
 }
 

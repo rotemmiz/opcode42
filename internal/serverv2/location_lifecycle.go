@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,8 +26,13 @@ type locationLifecycle struct {
 
 	mutation sync.Mutex
 	mu       sync.Mutex
-	loaded   map[string]*sync.RWMutex
+	loaded   map[string]*liveLocation
 	order    []string
+}
+
+type liveLocation struct {
+	sync.RWMutex
+	project atomic.Pointer[locationProject]
 }
 
 type locationRequestKey struct{}
@@ -34,6 +40,7 @@ type locationRequestKey struct{}
 type locationRequest struct {
 	lifecycle *locationLifecycle
 	release   func()
+	scope     *liveLocation
 }
 
 func (locations *locationLifecycle) middleware(next http.Handler) http.Handler {
@@ -49,34 +56,75 @@ func releaseLocation(ctx context.Context) {
 	if request, ok := ctx.Value(locationRequestKey{}).(*locationRequest); ok && request.release != nil {
 		request.release()
 		request.release = nil
+		request.scope = nil
 	}
 }
 
 func holdLocation(ctx context.Context, directory string) {
 	if request, ok := ctx.Value(locationRequestKey{}).(*locationRequest); ok && request.release == nil {
-		request.release = request.lifecycle.acquire(directory)
+		request.scope = request.lifecycle.acquireScope(directory)
+		request.release = request.scope.RUnlock
 	}
 }
 
 func (locations *locationLifecycle) acquire(directory string) func() {
+	return locations.acquireScope(directory).RUnlock
+}
+
+func (locations *locationLifecycle) acquireScope(directory string) *liveLocation {
 	for {
-		locations.mu.Lock()
-		gate := locations.loaded[directory]
-		if gate == nil {
-			gate = &sync.RWMutex{}
-			locations.loaded[directory] = gate
-			locations.order = append(locations.order, directory)
-		}
-		locations.mu.Unlock()
+		gate := locations.ensureLocationGate(directory)
 		gate.RLock()
 		locations.mu.Lock()
 		current := locations.loaded[directory] == gate
 		locations.mu.Unlock()
 		if current {
-			return gate.RUnlock
+			return gate
 		}
 		gate.RUnlock()
 	}
+}
+
+func (locations *locationLifecycle) ensureLocationGate(directory string) *liveLocation {
+	locations.mu.Lock()
+	defer locations.mu.Unlock()
+	gate := locations.loaded[directory]
+	if gate == nil {
+		gate = &liveLocation{}
+		locations.loaded[directory] = gate
+		locations.order = append(locations.order, directory)
+	}
+	return gate
+}
+
+func resolveLiveLocationProject(ctx context.Context, directory string) locationProject {
+	request, _ := ctx.Value(locationRequestKey{}).(*locationRequest)
+	if request == nil || request.scope == nil {
+		return resolveLocationProject(ctx, directory)
+	}
+	if project := request.scope.project.Load(); project != nil {
+		return *project
+	}
+	project := resolveLocationProject(ctx, directory)
+	if ctx.Err() == nil && !request.scope.project.CompareAndSwap(nil, &project) {
+		return *request.scope.project.Load()
+	}
+	return project
+}
+
+func cachedLiveLocationProject(ctx context.Context, directory string) *locationProject {
+	request, _ := ctx.Value(locationRequestKey{}).(*locationRequest)
+	if request == nil {
+		return nil
+	}
+	locations := request.lifecycle
+	locations.mu.Lock()
+	scope := locations.loaded[directory]
+	locations.mu.Unlock()
+	if scope == nil {
+		return nil
+	}
+	return scope.project.Load()
 }
 
 func (locations *locationLifecycle) list(w http.ResponseWriter, _ *http.Request) {
@@ -102,13 +150,18 @@ func (locations *locationLifecycle) evict(w http.ResponseWriter, r *http.Request
 	if gate != nil {
 		gate.Lock()
 		defer gate.Unlock()
-		if _, err := locations.dispose(directory); err != nil {
-			slog.Error("evict V2 location", "directory", directory, "error", err)
-		}
-		locations.mcp.events.publishVolatile("location.shutdown", directory, struct{}{})
-		locations.forget(directory)
+		locations.invalidate(directory)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// invalidate drops a scope while its location gate is held exclusively.
+func (locations *locationLifecycle) invalidate(directory string) {
+	if _, err := locations.dispose(directory); err != nil {
+		slog.Error("evict V2 location", "directory", directory, "error", err)
+	}
+	locations.mcp.events.publishVolatile("location.shutdown", directory, struct{}{})
+	locations.forget(directory)
 }
 
 func (locations *locationLifecycle) forget(directory string) {
@@ -123,7 +176,7 @@ func (locations *locationLifecycle) reload(w http.ResponseWriter, _ *http.Reques
 	defer locations.mutation.Unlock()
 	locations.mu.Lock()
 	directories := slices.Clone(locations.order)
-	gates := make([]*sync.RWMutex, 0, len(directories))
+	gates := make([]*liveLocation, 0, len(directories))
 	for _, directory := range directories {
 		gates = append(gates, locations.loaded[directory])
 	}
@@ -137,6 +190,7 @@ func (locations *locationLifecycle) reload(w http.ResponseWriter, _ *http.Reques
 	for i, directory := range directories {
 		var err error
 		previous[i], err = locations.dispose(directory)
+		gates[i].project.Store(nil)
 		failure = errors.Join(failure, err)
 		locations.mcp.events.publishVolatile("location.shutdown", directory, struct{}{})
 	}
