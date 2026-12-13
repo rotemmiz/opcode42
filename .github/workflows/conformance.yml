@@ -231,6 +231,11 @@ jobs:
           (cd "$plugin_host" && bun install --frozen-lockfile --ignore-scripts)
       - name: Compare V2 repository initialization with pinned OpenCode
         run: |
+          if ! command -v hg >/dev/null; then
+            python3 -m venv "$RUNNER_TEMP/vcs-init-hg"
+            "$RUNNER_TEMP/vcs-init-hg/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: mercurial==7.2.6
+            export PATH="$RUNNER_TEMP/vcs-init-hg/bin:$PATH"
+          fi
           python3 -B conformance/rewrite/v2_vcs_init_fixture.py \
             --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
             --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
