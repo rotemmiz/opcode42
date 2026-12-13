@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/auth"
+	"github.com/rotemmiz/opcode42/internal/credential"
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 	"github.com/rotemmiz/opcode42/internal/engine/runstate"
 	"github.com/rotemmiz/opcode42/internal/pluginbridge"
@@ -61,7 +62,7 @@ func runV2(opts options) error {
 	defer func() { _ = ln.Close() }()
 
 	dbPath := storage.DefaultPath()
-	db, err := storage.Open(dbPath)
+	db, err := storage.OpenPrivate(dbPath)
 	if err != nil {
 		return fmt.Errorf("open V2 storage: %w", err)
 	}
@@ -72,6 +73,10 @@ func runV2(opts options) error {
 	projects := project.NewCatalog(db)
 	if err := projects.IncludeLegacyProjects(stopping); err != nil {
 		return fmt.Errorf("include V1 projects in V2 catalog: %w", err)
+	}
+	credentials := credential.NewStore(db)
+	if err := credentials.ImportLegacy(stopping); err != nil {
+		return fmt.Errorf("import V1 credentials: %w", err)
 	}
 	persistentPTY, err := nativePersistentPTY(stopping, dbPath)
 	if err != nil {
@@ -99,7 +104,8 @@ func runV2(opts options) error {
 		Stopping:          stopping.Done(),
 		PromptContext:     stopping,
 		ResumeInterrupted: opts.resumeInterrupted,
-		Provider:          v2provider.New(catalog.NewLive(""), nil),
+		Provider:          v2provider.New(catalog.NewLive(""), nil).WithCredentials(credentials),
+		Credentials:       credentials,
 		ShellStateDir:     filepath.Join(filepath.Dir(dbPath), "shell"),
 		SnapshotDir:       filepath.Join(filepath.Dir(dbPath), "snapshot"),
 		WorktreeDir:       filepath.Join(filepath.Dir(dbPath), "worktree"),

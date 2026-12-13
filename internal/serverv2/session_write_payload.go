@@ -123,6 +123,8 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 		"mcpAdd":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/mcpAdd"),
 		"configPatch":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/configPatch"),
 		"filesystemWatch":       compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/filesystemWatch"),
+		"credentialCreate":      compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/credentialCreate"),
+		"credentialUpdate":      compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/credentialUpdate"),
 	}
 })
 

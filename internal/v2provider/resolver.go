@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/config"
-	"github.com/rotemmiz/opcode42/internal/credstore"
+	"github.com/rotemmiz/opcode42/internal/credential"
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
 	"github.com/rotemmiz/opcode42/internal/engine/provider/credresolve"
@@ -22,14 +22,21 @@ import (
 
 // Resolver selects and configures the provider for a session location.
 type Resolver struct {
-	catalog catalog.Source
-	oauth   credresolve.Accessor
+	catalog     catalog.Source
+	oauth       credresolve.Accessor
+	credentials *credential.Store
 }
 
 // New uses the supplied source for providers that need catalog metadata. A nil
 // source uses the bundled catalog.
 func New(source catalog.Source, oauth credresolve.Accessor) *Resolver {
 	return &Resolver{catalog: source, oauth: oauth}
+}
+
+// WithCredentials connects the native store before the resolver serves requests.
+func (r *Resolver) WithCredentials(store *credential.Store) *Resolver {
+	r.credentials = store
+	return r
 }
 
 // Selection holds the resolved model, agent, request settings, and streaming adapter.
@@ -106,9 +113,12 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 	if ref.provider == "" || modelConfig == nil || configuredBaseURL(entry) == "" || text(entry["canonical"]) != "" {
 		cat = r.loadCatalog(ctx)
 	}
-	credentials := credstore.Load()
 	if ref.provider == "" {
-		ref = defaultCatalogModel(cat, credentials, providers, cfg)
+		active, err := r.connectedCredentials(ctx)
+		if err != nil {
+			return Selection{}, err
+		}
+		ref = defaultCatalogModel(cat, active, providers, cfg)
 		ref.variant = variant
 		entry = object(providers[ref.provider])
 		modelConfig = object(object(entry["models"])[ref.model])
@@ -170,7 +180,7 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 		return Selection{}, fmt.Errorf("invalid base URL for provider %q", ref.provider)
 	}
 	client, err := r.client(ctx, ref.provider, canonical, wireModel, baseURL, providerMeta, modelMeta,
-		credentials, entry, modelConfig, variantConfig, request)
+		entry, modelConfig, variantConfig, request)
 	if err != nil {
 		return Selection{}, err
 	}
@@ -342,7 +352,7 @@ func defaultConfiguredModel(providers, cfg map[string]any) modelRef {
 	return modelRef{}
 }
 
-func defaultCatalogModel(cat catalog.Catalog, credentials map[string]credstore.Record, providers, cfg map[string]any) modelRef {
+func defaultCatalogModel(cat catalog.Catalog, credentials map[string]bool, providers, cfg map[string]any) modelRef {
 	for _, providerID := range slices.Sorted(maps.Keys(cat)) {
 		provider := cat[providerID]
 		entry := object(providers[providerID])

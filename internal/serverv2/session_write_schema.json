@@ -3617,6 +3617,154 @@
       ],
       "additionalProperties": false,
       "$comment": "path"
+    },
+    "credentialCreate": {
+      "$ref": "#/$defs/Credential.CreateInput"
+    },
+    "Credential.CreateInput": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Credential.ID"
+        },
+        "integrationID": {
+          "$ref": "#/$defs/Integration.ID"
+        },
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/Credential.Value"
+        },
+        "activate": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "integrationID",
+        "value"
+      ],
+      "additionalProperties": false,
+      "$comment": "id,integrationID,label,value,activate"
+    },
+    "Credential.ID": {
+      "type": "string"
+    },
+    "Integration.ID": {
+      "type": "string"
+    },
+    "Credential.Value": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Credential.OAuth"
+        },
+        {
+          "$ref": "#/$defs/Credential.Key"
+        },
+        {
+          "$ref": "#/$defs/Credential.External"
+        }
+      ],
+      "title": "Credential.Value"
+    },
+    "Credential.OAuth": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "oauth"
+          ]
+        },
+        "methodID": {
+          "$ref": "#/$defs/Integration.MethodID"
+        },
+        "refresh": {
+          "type": "string"
+        },
+        "access": {
+          "type": "string"
+        },
+        "expires": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "metadata": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "methodID",
+        "refresh",
+        "access",
+        "expires"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,methodID,refresh,access,expires,metadata"
+    },
+    "Integration.MethodID": {
+      "type": "string"
+    },
+    "Credential.Key": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "key"
+          ]
+        },
+        "key": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "key"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,key,metadata"
+    },
+    "Credential.External": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "external"
+          ]
+        },
+        "methodID": {
+          "$ref": "#/$defs/Integration.MethodID"
+        },
+        "metadata": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "methodID"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,methodID,metadata"
+    },
+    "credentialUpdate": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "additionalProperties": false,
+      "$comment": "label"
     }
   }
 }

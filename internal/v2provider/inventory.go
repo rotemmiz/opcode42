@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rotemmiz/opcode42/internal/credstore"
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 )
 
@@ -21,10 +20,13 @@ type Inventory struct {
 }
 
 // Inventory builds the catalog from the same configuration used for prompts.
-func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) Inventory {
+func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) (Inventory, error) {
 	configured := providerConfigs(cfg)
 	metadata := r.loadCatalog(ctx)
-	credentials := credstore.Load()
+	credentials, err := r.connectedCredentials(ctx)
+	if err != nil {
+		return Inventory{}, err
+	}
 	ids := map[string]struct{}{}
 	for id := range metadata {
 		ids[id] = struct{}{}
@@ -76,7 +78,7 @@ func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) Inventory 
 	slices.SortStableFunc(result.Models, func(a, b map[string]any) int {
 		return cmp.Compare(b["time"].(map[string]int64)["released"], a["time"].(map[string]int64)["released"])
 	})
-	return result
+	return result, nil
 }
 
 // Provider returns the definition by ID even if it requires activation.
@@ -210,8 +212,8 @@ func builtinProviderDefinition(id string) map[string]any {
 	return row
 }
 
-func providerConnected(id string, provider catalog.Provider, entry map[string]any, credentials map[string]credstore.Record) bool {
-	return entry != nil || firstEnv(provider.Env) != "" || credentials[id] != nil
+func providerConnected(id string, provider catalog.Provider, entry map[string]any, credentials map[string]bool) bool {
+	return entry != nil || firstEnv(provider.Env) != "" || credentials[providerIntegrationID(id, entry)]
 }
 
 func inventoryModel(providerID, pkg, alias string, provider catalog.Provider, settings, entry map[string]any) map[string]any {

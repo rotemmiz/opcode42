@@ -109,7 +109,12 @@ func (routes catalogRoutes) inventory(w http.ResponseWriter, r *http.Request) (s
 		writeUnexpected(w, r, err)
 		return sessionLocation{}, v2provider.Inventory{}, false
 	}
-	return location, routes.provider.Inventory(r.Context(), cfg), true
+	inventory, err := routes.provider.Inventory(r.Context(), cfg)
+	if err != nil {
+		writeUnexpected(w, r, err)
+		return sessionLocation{}, v2provider.Inventory{}, false
+	}
+	return location, inventory, true
 }
 
 func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {

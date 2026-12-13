@@ -13,21 +13,18 @@ import (
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
 	"github.com/rotemmiz/opcode42/internal/engine/provider/anthropic"
-	"github.com/rotemmiz/opcode42/internal/engine/provider/credresolve"
 	"github.com/rotemmiz/opcode42/internal/engine/provider/openai"
 )
 
 func (r *Resolver) client(ctx context.Context, providerID, canonical, wireModel, baseURL string, provider catalog.Provider, model catalog.Model,
-	credentials map[string]credstore.Record, entry, modelConfig, variant, request map[string]any,
+	entry, modelConfig, variant, request map[string]any,
 ) (llm.Provider, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	settings := object(entry["settings"])
 	options := object(entry["options"])
-	apiKey := firstNonempty(text(settings["apiKey"]), text(options["apiKey"]), storedAPIKey(credentials, providerID),
-		firstEnv(stringList(entry["env"])), firstEnv(provider.Env), firstEnv(builtinEnv(canonical)), os.Getenv("OPCODE_PROVIDER_API_KEY"))
-	credential, err := credresolve.Resolve(ctx, r.oauth, providerID, apiKey)
+	credential, err := r.requestCredential(ctx, providerID, canonical, provider, entry)
 	if err != nil {
 		return nil, fmt.Errorf("resolve credentials for provider %q: %w", providerID, err)
 	}

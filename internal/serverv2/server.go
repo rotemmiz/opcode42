@@ -25,6 +25,7 @@ import (
 
 	"github.com/rotemmiz/opcode42/conformance/rewrite/openapi"
 	"github.com/rotemmiz/opcode42/internal/auth"
+	"github.com/rotemmiz/opcode42/internal/credential"
 	"github.com/rotemmiz/opcode42/internal/engine/runstate"
 	"github.com/rotemmiz/opcode42/internal/pluginbridge"
 	"github.com/rotemmiz/opcode42/internal/project"
@@ -55,6 +56,7 @@ type Options struct {
 	SnapshotDir       string
 	WorktreeDir       string
 	V1SessionExports  string
+	Credentials       *credential.Store
 	PersistentPTY     PersistentPTYOwner
 	Plugins           *pluginbridge.V2Host
 	MCPDatabase       *storage.DB
@@ -164,6 +166,14 @@ func New(opts Options) (*Server, error) {
 	})
 	events := newEventFeed(opts.Stopping)
 	mux.Get("/api/event", events.serve)
+	if opts.Credentials != nil {
+		credentials := &credentialRoutes{store: opts.Credentials, events: events}
+		mux.Get("/api/credential", credentials.list)
+		mux.Post("/api/credential", credentials.create)
+		mux.Patch("/api/credential/{credentialID}", credentials.rename)
+		mux.Delete("/api/credential/{credentialID}", credentials.action(opts.Credentials.Remove))
+		mux.Post("/api/credential/{credentialID}/activate", credentials.action(opts.Credentials.Activate))
+	}
 	mux.Get("/api/location", locationHandler(opts.Cwd, opts.Projects, events))
 	mux.Get("/api/project", projectListHandler(opts.Projects))
 	mux.Patch("/api/project/{projectID}", projectUpdateHandler(opts.Projects, events))
