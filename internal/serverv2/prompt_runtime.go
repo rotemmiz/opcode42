@@ -36,8 +36,8 @@ type promptRuntime struct {
 	runs      map[string]*promptRun
 	workers   map[<-chan struct{}]struct{}
 	summaries map[string]*backgroundSummary
-	// Access to foreground shell waits is covered by the session mutation lock.
-	foregroundShells map[*foregroundToolShell]struct{}
+	// The session mutation lock covers the tool-shell job lifecycle.
+	shellJobs map[string]*toolShellJob
 }
 
 type promptRun struct {
@@ -77,6 +77,7 @@ func newPromptRuntime(parent context.Context, writer sessionWriter, history *tra
 	return &promptRuntime{
 		writer: writer, history: history, resolver: resolver, parent: parent, runs: make(map[string]*promptRun),
 		workers: make(map[<-chan struct{}]struct{}), summaries: make(map[string]*backgroundSummary),
+		shellJobs: make(map[string]*toolShellJob),
 	}
 }
 
@@ -146,6 +147,11 @@ func (runtime *promptRuntime) worker(ctx context.Context, sessionID string, run 
 
 // Called while the session mutation lock still covers the committed delete.
 func (runtime *promptRuntime) removeSession(sessionID string) {
+	for id, job := range runtime.shellJobs {
+		if job.owner.ID == sessionID {
+			delete(runtime.shellJobs, id)
+		}
+	}
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
 	if run := runtime.runs[sessionID]; run != nil {

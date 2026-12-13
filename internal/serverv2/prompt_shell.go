@@ -126,11 +126,8 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	}
 	observing, stopWait := context.WithCancel(ctx)
 	defer stopWait()
-	var foreground *foregroundToolShell
-	if !input.Background {
-		foreground = &foregroundToolShell{owner: turn.row, stopWait: stopWait}
-	}
-	process, err := tools.startShell(ctx, turn, messageID, span, options, foreground)
+	job := &toolShellJob{owner: turn.row, directory: turn.directory(), stopWait: stopWait}
+	process, err := tools.startShell(ctx, turn, messageID, span, options, job, input.Background)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -141,7 +138,11 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	info, waitErr := process.Wait(waitCtx)
 	cancel()
 	timedOut := ctx.Err() == nil && errors.Is(waitErr, context.DeadlineExceeded)
-	if turn.runtime.finishShellObservation(foreground, timedOut) {
+	backgrounded, cancelled := turn.runtime.finishShellObservation(job, timedOut)
+	if cancelled {
+		return nil, nil, errShellJobCancelled
+	}
+	if backgrounded {
 		elapsed := time.Duration(0)
 		if timedOut {
 			elapsed = timeout
@@ -200,10 +201,9 @@ func (tools *promptTools) authorizeShell(ctx context.Context, sessionID, action 
 	return shellToolFault("%s", message)
 }
 
-func (tools *promptTools) startShell(ctx context.Context, turn promptExecution, messageID string, span *assistantSpan, options v2shell.StartOptions,
-	foreground *foregroundToolShell) (
-	*v2shell.Process, error,
-) {
+func (tools *promptTools) startShell(ctx context.Context, turn promptExecution, messageID string, span *assistantSpan,
+	options v2shell.StartOptions, job *toolShellJob, background bool,
+) (*v2shell.Process, error) {
 	writer := turn.runtime.writer
 	defer writer.lockMutations()()
 	if !turn.current() {
@@ -220,14 +220,10 @@ func (tools *promptTools) startShell(ctx context.Context, turn promptExecution, 
 	if err != nil {
 		return nil, err
 	}
-	if foreground == nil {
-		turn.runtime.watchToolShell(turn.row, process)
-	} else {
-		foreground.process = process
-		if turn.runtime.foregroundShells == nil {
-			turn.runtime.foregroundShells = make(map[*foregroundToolShell]struct{})
-		}
-		turn.runtime.foregroundShells[foreground] = struct{}{}
+	job.process = process
+	turn.runtime.shellJobs[process.Info().ID] = job
+	if background {
+		turn.runtime.watchToolShell(job, job.directory)
 	}
 	return process, nil
 }

@@ -172,10 +172,13 @@ func (step *promptStep) failTool(ctx context.Context, span *assistantSpan, cause
 	}
 	span.Time.Completed = &now
 	span.State.Status, span.State.Error = "error", &fault
-	span.State.Metadata = nil
-	return step.project(ctx, "session.tool.failed", now, map[string]any{
-		"id": span.ID, "error": fault, "executed": false,
-	})
+	fields := map[string]any{"id": span.ID, "error": fault, "executed": false}
+	if errors.Is(cause, errShellJobCancelled) && span.State.Metadata != nil {
+		fields["metadata"] = *span.State.Metadata
+	} else {
+		span.State.Metadata = nil
+	}
+	return step.project(ctx, "session.tool.failed", now, fields)
 }
 
 func (step *promptStep) failUnfinishedTools(ctx context.Context, cause error) error {

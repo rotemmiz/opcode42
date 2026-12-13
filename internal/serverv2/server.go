@@ -223,6 +223,8 @@ func New(opts Options) (*Server, error) {
 		writer.removeTerminals = retained.removeSessions
 	}
 	prompts := newPromptRuntime(opts.PromptContext, writer, opts.Transcript, opts.PromptResolver)
+	mux.Get("/api/experimental/job", prompts.listJobs)
+	mux.Post("/api/experimental/job/{id}/cancel", prompts.cancelJob)
 	prompts.snapshotDir = opts.SnapshotDir
 	prompts.temporaryDir = realTmp
 	writer.removeRuns = prompts.removeSession
@@ -359,10 +361,14 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/session/{sessionID}/context", sessionContextHandler(opts.Transcript))
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
 	mux.Get("/api/session/{sessionID}/message/{messageID}", sessionMessageHandler(opts.Transcript, prompts))
+	unlock := writer.lockMutations()
 	for _, shell := range recoveredShells {
 		owner := session.ReadRow{Info: session.Info{ID: shell.SessionID, Slug: shell.Owner.Slug, Time: session.Time{Created: shell.Owner.Created}}}
-		prompts.watchToolShell(owner, shell.Process)
+		job := &toolShellJob{owner: owner, directory: shell.Location, process: shell.Process, recovered: true}
+		prompts.shellJobs[shell.Process.Info().ID] = job
+		prompts.watchToolShell(job, job.directory)
 	}
+	unlock()
 	return &Server{
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, locations.middleware(mux)), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
