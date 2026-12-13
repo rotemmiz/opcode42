@@ -17,7 +17,7 @@ type V2ModelPreview struct {
 }
 
 // PreviewV2Model reads history and pending instruction changes in one snapshot.
-func (s *Store) PreviewV2Model(ctx context.Context, sessionID, environment string, boundary transcript.ContextBoundary) (V2ModelPreview, error) {
+func (s *Store) PreviewV2Model(ctx context.Context, sessionID, environment string, references []V2ReferenceInstruction, boundary transcript.ContextBoundary) (V2ModelPreview, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return V2ModelPreview{}, err
@@ -34,7 +34,7 @@ func (s *Store) PreviewV2Model(ctx context.Context, sessionID, environment strin
 	} else if err != nil {
 		return V2ModelPreview{}, err
 	}
-	update, err := diffV2Instructions(entries, observed, environment)
+	update, err := diffV2Instructions(entries, observed, environment, references)
 	if err != nil {
 		return V2ModelPreview{}, err
 	}

@@ -53,8 +53,7 @@ func (runtime *promptRuntime) generateText(ctx context.Context, row session.Read
 	if err != nil {
 		return generatedSessionText{}, err
 	}
-	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, row.ID, runtime.instructionEnvironment(ctx, row, directory),
-		modelContextBoundary(selected))
+	preview, err := runtime.previewModel(ctx, row, directory, modelContextBoundary(selected))
 	if err != nil {
 		return generatedSessionText{}, err
 	}
@@ -63,7 +62,7 @@ func (runtime *promptRuntime) generateText(ctx context.Context, row session.Read
 		return generatedSessionText{}, err
 	}
 	if preview.Update != "" {
-		messages = append(messages, textMessage(llm.RoleSystem, instructionSystemUpdate(preview.Update)))
+		messages = append(messages, textMessage(llm.RoleUser, instructionSystemUpdate(preview.Update)))
 	}
 	request := &llm.Request{
 		Model: selected.WireModelID, Messages: append(messages, textMessage(llm.RoleUser, prompt)),

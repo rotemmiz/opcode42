@@ -95,8 +95,7 @@ func (turn promptExecution) summarize(ctx context.Context, work *compactionRecor
 		held.cancel()
 		held = nil
 	}
-	preview, err := runtime.writer.sessions.PreviewV2Model(ctx, turn.row.ID,
-		runtime.instructionEnvironment(ctx, turn.row, turn.directory()), modelContextBoundary(plan.model))
+	preview, err := runtime.previewModel(ctx, turn.row, turn.directory(), modelContextBoundary(plan.model))
 	if err != nil {
 		return err
 	}

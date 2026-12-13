@@ -8,15 +8,51 @@ import (
 	"strings"
 
 	"github.com/rotemmiz/opcode42/internal/session"
+	"github.com/rotemmiz/opcode42/internal/transcript"
 	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
 func (turn *promptExecution) observeContinuationInstructions(ctx context.Context) error {
+	if err := turn.loadReferenceScope(ctx); err != nil {
+		return err
+	}
 	defer turn.runtime.writer.lockMutations()()
 	if !turn.current() {
 		return session.ErrNotFound
 	}
 	return turn.observeInstructions(ctx)
+}
+
+func (turn *promptExecution) loadReferenceScope(ctx context.Context) error {
+	if turn.referenceScope != nil && turn.referenceScope.ctx.Err() == nil {
+		return nil
+	}
+	var err error
+	turn.referenceScope, err = turn.runtime.referenceScope(ctx, turn.directory())
+	return err
+}
+
+func (prompt *promptRuntime) referenceScope(ctx context.Context, directory string) (*configLocation, error) {
+	if prompt.plugins == nil || prompt.plugins.config == nil {
+		return nil, nil
+	}
+	return prompt.plugins.config.promptReferenceScope(ctx, directory)
+}
+
+func (prompt *promptRuntime) previewModel(ctx context.Context, row session.ReadRow, directory string, boundary transcript.ContextBoundary) (session.V2ModelPreview, error) {
+	scope, err := prompt.referenceScope(ctx, directory)
+	if err != nil {
+		return session.V2ModelPreview{}, err
+	}
+	return prompt.writer.sessions.PreviewV2Model(ctx, row.ID, prompt.instructionEnvironment(ctx, row, directory),
+		scope.referenceGuidance(), boundary)
+}
+
+func (scope *configLocation) referenceGuidance() []session.V2ReferenceInstruction {
+	if scope != nil && scope.ctx.Err() == nil {
+		return scope.references.Load().guidance
+	}
+	return nil
 }
 
 // observeInstructions runs under the shared session mutation lock to preserve
@@ -26,7 +62,7 @@ func (turn *promptExecution) observeInstructions(ctx context.Context) error {
 	if turn.environment == "" {
 		turn.environment = turn.runtime.instructionEnvironment(ctx, turn.row, turn.directory())
 	}
-	baseline, update, err := writer.sessions.ObserveV2Instructions(ctx, turn.row.ID, turn.environment)
+	baseline, update, err := writer.sessions.ObserveV2Instructions(ctx, turn.row.ID, turn.environment, turn.referenceScope.referenceGuidance())
 	if err != nil {
 		return err
 	}

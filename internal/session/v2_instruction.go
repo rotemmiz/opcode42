@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // V2InstructionEntry is a current instruction exposed by the V2 API.
@@ -119,7 +120,7 @@ func forkV2Instructions(ctx context.Context, tx *sql.Tx, sourceID, childID strin
 	}
 	hashes := make(map[string]string, len(current))
 	for key, value := range current {
-		if key != v2EnvironmentSource {
+		if !strings.Contains(key, "/") {
 			key = "api/" + key
 		}
 		hashes[key] = value.Hash

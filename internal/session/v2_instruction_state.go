@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -18,11 +19,12 @@ import (
 )
 
 type v2InstructionValue struct {
-	Hash  string `json:"hash"`
-	Block string `json:"block"`
+	Hash       string                   `json:"hash"`
+	Block      string                   `json:"block"`
+	References []V2ReferenceInstruction `json:"references,omitempty"`
 }
 
-// API entry keys cannot contain slashes, so the built-in source shares the
+// API entry keys cannot contain slashes, so built-in sources share the
 // existing observation map without colliding with persisted entries.
 const v2EnvironmentSource = "core/environment"
 
@@ -44,7 +46,7 @@ type V2InstructionUpdate struct {
 
 // ObserveV2Instructions freezes the first model baseline and records later changes
 // in model history. The baseline, update row, and event sequence commit together.
-func (s *Store) ObserveV2Instructions(ctx context.Context, sessionID, environment string) (V2InstructionBaseline, *V2InstructionUpdate, error) {
+func (s *Store) ObserveV2Instructions(ctx context.Context, sessionID, environment string, references []V2ReferenceInstruction) (V2InstructionBaseline, *V2InstructionUpdate, error) {
 	tx, err := s.beginV2Mutation(ctx)
 	if err != nil {
 		return V2InstructionBaseline{}, nil, err
@@ -61,7 +63,7 @@ func (s *Store) ObserveV2Instructions(ctx context.Context, sessionID, environmen
 	} else if err != nil {
 		return V2InstructionBaseline{}, nil, err
 	}
-	update, err := diffV2Instructions(entries, observed, environment)
+	update, err := diffV2Instructions(entries, observed, environment, references)
 	if err != nil {
 		return V2InstructionBaseline{}, nil, err
 	}
@@ -97,9 +99,19 @@ func (s *Store) ObserveV2Instructions(ctx context.Context, sessionID, environmen
 	return baseline, &update, nil
 }
 
-func diffV2Instructions(entries []v2InstructionSnapshot, observed map[string]v2InstructionValue, environment string) (V2InstructionUpdate, error) {
+func diffV2Instructions(entries []v2InstructionSnapshot, observed map[string]v2InstructionValue, environment string, references []V2ReferenceInstruction) (V2InstructionUpdate, error) {
 	update := V2InstructionUpdate{Delta: make(map[string]string)}
 	var notices []string
+	if references != nil {
+		hash, notice, err := observeV2References(observed, references)
+		if err != nil {
+			return V2InstructionUpdate{}, err
+		}
+		if notice != "" {
+			update.Delta[v2ReferenceSource] = hash
+			notices = append(notices, notice)
+		}
+	}
 	if environment != "" {
 		// Use the same canonical JSON hash as other sources, including in the
 		// initial event and in forks of this instruction baseline.
@@ -110,7 +122,7 @@ func diffV2Instructions(entries []v2InstructionSnapshot, observed map[string]v2I
 		}
 		if previous := observed[v2EnvironmentSource]; hash != previous.Hash {
 			block := "Here is some useful information about the environment you are running in:\n" + environment
-			observed[v2EnvironmentSource] = v2InstructionValue{hash, block}
+			observed[v2EnvironmentSource] = v2InstructionValue{Hash: hash, Block: block}
 			update.Delta[v2EnvironmentSource] = hash
 			if previous.Hash != "" {
 				block = "The environment you are running in is now:\n" + environment
@@ -140,7 +152,7 @@ func diffV2Instructions(entries []v2InstructionSnapshot, observed map[string]v2I
 		if err != nil {
 			return V2InstructionUpdate{}, err
 		}
-		observed[entry.Key] = v2InstructionValue{hash, block}
+		observed[entry.Key] = v2InstructionValue{Hash: hash, Block: block}
 		update.Delta[source] = hash
 		if hadValue {
 			block = `The context under "` + entry.Key + `" changed and supersedes the previous value:` + "\n" + block
@@ -178,27 +190,35 @@ func renderV2Instruction(entry V2InstructionEntry) (string, error) {
 
 func baselineV2Instructions(observed map[string]v2InstructionValue) string {
 	var blocks []string
-	if environment, ok := observed[v2EnvironmentSource]; ok {
-		blocks = append(blocks, environment.Block)
-	}
-	for _, key := range slices.Sorted(maps.Keys(observed)) {
-		if key != v2EnvironmentSource {
-			blocks = append(blocks, observed[key].Block)
-		}
+	for _, key := range orderedV2InstructionSources(maps.Keys(observed)) {
+		blocks = append(blocks, observed[key].Block)
 	}
 	return strings.Join(blocks, "\n\n")
 }
 
-func appendV2InstructionNotice(ctx context.Context, tx *sql.Tx, sessionID string, update V2InstructionUpdate) error {
-	sources := make([]string, 0, len(update.Delta))
-	if _, ok := update.Delta[v2EnvironmentSource]; ok {
-		sources = append(sources, v2EnvironmentSource)
-	}
-	for _, key := range slices.Sorted(maps.Keys(update.Delta)) {
-		if key != v2EnvironmentSource {
-			sources = append(sources, key)
+func orderedV2InstructionSources(keys iter.Seq[string]) []string {
+	sources := slices.Collect(keys)
+	priority := func(key string) int {
+		switch key {
+		case v2ReferenceSource:
+			return 0
+		case v2EnvironmentSource:
+			return 1
+		default:
+			return 2
 		}
 	}
+	slices.SortFunc(sources, func(a, b string) int {
+		if order := priority(a) - priority(b); order != 0 {
+			return order
+		}
+		return strings.Compare(a, b)
+	})
+	return sources
+}
+
+func appendV2InstructionNotice(ctx context.Context, tx *sql.Tx, sessionID string, update V2InstructionUpdate) error {
+	sources := orderedV2InstructionSources(maps.Keys(update.Delta))
 	record, err := json.Marshal(struct {
 		ID          string         `json:"id"`
 		Type        string         `json:"type"`

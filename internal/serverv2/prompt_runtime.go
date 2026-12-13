@@ -356,6 +356,7 @@ type promptExecution struct {
 	row                 session.ReadRow
 	runState            *promptRun
 	instructionBaseline session.V2InstructionBaseline
+	referenceScope      *configLocation
 	environment         string
 	modelReady          bool
 	claimID             string
@@ -457,6 +458,9 @@ func (turn *promptExecution) prepareStep(ctx context.Context, mode promptWake, s
 			if _, err := selectModel(ctx, true); err != nil {
 				return 0, err
 			}
+			if err := turn.loadReferenceScope(ctx); err != nil {
+				return 0, err
+			}
 			turn.modelReady = true
 		default:
 			return next.batchSize, nil
@@ -533,6 +537,7 @@ func (turn *promptExecution) deliverMove(ctx context.Context, item session.Inbox
 	turn.row.ProjectID = move.ProjectID
 	turn.row.Path = move.Subpath
 	turn.environment = ""
+	turn.referenceScope = nil
 	turn.modelReady = false
 	return nil
 }

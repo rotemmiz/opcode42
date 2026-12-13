@@ -7,14 +7,21 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
+
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/resource"
+	"github.com/rotemmiz/opcode42/internal/session"
 )
 
 type referenceSnapshot struct {
 	rows         []resource.Reference
 	repositories []resource.ReferenceRepository
+	guidance     []session.V2ReferenceInstruction // nil until the catalog is loaded
+	pluginReady  <-chan struct{}
 }
 
 func (routes *configRoutes) listReferences(w http.ResponseWriter, r *http.Request) {
@@ -30,20 +37,61 @@ func (routes *configRoutes) listReferences(w http.ResponseWriter, r *http.Reques
 		writeUnexpected(w, r, err)
 		return
 	}
-	if scope.references.Load() == nil {
-		scope.reload.Lock()
-		if scope.references.Load() == nil {
-			scope.references.Store(&referenceSnapshot{rows: []resource.Reference{}})
-			if plugins := routes.plugins; plugins != nil && plugins.host != nil {
-				if _, err := plugins.host.Start(directory, plugins.callbacks(directory)); err != nil {
-					slog.WarnContext(r.Context(), "activate V2 reference plugins", "directory", directory, "error", err)
-				}
-			}
-			routes.changed()
-		}
-		scope.reload.Unlock()
+	snapshot := routes.activateReferences(r.Context(), directory, scope)
+	writeJSON(w, http.StatusOK, scopedCatalog{location, snapshot.rows})
+}
+
+func (routes *configRoutes) activateReferences(ctx context.Context, directory string, scope *configLocation) *referenceSnapshot {
+	if snapshot := scope.references.Load(); snapshot != nil {
+		return snapshot
 	}
-	writeJSON(w, http.StatusOK, scopedCatalog{location, scope.references.Load().rows})
+	scope.reload.Lock()
+	defer scope.reload.Unlock()
+	if snapshot := scope.references.Load(); snapshot != nil {
+		return snapshot
+	}
+	snapshot := &referenceSnapshot{rows: []resource.Reference{}}
+	if plugins := routes.plugins; plugins != nil && plugins.host != nil {
+		var err error
+		snapshot.pluginReady, err = plugins.host.Start(directory, plugins.callbacks(directory))
+		if err != nil {
+			slog.WarnContext(ctx, "activate V2 reference plugins", "directory", directory, "error", err)
+		}
+	}
+	scope.references.Store(snapshot)
+	routes.changed()
+	return snapshot
+}
+
+// A model step can be the first catalog consumer. Wait outside the session
+// mutation lock so plugin setup can enqueue prompts without blocking activation.
+func (routes *configRoutes) promptReferenceScope(ctx context.Context, directory string) (*configLocation, error) {
+	scope, err := routes.location(directory)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := routes.activateReferences(ctx, directory, scope)
+	if snapshot.guidance != nil {
+		return scope, nil
+	}
+	if snapshot.pluginReady != nil {
+		select {
+		case <-snapshot.pluginReady:
+		case <-scope.ctx.Done():
+			return nil, scope.ctx.Err()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	scope.reload.Lock()
+	defer scope.reload.Unlock()
+	if err := scope.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if scope.references.Load() == snapshot {
+		routes.reloadReferences(directory, scope, *scope.entries.Load())
+	}
+	return scope, nil
 }
 
 func (routes *configRoutes) currentReferences(directory string) []resource.Reference {
@@ -64,6 +112,13 @@ func (routes *configRoutes) reloadReferences(directory string, scope *configLoca
 	if previous == nil || scope.ctx.Err() != nil {
 		return
 	}
+	if previous.pluginReady != nil {
+		select {
+		case <-previous.pluginReady:
+		default:
+			return
+		}
+	}
 	var sources []resource.NamedReference
 	if plugins := routes.plugins; plugins != nil && plugins.host != nil {
 		for _, plugin := range plugins.host.Current(directory) {
@@ -77,15 +132,33 @@ func (routes *configRoutes) reloadReferences(directory string, scope *configLoca
 	}
 	sources = resource.ApplyConfigReferences(directory, entries, sources)
 	rows, repositories := resource.ResolveReferences(sources, routes.repos.Directory)
-	if reflect.DeepEqual(previous.rows, rows) && reflect.DeepEqual(previous.repositories, repositories) {
+	rowsChanged := !reflect.DeepEqual(previous.rows, rows)
+	if previous.guidance != nil && !rowsChanged && reflect.DeepEqual(previous.repositories, repositories) {
 		return
 	}
-	snapshot := &referenceSnapshot{rows: rows, repositories: repositories}
+	snapshot := &referenceSnapshot{rows: rows, repositories: repositories, guidance: referenceGuidance(rows)}
 	scope.references.Store(snapshot)
 	routes.refreshReferences(scope.ctx, snapshot)
-	if !reflect.DeepEqual(previous.rows, rows) {
+	if rowsChanged {
 		routes.runtime.events.publishVolatile("reference.updated", directory, struct{}{})
 	}
+}
+
+func referenceGuidance(rows []resource.Reference) []session.V2ReferenceInstruction {
+	guidance := make([]session.V2ReferenceInstruction, 0)
+	for _, row := range rows {
+		if row.Description != nil {
+			guidance = append(guidance, session.V2ReferenceInstruction{Name: row.Name, Path: row.Path, Description: *row.Description})
+		}
+	}
+	if len(guidance) > 1 {
+		// Stock's default locale compares accents and case after the letters.
+		order := collate.New(language.English)
+		slices.SortStableFunc(guidance, func(a, b session.V2ReferenceInstruction) int {
+			return order.CompareString(a.Name, b.Name)
+		})
+	}
+	return guidance
 }
 
 func (routes *configRoutes) refreshReferenceLocations() {
