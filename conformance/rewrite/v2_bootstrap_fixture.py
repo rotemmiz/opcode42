@@ -44,7 +44,8 @@ def git(workspace, env, *args):
 def initialize_repository(workspace, env):
     workspace.mkdir()
     git(workspace, env, "init", "--quiet", "--object-format=sha1")
-    git(workspace, env, "commit", "--quiet", "--allow-empty", "-m", "V2 Bootstrap Fixture")
+    git(workspace, env, "-c", "user.name=V2 Bootstrap Fixture", "-c", "user.email=fixture@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "V2 Bootstrap Fixture")
 
 
 def prepare(state, env):
