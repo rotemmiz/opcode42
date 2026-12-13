@@ -11,6 +11,7 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
+	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/pty"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/v2shell"
@@ -117,6 +118,7 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	options := v2shell.StartOptions{
 		Location: turn.directory(), Cwd: cwd, Command: input.Command, Shell: shell, SessionID: turn.row.ID,
 		Metadata: map[string]any{"sessionID": turn.row.ID, "callID": span.ID},
+		Tool:     &v2shell.ToolShellOwner{Slug: turn.row.Slug, Created: turn.row.Time.Created, NotificationID: id.Ascending(id.Message)},
 	}
 	if input.Background {
 		options.Timeout = timeout

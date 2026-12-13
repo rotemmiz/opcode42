@@ -13,6 +13,7 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/pty"
 	"github.com/rotemmiz/opcode42/internal/ptyhelper"
+	"github.com/rotemmiz/opcode42/internal/v2shell"
 )
 
 // PersistentPTYOwner supplies the listener's private retained-terminal helper.
@@ -25,6 +26,7 @@ type PersistentPTYOwner interface {
 
 type persistentPTYRoutes struct {
 	owner    PersistentPTYOwner
+	shells   *v2shell.Manager
 	events   *eventFeed
 	cwd      string
 	cors     []string
@@ -474,6 +476,9 @@ func (routes *persistentPTYRoutes) handoff(w http.ResponseWriter, r *http.Reques
 		routes.prepareBy = time.Now().Add(2 * time.Minute)
 		if prepared != nil {
 			routes.prepareBy = time.UnixMilli(prepared.ExpiresAt)
+			if routes.shells != nil {
+				routes.shells.PrepareHandoff(routes.prepareBy)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, struct {
@@ -491,6 +496,9 @@ func (routes *persistentPTYRoutes) shutdown(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	routes.prepared, routes.prepareBy = nil, time.Time{}
+	if routes.shells != nil {
+		routes.shells.PrepareHandoff(time.Time{})
+	}
 	routes.selectionMu.Lock()
 	clear(routes.current)
 	routes.selectionMu.Unlock()

@@ -92,6 +92,11 @@ func (runtime *promptRuntime) finishShellObservation(wait *foregroundToolShell, 
 }
 
 func (runtime *promptRuntime) watchToolShell(owner session.ReadRow, process *v2shell.Process) {
+	ctx, cancel := context.WithTimeout(runtime.parent, 2*time.Second)
+	if err := process.Background(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		slog.Warn("retain background shell for handoff", "session", owner.ID, "shell", process.Info().ID, "error", err)
+	}
+	cancel()
 	done := make(chan struct{})
 	runtime.mu.Lock()
 	runtime.workers[done] = struct{}{}
@@ -137,7 +142,11 @@ func (runtime *promptRuntime) completeToolShell(owner session.ReadRow, process *
 		return session.ErrNotFound
 	}
 	inbox := promptInbox{writer: runtime.writer, wake: runtime.wake}
-	item := session.InboxItem{ID: id.Ascending(id.Message), SessionID: row.ID, Type: "synthetic", Delivery: inboxSteer, Payload: payload}
+	notificationID := process.NotificationID()
+	if notificationID == "" {
+		notificationID = id.Ascending(id.Message)
+	}
+	item := session.InboxItem{ID: notificationID, SessionID: row.ID, Type: "synthetic", Delivery: inboxSteer, Payload: payload}
 	_, err = inbox.persistSyntheticLocked(ctx, row, item, true)
 	return err
 }

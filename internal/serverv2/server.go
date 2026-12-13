@@ -94,7 +94,7 @@ func (server *Server) Wait(ctx context.Context) error {
 // Close finishes canceled prompt workers and stops all owned shell processes.
 func (server *Server) Close(ctx context.Context) error {
 	if server.persistentPTY != nil {
-		server.persistentPTY.Close()
+		defer server.persistentPTY.Close()
 	}
 	err := server.terminals.close(ctx)
 	if server.sessionShell != nil {
@@ -230,6 +230,7 @@ func New(opts Options) (*Server, error) {
 	permissions := newPermissionRuntime(writer)
 	var shells *v2shell.Manager
 	var sessionShell *sessionShellRoutes
+	var recoveredShells []v2shell.RecoveredToolShell
 	if opts.ShellStateDir != "" {
 		shells, err = v2shell.NewManager(opts.ShellStateDir, func(location string, info v2shell.Info) {
 			events.publishVolatile("shell.exited", location, struct {
@@ -240,6 +241,15 @@ func New(opts Options) (*Server, error) {
 		})
 		if err != nil {
 			return nil, err
+		}
+		retained.shells = shells
+		if opts.PersistentPTY != nil {
+			ctx, cancel := context.WithTimeout(prompts.parent, 5*time.Second)
+			recoveredShells, err = shells.UsePipeHelper(ctx, opts.PersistentPTY)
+			cancel()
+			if err != nil {
+				return nil, fmt.Errorf("recover retained shells: %w", err)
+			}
 		}
 		sessionShell = newSessionShellRoutes(writer, shells, opts.Stopping)
 		mux.Post("/api/session/{sessionID}/shell", sessionShell.execute)
@@ -349,6 +359,10 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/session/{sessionID}/context", sessionContextHandler(opts.Transcript))
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
 	mux.Get("/api/session/{sessionID}/message/{messageID}", sessionMessageHandler(opts.Transcript, prompts))
+	for _, shell := range recoveredShells {
+		owner := session.ReadRow{Info: session.Info{ID: shell.SessionID, Slug: shell.Owner.Slug, Time: session.Time{Created: shell.Owner.Created}}}
+		prompts.watchToolShell(owner, shell.Process)
+	}
 	return &Server{
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, locations.middleware(mux)), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
