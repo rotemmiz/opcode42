@@ -499,6 +499,9 @@ jobs:
           mkdir -p "$results"
           python3 -B conformance/rewrite/v2_plugin_fixture.py --oracle "$archive" \
             --candidate "$candidate" --candidate-config "$settings" --output "$results/paired.json"
+          python3 -B conformance/rewrite/v2_reference_fixture.py --oracle "$archive" \
+            --candidate "$candidate" --candidate-config "$settings" --plugin-host "$plugin_host/worker.ts" \
+            --output "$results/reference-paired.json"
           python3 -B packages/opcode42-plugin-host/v2-probe/upstream.py "$archive" "$plugin_host/fixtures/worktree" \
             --candidate "$candidate" --candidate-config "$settings" > "$results/worktree-plugin.json"
           python3 -B conformance/rewrite/capture_released_sdk_smoke.py "$archive" "$results/stock" \

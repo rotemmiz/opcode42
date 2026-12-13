@@ -1,0 +1,6 @@
+{
+  "name": "opcode42-reference-fixture",
+  "private": true,
+  "type": "module",
+  "exports": { "./server": "./server.js" }
+}

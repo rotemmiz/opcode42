@@ -44,6 +44,7 @@ CANDIDATE_FIXTURES = {
     "v2_filesystem_reads_fixture.py": "fs.list fs.read",
     "v2_vcs_metadata_fixture.py": "vcs.get vcs.base vcs.branch.list",
     "v2_vcs_init_fixture.py": "vcs.init",
+    "v2_reference_fixture.py": "reference.list",
     "v2_vcs_changes_fixture.py": "vcs.status vcs.diff",
     "v2_pty_fixture.py": "pty.list pty.create pty.get pty.update pty.remove pty.connect.token pty.connect",
     "v2_persistent_pty_fixture.py": (
