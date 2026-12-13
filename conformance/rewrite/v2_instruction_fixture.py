@@ -66,7 +66,7 @@ def background_tool_command(mode):
 
 
 @contextmanager
-def provider(held, release, summary_started, summary_release):
+def provider(held, release, summary_started, summary_release, *, authorization=None):
     requests, hook_requests = [], []
     rate_limited = False
 
@@ -82,6 +82,8 @@ def provider(held, release, summary_started, summary_release):
                 return
             value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(value)
+            if authorization is not None:
+                authorization.append(self.headers.get("Authorization"))
             if self.headers.get("x-fixture-kind"):
                 hook_requests.append({"path": self.path, "headers": {
                     key.lower(): value for key, value in self.headers.items()

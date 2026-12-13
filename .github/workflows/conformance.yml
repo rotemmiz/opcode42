@@ -318,6 +318,20 @@ jobs:
           name: v2-migration-evidence
           path: ${{ runner.temp }}/v2-migration-evidence.json
           if-no-files-found: ignore
+      - name: Compare Go credential migration and selection with OpenCode V2
+        run: |
+          python3 -B conformance/rewrite/v2_credential_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-credential-evidence.json"
+      - name: Upload V2 credential evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-credential-evidence
+          path: ${{ runner.temp }}/v2-credential-evidence.json
+          if-no-files-found: ignore
       - name: Compare Go prompt admission and crash recovery with pinned OpenCode V2
         run: |
           python3 -B conformance/rewrite/v2_prompt_admission_fixture.py \

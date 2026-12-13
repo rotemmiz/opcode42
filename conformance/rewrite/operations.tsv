@@ -4,11 +4,11 @@ v2.4.5	agent.get	GET	/api/agent/{agentID}	Tools	standard	200,400,401,404			v2_ca
 v2.4.5	command.list	GET	/api/command	Tools	standard	200,400,401,404			../../android/e2e/v2_fixture.py	v2-native-opt-in
 v2.4.5	config.get	GET	/api/config	Core	standard	200,400,401,404			v2_config_fixture.py	v2-native-opt-in
 v2.4.5	config.shells	GET	/api/config/shell	Core	standard	200,400,401,404			v2_catalog_details_fixture.py	v2-native-opt-in
-v2.4.5	credential.list	GET	/api/credential	Providers	standard	200,400,401				v2-listener-pending
-v2.4.5	credential.create	POST	/api/credential	Providers	standard	200,400,401,409				v2-listener-pending
-v2.4.5	credential.remove	DELETE	/api/credential/{credentialID}	Providers	standard	204,400,401				v2-listener-pending
-v2.4.5	credential.update	PATCH	/api/credential/{credentialID}	Providers	standard	204,400,401				v2-listener-pending
-v2.4.5	credential.activate	POST	/api/credential/{credentialID}/activate	Providers	standard	204,400,401				v2-listener-pending
+v2.4.5	credential.list	GET	/api/credential	Providers	standard	200,400,401			v2_credential_fixture.py	v2-native-opt-in
+v2.4.5	credential.create	POST	/api/credential	Providers	standard	200,400,401,409			v2_credential_fixture.py	v2-native-opt-in
+v2.4.5	credential.remove	DELETE	/api/credential/{credentialID}	Providers	standard	204,400,401			v2_credential_fixture.py	v2-native-opt-in
+v2.4.5	credential.update	PATCH	/api/credential/{credentialID}	Providers	standard	204,400,401			v2_credential_fixture.py	v2-native-opt-in
+v2.4.5	credential.activate	POST	/api/credential/{credentialID}/activate	Providers	standard	204,400,401			v2_credential_fixture.py	v2-native-opt-in
 v2.4.5	debug.heapDump	POST	/api/debug/heap-dump	Core	standard	200,400,401,500				v2-listener-pending
 v2.4.5	debug.location.evict	DELETE	/api/debug/location	Core	standard	204,400,401			v2_location_lifecycle_fixture.py	v2-native-opt-in
 v2.4.5	debug.location.list	GET	/api/debug/location	Core	standard	200,400,401			v2_location_lifecycle_fixture.py	v2-native-opt-in

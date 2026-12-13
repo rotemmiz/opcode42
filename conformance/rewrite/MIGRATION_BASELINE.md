@@ -34,3 +34,9 @@ OPCODE_DB=/absolute/path/to/destination.sqlite ./opcoded --experimental-v2 --imp
 The authenticated migration status route reports the committed session count, completion, or the failing export number. Restart with the same file to resume from the last committed session. Starting without the file while an import is incomplete reports `required`. Keep the original file until the import is complete. A destination ID conflict leaves the existing session intact and the checkpoint at the last successful export. Resolve the collision on the destination or restore a separate clean destination copy and resume the original file.
 
 `v2_migration_fixture.py` runs this flow from sessions created with upstream 1.15.11. It interrupts both daemons mid-migration and checks identifiers, archive metadata, parentage, the inline attachment, destination paths and the Go journal after restart.
+
+## Provider credentials
+
+On its first V2 startup, Opcode42 copies supported records from OpenCode's legacy `auth.json` into the destination database. Keep that file with an offline backup if it is needed for V1 rollback. V2 leaves the original file intact. On POSIX systems the daemon opens the database and its SQLite sidecars with owner-only permissions. Backups of the V2 database contain the stored credentials.
+
+`v2_credential_fixture.py` verifies the conversion, selection, removal and restart behavior with synthetic credentials and a loopback provider.
