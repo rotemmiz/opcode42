@@ -48,7 +48,7 @@ var bundledIntegrations = sync.OnceValue(func() map[string]Integration {
 	return result
 })
 
-// Integrations combines the pinned registry with models.dev providers and the location's provider config.
+// Integrations returns the built-in registry before plugins and configured providers add their methods.
 func (r *Resolver) Integrations(ctx context.Context, cfg map[string]any) map[string]Integration {
 	integrations := maps.Clone(bundledIntegrations())
 	if os.Getenv("OPENCODE_DISABLE_MODELS_FETCH") == "" {
@@ -60,8 +60,15 @@ func (r *Resolver) Integrations(ctx context.Context, cfg map[string]any) map[str
 				Methods: []IntegrationMethod{{Type: "key"}, {Type: "env", Names: &provider.Env}}}
 		}
 	}
-	configured := providerConfigs(cfg)
-	for id, value := range configured {
+	azure := integrations["azure"]
+	azure.Methods = azureIntegrationMethods(azure.Methods, object(providerConfigs(cfg)["azure"]))
+	integrations[azure.ID] = azure
+	return integrations
+}
+
+// ConfigureIntegrations applies the configured provider transform after the plugin transforms.
+func ConfigureIntegrations(integrations map[string]Integration, cfg map[string]any) {
+	for id, value := range providerConfigs(cfg) {
 		entry := object(value)
 		integration, known := integrations[id]
 		if !known {
@@ -82,10 +89,6 @@ func (r *Resolver) Integrations(ctx context.Context, cfg map[string]any) map[str
 		}
 		integrations[id] = integration
 	}
-	azure := integrations["azure"]
-	azure.Methods = azureIntegrationMethods(azure.Methods, object(configured["azure"]))
-	integrations[azure.ID] = azure
-	return integrations
 }
 
 func azureIntegrationMethods(methods []IntegrationMethod, entry map[string]any) []IntegrationMethod {

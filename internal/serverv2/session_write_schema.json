@@ -3854,6 +3854,56 @@
       ],
       "additionalProperties": false,
       "$comment": "methodID,label"
+    },
+    "oauthStart": {
+      "type": "object",
+      "properties": {
+        "methodID": {
+          "$ref": "#/$defs/Integration.MethodID"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Form.Answer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "methodID"
+      ],
+      "additionalProperties": false,
+      "$comment": "methodID,answer,label"
+    },
+    "oauthComplete": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "code"
     }
   }
 }

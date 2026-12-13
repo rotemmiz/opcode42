@@ -37,6 +37,7 @@ type integrationAttempt struct {
 	integration v2provider.Integration
 	status      integrationAttemptStatus
 	progress    func() string
+	oauth       *oauthSignIn
 	cancel      context.CancelFunc
 	retention   *time.Timer
 }
@@ -144,7 +145,7 @@ func (attempts *integrationAttempts) lookup(kind string) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodGet {
-			if _, ok := attempts.routes.find(w, r, directory, integrationID, nil); !ok {
+			if !attempts.routes.exists(w, r, directory, integrationID) {
 				return
 			}
 		}

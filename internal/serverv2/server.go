@@ -328,6 +328,11 @@ func New(opts Options) (*Server, error) {
 			mux.Post(path, signIns.connectCommand)
 			mux.Get(path+"/{attemptID}", signIns.lookup("Command"))
 			mux.Delete(path+"/{attemptID}", signIns.lookup("Command"))
+			path = "/api/integration/{integrationID}/connect/oauth"
+			mux.Post(path, signIns.connectOAuth)
+			mux.Get(path+"/{attemptID}", signIns.lookup("OAuth"))
+			mux.Delete(path+"/{attemptID}", signIns.lookup("OAuth"))
+			mux.Post(path+"/{attemptID}/complete", signIns.completeOAuth)
 		}
 	}
 	locations := &locationLifecycle{

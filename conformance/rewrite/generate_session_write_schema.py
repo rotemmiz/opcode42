@@ -109,6 +109,8 @@ def generate():
     include("integrationKey", request("/api/integration/{integrationID}/connect/key"))
     include("integrationExternal", request("/api/integration/{integrationID}/connect/external"))
     include("integrationCommand", request("/api/integration/{integrationID}/connect/command"))
+    include("oauthStart", request("/api/integration/{integrationID}/connect/oauth"))
+    include("oauthComplete", request("/api/integration/{integrationID}/connect/oauth/{attemptID}/complete"))
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Generated from conformance/rewrite/openapi/v2.4.5.json by generate_session_write_schema.py",
