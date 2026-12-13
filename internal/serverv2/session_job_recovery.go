@@ -11,7 +11,7 @@ import (
 )
 
 func (runtime *promptRuntime) recoverShellJobs(shells []v2shell.RecoveredToolShell) error {
-	defer runtime.writer.lockMutations()()
+	// Bootstrap settles all adopted tool calls before starting any watcher or turn.
 	ctx := runtime.parent
 	jobs, err := runtime.writer.sessions.ListV2ShellJobs(ctx)
 	if err != nil {
@@ -21,17 +21,38 @@ func (runtime *promptRuntime) recoverShellJobs(shells []v2shell.RecoveredToolShe
 	for _, job := range jobs {
 		pending[job.ShellID] = job
 	}
+	var adopted []*toolShellJob
+	resumes := make(map[string]session.ReadRow)
 	for _, shell := range shells {
 		id := shell.Process.Info().ID
 		if stored := pending[id]; stored.Cancelled {
 			shell.Process.Stop()
 			continue
 		}
-		if err := runtime.adoptShellJob(ctx, shell); err != nil {
+		job, resume, err := runtime.adoptShellJob(ctx, shell)
+		if err != nil {
 			slog.Warn("adopt V2 shell job", "shell", id, "error", err)
 			continue
 		}
 		delete(pending, id)
+		if resume != nil {
+			resumes[resume.ID] = *resume
+		}
+		if job != nil {
+			if shell.Finished {
+				// Put offline output in the inbox before starting a resumed
+				// model request, together with any restart notice.
+				ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				err := runtime.completeToolShell(ctx, job, false)
+				cancel()
+				if err == nil {
+					resumes[job.owner.ID] = job.owner
+					continue
+				}
+				slog.Warn("complete offline V2 shell job", "shell", id, "error", err)
+			}
+			adopted = append(adopted, job)
+		}
 	}
 
 	// A second listener can use the same database. Only recover jobs whose
@@ -54,37 +75,71 @@ func (runtime *promptRuntime) recoverShellJobs(shells []v2shell.RecoveredToolShe
 			}
 		}
 	}
+	defer runtime.writer.lockMutations()()
+	for _, job := range adopted {
+		runtime.shellJobs[job.process.Info().ID] = job
+		runtime.watchToolShell(job, job.directory)
+	}
+	inbox := promptInbox{writer: runtime.writer, wake: runtime.wake}
+	for _, row := range resumes {
+		inbox.resumeSynthetic(row)
+	}
 	return nil
 }
 
-func (runtime *promptRuntime) adoptShellJob(ctx context.Context, shell v2shell.RecoveredToolShell) error {
+func (runtime *promptRuntime) adoptShellJob(ctx context.Context, shell v2shell.RecoveredToolShell) (*toolShellJob, *session.ReadRow, error) {
 	row, err := runtime.writer.sessions.GetV2(ctx, shell.SessionID)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if row.Slug != shell.Owner.Slug || row.Time.Created != shell.Owner.Created {
-		return session.ErrNotFound
+		return nil, nil, session.ErrNotFound
 	}
 	receipt := session.InboxItem{ID: shell.Owner.NotificationID, SessionID: row.ID, Type: "synthetic"}
 	_, pending, found, err := runtime.writer.sessions.FindInboxReceiptV2(ctx, receipt)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if found {
 		if pending {
-			inbox := promptInbox{writer: runtime.writer, wake: runtime.wake}
-			inbox.resumeSynthetic(row)
+			return nil, &row, nil
 		}
-		return nil
+		return nil, nil, nil
+	}
+
+	handoff, err := runtime.shellHandoff(ctx, row, shell)
+	if err != nil {
+		return nil, nil, err
+	}
+	if handoff == nil && !shell.Background {
+		// A retained foreground pipe can outlive a call already settled by
+		// its first listener. It no longer needs a completion watcher.
+		shell.Process.Stop()
+		return nil, nil, nil
 	}
 	job := &toolShellJob{owner: row, directory: shell.Location, process: shell.Process}
 	info := shell.Process.Info()
-	if _, err := runtime.writer.sessions.TrackV2ShellJobs(ctx, []session.V2ShellJob{job.record(info)}, nil); err != nil {
-		return err
+	var note *session.InboxItem
+	if handoff != nil {
+		note = handoff.note
 	}
-	runtime.shellJobs[info.ID] = job
-	runtime.watchToolShell(job, job.directory)
-	return nil
+	seq, err := runtime.writer.sessions.TrackV2ShellJobs(ctx, []session.V2ShellJob{job.record(info)}, note)
+	if err != nil {
+		return nil, nil, err
+	}
+	if note != nil {
+		inbox := promptInbox{writer: runtime.writer}
+		inbox.publishAdmission(inbox.sessionDirectory(row), *note, seq)
+	}
+	if handoff != nil {
+		if err := handoff.settle(ctx, info); err != nil {
+			return nil, nil, err
+		}
+		if handoff.resume {
+			return job, &row, nil
+		}
+	}
+	return job, nil, nil
 }
 
 func (runtime *promptRuntime) reportLostShellJob(ctx context.Context, job session.V2ShellJob) error {

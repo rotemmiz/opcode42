@@ -150,15 +150,15 @@ func (runtime *promptRuntime) watchToolShell(job *toolShellJob, directory string
 			close(done)
 			runtime.mu.Unlock()
 		}()
-		if err := runtime.completeToolShell(job); err != nil && !errors.Is(err, session.ErrNotFound) && !errors.Is(err, context.Canceled) {
+		if err := runtime.completeToolShell(runtime.parent, job, true); err != nil && !errors.Is(err, session.ErrNotFound) && !errors.Is(err, context.Canceled) {
 			slog.Error("record background shell result", "session", job.owner.ID, "shell", shellID, "error", err)
 		}
 	}()
 }
 
-func (runtime *promptRuntime) completeToolShell(job *toolShellJob) error {
+func (runtime *promptRuntime) completeToolShell(ctx context.Context, job *toolShellJob, resume bool) error {
 	owner, process := job.owner, job.process
-	info, err := process.Wait(runtime.parent)
+	info, err := process.Wait(ctx)
 	if err != nil {
 		return err
 	}
@@ -174,7 +174,7 @@ func (runtime *promptRuntime) completeToolShell(job *toolShellJob) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(runtime.parent, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	defer runtime.writer.lockMutations()()
 	row, err := runtime.writer.sessions.GetV2(ctx, owner.ID)
@@ -189,7 +189,7 @@ func (runtime *promptRuntime) completeToolShell(job *toolShellJob) error {
 	if job.cancelledAt == 0 {
 		runtime.publishJob(job.info(), job.directory)
 	}
-	_, err = inbox.persistSyntheticLocked(ctx, row, item, true)
+	_, err = inbox.persistSyntheticLocked(ctx, row, item, resume)
 	if err == nil {
 		delete(runtime.shellJobs, info.ID)
 	}

@@ -40,8 +40,10 @@ type promptRuntime struct {
 	shellJobs map[string]*toolShellJob
 }
 
+var errPromptStopped = errors.New("prompt stopped by caller")
+
 type promptRun struct {
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	done   chan struct{}
 	next   promptWake
 	active bool
@@ -103,7 +105,7 @@ func (runtime *promptRuntime) schedule(sessionID string, mode promptWake) {
 }
 
 func (runtime *promptRuntime) startLocked(sessionID string, mode promptWake) {
-	ctx, cancel := context.WithCancel(runtime.parent)
+	ctx, cancel := context.WithCancelCause(runtime.parent)
 	run := &promptRun{cancel: cancel, done: make(chan struct{}), active: true}
 	runtime.runs[sessionID] = run
 	runtime.workers[run.done] = struct{}{}
@@ -117,7 +119,7 @@ func (runtime *promptRuntime) worker(ctx context.Context, sessionID string, run 
 		close(run.done)
 		runtime.mu.Unlock()
 	}()
-	defer run.cancel()
+	defer run.cancel(nil)
 	for {
 		if err := runtime.execute(ctx, sessionID, run, mode); err != nil && !errors.Is(err, session.ErrNotFound) &&
 			!errors.Is(err, context.Canceled) {
@@ -156,7 +158,7 @@ func (runtime *promptRuntime) removeSession(sessionID string) {
 	defer runtime.mu.Unlock()
 	if run := runtime.runs[sessionID]; run != nil {
 		delete(runtime.runs, sessionID)
-		run.cancel()
+		run.cancel(errPromptStopped)
 	}
 	if summary := runtime.summaries[sessionID]; summary != nil {
 		delete(runtime.summaries, sessionID)
@@ -263,7 +265,7 @@ func (runtime *promptRuntime) interrupt(w http.ResponseWriter, r *http.Request) 
 		if resume {
 			active.next = wakeControls
 		}
-		active.cancel()
+		active.cancel(errPromptStopped)
 	}
 	runtime.mu.Unlock()
 	if resume && !interrupted {
@@ -306,6 +308,9 @@ func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run
 		return err
 	}
 	err = turn.run(ctx, mode, standalone)
+	if errors.Is(err, errShellHandoff) {
+		return nil
+	}
 	if err != nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}

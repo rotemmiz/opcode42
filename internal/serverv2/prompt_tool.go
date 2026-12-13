@@ -134,6 +134,9 @@ func (step *promptStep) runTools(ctx context.Context, agent string) error {
 			return fmt.Errorf("provider did not complete tool call %s", span.ID)
 		}
 		content, metadata, err := step.turn.runtime.tools.execute(ctx, step.turn, step.mcp, step.assistant.ID, agent, span)
+		if errors.Is(err, errShellHandoff) {
+			return err
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -149,16 +152,21 @@ func (step *promptStep) runTools(ctx context.Context, agent string) error {
 			}
 			continue
 		}
-		now := time.Now().UnixMilli()
-		span.Time.Completed = &now
-		span.State.Status, span.State.Content, span.State.Metadata = "completed", content, &metadata
-		if err := step.project(ctx, "session.tool.success", now, map[string]any{
-			"id": span.ID, "content": content, "metadata": metadata, "executed": false,
-		}); err != nil {
+		if err := step.completeTool(ctx, span, content, metadata); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (step *promptStep) completeTool(ctx context.Context, span *assistantSpan, content []json.RawMessage, metadata map[string]any) error {
+	now := time.Now().UnixMilli()
+	span.Time.Completed = &now
+	span.State.Status, span.State.Content, span.State.Metadata = "completed", content, &metadata
+	executed := span.Executed != nil && *span.Executed
+	return step.project(ctx, "session.tool.success", now, map[string]any{
+		"id": span.ID, "content": content, "metadata": metadata, "executed": executed,
+	})
 }
 
 func (step *promptStep) failTool(ctx context.Context, span *assistantSpan, cause error) error {

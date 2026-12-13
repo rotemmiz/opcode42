@@ -118,7 +118,10 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	options := v2shell.StartOptions{
 		Location: turn.directory(), Cwd: cwd, Command: input.Command, Shell: shell, SessionID: turn.row.ID,
 		Metadata: map[string]any{"sessionID": turn.row.ID, "callID": span.ID},
-		Tool:     &v2shell.ToolShellOwner{Slug: turn.row.Slug, Created: turn.row.Time.Created, NotificationID: id.Ascending(id.Message)},
+		Tool: &v2shell.ToolShellOwner{
+			Slug: turn.row.Slug, Created: turn.row.Time.Created, NotificationID: id.Ascending(id.Message),
+			AssistantID: messageID, CallID: span.ID, RestartID: id.Ascending(id.Message),
+		},
 	}
 	if input.Background {
 		options.Timeout = timeout
@@ -137,6 +140,9 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	waitCtx, cancel := context.WithTimeout(observing, timeout)
 	info, waitErr := process.Wait(waitCtx)
 	cancel()
+	if turn.runtime.parent.Err() != nil && !errors.Is(context.Cause(ctx), errPromptStopped) && process.HandingOff() {
+		return nil, nil, errShellHandoff
+	}
 	timedOut := ctx.Err() == nil && errors.Is(waitErr, context.DeadlineExceeded)
 	backgrounded, cancelled, err := turn.runtime.finishShellObservation(ctx, job, timedOut)
 	if err != nil {
@@ -238,14 +244,18 @@ func shellToolFault(format string, args ...any) promptFault {
 }
 
 func backgroundShellResult(info v2shell.Info, timeout time.Duration) ([]json.RawMessage, map[string]any, error) {
-	text := fmt.Sprintf(
-		"Command moved to the background (shell ID: %s).\nPID: %d\nOutput is streaming to: %s", info.ID, info.PID, info.File,
-	)
+	text := fmt.Sprintf("Command moved to the background (shell ID: %s).", info.ID)
+	metadata := map[string]any{"status": "running", "truncated": false, "shellID": info.ID}
+	if info.PID != 0 {
+		text += fmt.Sprintf("\nPID: %d", info.PID)
+		metadata["pid"] = info.PID
+	}
+	text += "\nOutput is streaming to: " + info.File
 	if timeout > 0 {
 		text += fmt.Sprintf("\n\nThe command reached its %s timeout and is still running in the background.", timeout)
 	}
 	content, err := shellTextContent([]string{text, "Continue with other work. The session will receive a completion notice when this command finishes."})
-	return content, map[string]any{"status": "running", "truncated": false, "shellID": info.ID, "pid": info.PID}, err
+	return content, metadata, err
 }
 
 func shellTextContent(lines []string) ([]json.RawMessage, error) {

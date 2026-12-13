@@ -153,6 +153,9 @@ func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Se
 		turn.precomputeSummary(ctx, selected, window, request)
 		err = step.stream(ctx, selected, request)
 	}
+	if errors.Is(err, errShellHandoff) {
+		return false, err
+	}
 	if err != nil {
 		if allowRecovery && !step.started && ctx.Err() == nil && request != nil && automaticCompactionEnabled(selected) {
 			if _, overflow, _ := compactionSizeError(err); overflow {
