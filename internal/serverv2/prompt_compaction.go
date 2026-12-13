@@ -320,11 +320,7 @@ func (work *compactionRecord) addUsage(result generatedSessionText) {
 		work.Tokens, work.Cost = &result.Tokens, &result.Cost
 		return
 	}
-	work.Tokens.Input += result.Tokens.Input
-	work.Tokens.Output += result.Tokens.Output
-	work.Tokens.Reasoning += result.Tokens.Reasoning
-	work.Tokens.Cache.Read += result.Tokens.Cache.Read
-	work.Tokens.Cache.Write += result.Tokens.Cache.Write
+	work.Tokens.Add(result.Tokens)
 	*work.Cost += result.Cost
 }
 
