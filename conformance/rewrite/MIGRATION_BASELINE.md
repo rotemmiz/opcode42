@@ -10,4 +10,13 @@ The script builds the two committed daemons and a scripted model from the pinned
 
 The SQLite online backup runs while the old daemon is live and its WAL contains data. The script verifies the source database and WAL hashes before and after copying, then makes the backup read-only. It writes a source-only change and restarts the old daemon to check that the edit survived. The newer daemon upgrades a separate copy to schema version 2 and restarts, preserving the HTTP readback and legacy table hashes. A final copy of the unchanged backup reopens at schema version 1 with the old daemon. All inspected stores pass integrity and foreign-key checks.
 
-`backup.sqlite` is the protected handoff artifact and `evidence.json` records digests, readback, and SQLite results. Project paths point inside the generated output directory. Keep it private and copy the backup before opening it with a writable daemon. For future V2 acceptance, use that copy to test path remapping and interrupt/resume after a committed import batch, then compare durable V2 readback with the recorded V1 fixture. The commands here exercise V1 storage and API behavior.
+`backup.sqlite` is the protected handoff artifact and `evidence.json` records digests, readback, and SQLite results. Project paths point inside the generated output directory. Keep it private and copy the backup before opening it with a writable daemon.
+
+Pass `--candidate` to rehearse the native Go V2 upgrade with a built daemon.
+
+```sh
+go build -o /private/tmp/opcoded-v2 ./cmd/opcoded
+python3 conformance/rewrite/capture_v1_migration_baseline.py /private/tmp/opcode42-v2-migration-example --candidate /private/tmp/opcoded-v2
+```
+
+The candidate upgrades a separate copy and reads both projects and sessions over V2. The fixture compares metadata, message IDs and text, and the inline PNG with the V1 readback. It restarts V2, reopens the upgraded copy with the historical V1 daemon, creates another project and session there, and verifies all three after re-upgrading. Path remapping, interrupted import batches, and conflicting external imports need separate acceptance cases.

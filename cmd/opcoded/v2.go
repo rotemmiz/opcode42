@@ -69,6 +69,10 @@ func runV2(opts options) error {
 
 	stopping, stop := context.WithCancel(context.Background())
 	defer stop()
+	projects := project.NewCatalog(db)
+	if err := projects.IncludeLegacyProjects(stopping); err != nil {
+		return fmt.Errorf("include V1 projects in V2 catalog: %w", err)
+	}
 	persistentPTY, err := nativePersistentPTY(stopping, dbPath)
 	if err != nil {
 		return err
@@ -87,7 +91,7 @@ func runV2(opts options) error {
 		Auth:              authCfg,
 		Cwd:               cwd,
 		Address:           ln.Addr().(*net.TCPAddr),
-		Projects:          project.NewCatalog(db),
+		Projects:          projects,
 		Sessions:          session.NewStore(db),
 		Runs:              runstate.New(),
 		Transcript:        transcript.NewStore(db),

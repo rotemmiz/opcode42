@@ -70,6 +70,17 @@ func NewCatalog(db *storage.DB) *Catalog {
 	return &Catalog{db: db, now: time.Now, activated: make(map[string]time.Time)}
 }
 
+// IncludeLegacyProjects makes V1 projects visible on the V2 listener. Repeating
+// it at startup picks up projects created while running a V1 binary again.
+func (c *Catalog) IncludeLegacyProjects(ctx context.Context) error {
+	_, err := c.db.ExecContext(ctx, `
+		INSERT INTO project_catalog (project_id, canonical, time_created, time_updated, time_active)
+		SELECT p.id, p.worktree, p.time_created, p.time_updated, p.time_updated
+		FROM project AS p
+		WHERE NOT EXISTS (SELECT 1 FROM project_catalog AS c WHERE c.project_id = p.id)`)
+	return err
+}
+
 // Discover records a resolved project and checkout and returns the changed project, if any.
 func (c *Catalog) Discover(ctx context.Context, found Discovered) (*Info, error) {
 	var changedProject *Info
