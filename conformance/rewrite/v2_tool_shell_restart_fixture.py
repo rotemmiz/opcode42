@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pair detached tool-shell recovery across the released process-helper handoff."""
+"""Pair detached tool-shell recovery after planned and unplanned restarts."""
 
 import argparse
 import json
@@ -17,20 +17,20 @@ sys.dont_write_bytecode = True
 
 from capture import probe
 from capture_v2_persistent_restart import HANDOFF, SHUTDOWN, clear_owned, process, require, same_process, until, vanished
-from restart_process_fixture import available_port, restart_environment, restart_server
+from restart_process_fixture import available_port, crash_server, restart_environment, restart_server
 from v2_daemon import select_daemon
-from v2_instruction_fixture import BACKGROUND_TOOL_OUTPUT, BACKGROUND_TOOL_PROMPT, provider
+from v2_instruction_fixture import BACKGROUND_TOOL_OUTPUT, BACKGROUND_TOOL_PROMPT, background_tool_command, provider
 
 
-def exercise(daemon, state, report):
+def exercise(daemon, state, report, *, crash=False):
     workspace = state / "workspace"
     password = secrets.token_urlsafe(24)
     port = available_port()
     owned, shells = [], {}
     managed = daemon.source == "pinned-release"
 
-    def call(method, path, body=None, status=200):
-        response = probe(port, method, path, "opencode", body, password=password)
+    def call(method, path, body=None, status=200, *, target=port):
+        response = probe(target, method, path, "opencode", body, password=password)
         require(response["status"] == status, f"{method} {path}: HTTP {response['status']}, wanted {status}")
         return response.get("body")
 
@@ -55,9 +55,47 @@ def exercise(daemon, state, report):
         return [row for row in call("GET", path)["data"] if row["type"] == "synthetic" and
                 row.get("metadata", {}).get("shellID") == shells[mode]["id"]]
 
+    def pending_receipt(mode):
+        rows = call("GET", f"/api/session/{session(mode)}/inbox")["data"]
+        if not rows:
+            return None
+        shell_id = shells[mode]["id"]
+        command = background_tool_command(mode)
+        payload = {
+            "text": f'<background-result kind="shell" id="{shell_id}" state="cancelled" command="{command}">\n'
+                    "Command cancelled because the server restarted\n</background-result>",
+            "description": command,
+            "metadata": {"source": "shell", "shellID": shell_id, "jobID": shell_id, "state": "cancelled"},
+        }
+        require(len(rows) == 1 and rows[0]["type"] == "synthetic" and rows[0]["delivery"] == "steer" and
+                rows[0]["payload"] == payload, f"Unexpected recovered receipt for {mode}: {rows!r}")
+        return rows[0]
+
+    def verify_crash(listen, env, requests):
+        until(lambda: vanished(owned), "owner loss to stop the helper and both shells")
+        before = len(requests)
+        with listen(env, "after-crash"):
+            pending = {mode: until(lambda: pending_receipt(mode), f"{mode} crash receipt") for mode in shells}
+            require(all(not notices(mode) for mode in shells) and len(requests) == before,
+                    "Crash recovery woke an idle session")
+            require(not call("GET", "/api/experimental/job")["data"], "Lost jobs remained active")
+        with listen(env, "replay-crash"):
+            for mode, item in pending.items():
+                require(pending_receipt(mode) == item, f"Another restart changed the {mode} receipt")
+                call("POST", f"/api/session/{session(mode)}/prompt", {"text": "Resume the fixture session."})
+                wait(mode)
+                results = notices(mode)
+                require(len(results) == 1 and results[0]["id"] == item["id"] and
+                        results[0]["text"] == item["payload"]["text"] and not pending_receipt(mode),
+                        f"{mode} crash receipt did not reach history exactly once")
+        report["crash_contract"] = {
+            "helper_and_shells_lost": True, "recover_without_waking_model": True,
+            "pending_receipts_survived_repeat_restart": True, "each_notice_delivered_once": True,
+        }
+
     held, released, summary, summary_released = (Event() for _ in range(4))
     try:
-        with provider(held, released, summary, summary_released) as (config, _, _):
+        with provider(held, released, summary, summary_released) as (config, requests, _):
             env = restart_environment(state / "home", workspace, daemon.settings, config, password)
             if managed:
                 # The stock managed listener runs the boot recovery sweep.
@@ -96,8 +134,24 @@ def exercise(daemon, state, report):
                 jobs = call("GET", "/api/experimental/job?status=running")["data"]
                 require({row["id"] for row in jobs} == {row["id"] for row in shells.values()},
                         "Running tool shells did not appear in the job list before handoff")
-                handoff = call("POST", HANDOFF)["handoff"]
-                require(handoff is not None, "No helper handoff was returned for detached shell tools")
+                if crash:
+                    if not managed:
+                        # A separate Go listener can open the shared database while the owner is live.
+                        other = available_port()
+                        with restart_server(daemon.binary, daemon.settings, other, workspace, env, password,
+                                            state / "observer.log"):
+                            for mode in shells:
+                                require(not call("GET", f"/api/session/{session(mode)}/inbox", target=other)["data"],
+                                        "A second listener recovered a live owner's shell")
+                        report["live_owner_preserved"] = True
+                    crash_server(old, port)
+                else:
+                    handoff = call("POST", HANDOFF)["handoff"]
+                    require(handoff is not None, "No helper handoff was returned for detached shell tools")
+
+            if crash:
+                verify_crash(listen, env, requests)
+                return
 
             survived = [same_process(row, process(row["pid"])) for row in owned]
             report["after_stop"] = {"returncode": old.returncode, "helper_and_shells_alive": survived}
@@ -162,7 +216,8 @@ def main():
             state.mkdir()
             report[label] = daemon.evidence()
             try:
-                exercise(daemon, state, report[label])
+                exercise(daemon, state / "handoff", report[label])
+                exercise(daemon, state / "crash", report[label], crash=True)
             except (OSError, RuntimeError, ValueError, KeyError) as error:
                 failures.append(f"{label}: {error}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
