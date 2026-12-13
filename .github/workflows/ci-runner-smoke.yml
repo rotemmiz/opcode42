@@ -1,0 +1,31 @@
+name: Colima runner smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: github.repository == 'rotemmiz/opcode42'
+    runs-on: opcode42-colima-x64
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify runner environment
+        run: |
+          test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_ID" = 24.04
+          test "$(id -u)" -ne 0
+          test ! -S /var/run/docker.sock
+          test -w "$RUNNER_TOOL_CACHE"
+          git --version
+          cc --version
+          python3 --version

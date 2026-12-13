@@ -11,15 +11,12 @@ name: conformance
 # model and so is NOT a CI gate: it is opt-in and skip-gated on a provider key
 # (without GOOGLE_GENERATIVE_AI_API_KEY it SKIPs cleanly). Run it locally to
 # establish the agent-flow (prompt/tool/permission/compaction/abort) baseline.
-#
-# NOTE: hosted CI is currently usage-limited, so the active gate is a local
-# review subagent run before pushing (see tasks/verify.md). This workflow is the
-# eventual gate.
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -29,13 +26,18 @@ env:
 
 jobs:
   spec-drift:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.OPCODE42_CI_RUNNER == 'colima' && github.repository == 'rotemmiz/opcode42' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          'opcode42-colima-x64' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - name: Verify pinned V2 operation ledger
         run: python3 conformance/rewrite/generate.py --check
       - name: Build opcoded
@@ -48,6 +50,7 @@ jobs:
         run: bash scripts/check-spec-drift.sh http://127.0.0.1:4096
 
   self-diff:
+    # The paired model fixtures run Docker containers.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
