@@ -367,7 +367,7 @@ jobs:
             --candidate "$RUNNER_TEMP/v2-persistent-go/opcoded" \
             --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
             --output "$RUNNER_TEMP/v2-persistent-restart/shell-jobs.json"
-      - name: Compare detached tool shell recovery across V2 restarts
+      - name: Compare V2 tool shell recovery across restarts
         run: |
           python3 -B conformance/rewrite/v2_tool_shell_restart_fixture.py \
             --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \

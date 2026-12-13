@@ -22,11 +22,12 @@ from v2_daemon import select_daemon
 from v2_instruction_fixture import BACKGROUND_TOOL_OUTPUT, BACKGROUND_TOOL_PROMPT, background_tool_command, provider
 
 
-def exercise(daemon, state, report, *, crash=False):
+def exercise(daemon, state, report, scenario):
     workspace = state / "workspace"
     password = secrets.token_urlsafe(24)
     port = available_port()
     owned, shells = [], {}
+    foreground = scenario.startswith("foreground")
     managed = daemon.source == "pinned-release"
 
     def call(method, path, body=None, status=200, *, target=port):
@@ -50,9 +51,11 @@ def exercise(daemon, state, report, *, crash=False):
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_NONBLOCK), "w") as gate:
             gate.write(BACKGROUND_TOOL_OUTPUT)
 
+    def history(mode):
+        return call("GET", f"/api/session/{session(mode)}/message?order=asc")["data"]
+
     def notices(mode):
-        path = f"/api/session/{session(mode)}/message?order=asc"
-        return [row for row in call("GET", path)["data"] if row["type"] == "synthetic" and
+        return [row for row in history(mode) if row["type"] == "synthetic" and
                 row.get("metadata", {}).get("shellID") == shells[mode]["id"]]
 
     def pending_receipt(mode):
@@ -93,6 +96,72 @@ def exercise(daemon, state, report, *, crash=False):
             "pending_receipts_survived_repeat_restart": True, "each_notice_delivered_once": True,
         }
 
+    def verify_foreground(listen, env, handoff, assistant_id, requests):
+        mode = "manual"
+        sid = session(mode)
+        shell_id = shells[mode]["id"]
+        offline = scenario == "foreground-offline"
+
+        def adopt(ticket, name):
+            return listen({**env, "OPENCODE_PTY_HANDOFF": json.dumps(ticket)}, name)
+
+        def verify_job():
+            row = until(lambda: active_shells().get(sid), "original foreground shell")
+            require(row["id"] == shell_id and row["pid"] == owned[1]["pid"] and
+                    all(same_process(item, process(item["pid"])) for item in owned),
+                    "Foreground handoff changed the shell or helper identity")
+            jobs = until(lambda: call("GET", "/api/experimental/job")["data"], "adopted foreground job")
+            require([(job["id"], job["status"]) for job in jobs] == [(shell_id, "running")],
+                    "The original foreground shell was not the adopted job")
+
+        def restart_notices():
+            return [row for row in history(mode) if row.get("metadata", {}).get("notice") == "restart"]
+
+        if offline:
+            release_shell(mode)
+            until(lambda: vanished([owned[1]]), "foreground shell to finish while HTTP is offline")
+        with adopt(handoff, "foreground-resume"):
+            if offline:
+                require(same_process(owned[0], process(owned[0]["pid"])), "The offline result lost its helper")
+                until(lambda: notices(mode), "offline foreground completion")
+            else:
+                verify_job()
+            until(restart_notices, "restart notice")
+            wait(mode)
+            records = history(mode)
+            original = next(row for row in records if row["id"] == assistant_id)
+            tool = original["content"][0]["state"]
+            require(original["finish"] == "error" and original["error"]["type"] == "aborted" and
+                    tool["status"] == "completed" and tool["metadata"]["shellID"] == shell_id and
+                    tool["metadata"]["status"] == "running" and (offline or tool["metadata"]["pid"] == owned[1]["pid"]),
+                    "The original tool call did not settle as backgrounded in the interrupted step")
+            restart = restart_notices()
+            require(len(restart) == 1 and restart[0]["description"] == "Continuing after restart" and
+                    len(requests) == 2 and restart[0]["text"] in json.dumps(requests[-1]["messages"]) and
+                    shell_id in json.dumps(requests[-1]["messages"]), "The interrupted execution did not resume once")
+            handoff = call("POST", HANDOFF)["handoff"]
+            require(handoff is not None, "Missing repeat handoff ticket")
+
+        with adopt(handoff, "foreground-replay"):
+            if not offline:
+                verify_job()
+            wait(mode)
+            require(restart_notices() == restart and len(requests) == 2,
+                    "Repeating the handoff duplicated the restart notice or resumed execution")
+            if not offline:
+                release_shell(mode)
+                until(lambda: notices(mode), "completion of the adopted foreground shell")
+                wait(mode)
+            results = notices(mode)
+            require(len(results) == 1 and results[0]["metadata"]["state"] == "completed" and
+                    BACKGROUND_TOOL_OUTPUT in results[0]["text"] and len(requests) == (2 if offline else 3) and
+                    BACKGROUND_TOOL_OUTPUT in json.dumps(requests[-1]["messages"]),
+                    "The original shell output did not reach the model once")
+            call("POST", SHUTDOWN, status=204)
+            until(lambda: vanished(owned), "foreground helper and shell cleanup")
+        report[scenario] = {"same_helper": True, "finished_offline": offline, "original_tool_settled": True, "resumed_once": True,
+                            "repeat_handoff_did_not_resume": True, "completion_delivered_once": True}
+
     held, released, summary, summary_released = (Event() for _ in range(4))
     try:
         with provider(held, released, summary, summary_released) as (config, requests, _):
@@ -110,7 +179,7 @@ def exercise(daemon, state, report, *, crash=False):
                                       state / (name + ".log"), managed=managed)
 
             with listen(env, "before") as old:
-                for mode in ("manual", "explicit"):
+                for mode in (("manual",) if foreground else ("manual", "explicit")):
                     sid = session(mode)
                     path = "/api/session/" + sid
                     os.mkfifo(workspace / (".tool-release-" + mode))
@@ -127,14 +196,19 @@ def exercise(daemon, state, report, *, crash=False):
                     require(same_process(owned[0], parent), "The two shells did not share the process helper")
                     owned.append(child)
                     until((workspace / (".tool-ready-" + mode)).exists, mode + " shell readiness")
-                    if mode == "manual":
-                        call("POST", path + "/background", status=204)
-                    wait(mode)
-                    require(not notices(mode), "A shell reported completion while its gate was closed")
+                    if foreground:
+                        original = next(row for row in history(mode) if row["type"] == "assistant")
+                        require(original["content"][0]["state"]["status"] == "running",
+                                "The foreground tool was not still running")
+                    else:
+                        if mode == "manual":
+                            call("POST", path + "/background", status=204)
+                        wait(mode)
+                        require(not notices(mode), "A shell reported completion while its gate was closed")
                 jobs = call("GET", "/api/experimental/job?status=running")["data"]
-                require({row["id"] for row in jobs} == {row["id"] for row in shells.values()},
-                        "Running tool shells did not appear in the job list before handoff")
-                if crash:
+                expected = set() if foreground else {row["id"] for row in shells.values()}
+                require({row["id"] for row in jobs} == expected, "Unexpected running jobs before handoff")
+                if scenario == "crash":
                     if not managed:
                         # A separate Go listener can open the shared database while the owner is live.
                         other = available_port()
@@ -147,10 +221,15 @@ def exercise(daemon, state, report, *, crash=False):
                     crash_server(old, port)
                 else:
                     handoff = call("POST", HANDOFF)["handoff"]
-                    require(handoff is not None, "No helper handoff was returned for detached shell tools")
+                    require(handoff is not None, "No helper handoff was returned for shell tools")
+                    if scenario == "foreground-crash":
+                        crash_server(old, port)
 
-            if crash:
+            if scenario == "crash":
                 verify_crash(listen, env, requests)
+                return
+            if foreground:
+                verify_foreground(listen, env, handoff, original["id"], requests)
                 return
 
             survived = [same_process(row, process(row["pid"])) for row in owned]
@@ -216,8 +295,8 @@ def main():
             state.mkdir()
             report[label] = daemon.evidence()
             try:
-                exercise(daemon, state / "handoff", report[label])
-                exercise(daemon, state / "crash", report[label], crash=True)
+                for scenario in ("handoff", "crash", "foreground", "foreground-crash", "foreground-offline"):
+                    exercise(daemon, state / scenario, report[label], scenario)
             except (OSError, RuntimeError, ValueError, KeyError) as error:
                 failures.append(f"{label}: {error}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
