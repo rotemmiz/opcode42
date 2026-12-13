@@ -10,7 +10,7 @@ ensurePluginRuntime()
 
 const handlers = new Map<string, (...args: any[]) => unknown>()
 const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>()
-const worktreeCalls = new Map<number, AbortController>()
+const cancellableCalls = new Map<number, AbortController>()
 const maxFrameBytes = 64 << 20
 const commandOwner = new AsyncLocalStorage<unknown>()
 type SkillInfo = {
@@ -27,6 +27,15 @@ type SkillEditor = {
   add: (skill: SkillInfo) => void
   update: (id: string, update: (skill: SkillInfo) => void) => void
   remove: (id: string) => void
+}
+type VcsScope = { directory: string; worktree: string; canonical: string }
+type VcsProvider = {
+  id: string
+  init?: (scope: VcsScope, context: { signal: AbortSignal }) => Promise<void>
+}
+type VcsEditor = {
+  add: (provider: VcsProvider) => void
+  default: { get: () => string | undefined; set: (id: string) => void }
 }
 let nextID = 0
 let cleanup: (() => unknown) | undefined
@@ -83,6 +92,7 @@ async function activate(params: { directory: string; name?: string; options: unk
   type SessionHook = { execute: (event: object) => unknown; providerID?: string }
   const sessionHooks = new Map<string, SessionHook[]>()
   const skillTransforms = new Set<{ apply: (editor: SkillEditor) => void }>()
+  const vcsTransforms = new Set<{ apply: (editor: VcsEditor) => void }>()
   const skillChanged = async () => {
     if (pluginID) await callback("skill.changed", null)
   }
@@ -103,9 +113,29 @@ async function activate(params: { directory: string; name?: string; options: unk
     for (const { apply } of skillTransforms) apply(editor)
     return editor.list()
   })
+  handlers.set("vcs.init", async ({ id, scope }: { id: string; scope: VcsScope }, signal: AbortSignal) => {
+    const providers = new Map<string, VcsProvider>()
+    let selected: string | undefined
+    const editor: VcsEditor = {
+      add: (provider) => { providers.set(provider.id, provider) },
+      default: { get: () => selected, set: (id) => { selected = id } },
+    }
+    for (const { apply } of vcsTransforms) apply(editor)
+    const provider = providers.get(id)
+    await provider?.init?.(scope, { signal })
+    return { registered: provider !== undefined, initialized: provider?.init !== undefined }
+  })
   try {
     cleanup = await plugin.setup({
       options: params.options,
+      vcs: {
+        async transform(apply: (editor: VcsEditor) => void) {
+          const registration = { apply }
+          vcsTransforms.add(registration)
+          return { async dispose() { vcsTransforms.delete(registration) } }
+        },
+        async reload() {},
+      },
       worktree: {
         transform: async (transform: (editor: object) => void) => transform({
           add(strategy: { id: string; create: Function; list: Function; remove: Function }) {
@@ -193,7 +223,7 @@ async function activate(params: { directory: string; name?: string; options: unk
       },
     })
     pluginID = plugin.id
-    return { pluginID, server, methods, worktrees, skillTransforms: skillTransforms.size > 0, metrics: metrics() }
+    return { pluginID, server, methods, worktrees, vcsInit: true, skillTransforms: skillTransforms.size > 0, metrics: metrics() }
   } catch (error) {
     handlers.clear()
     throw error
@@ -245,11 +275,11 @@ function receive(line: string) {
     return
   }
   if (message.method === "$/cancelRequest") {
-    worktreeCalls.get(message.params?.id)?.abort()
+    cancellableCalls.get(message.params?.id)?.abort()
     return
   }
-  const controller = message.method.startsWith("worktree.") ? new AbortController() : undefined
-  if (controller) worktreeCalls.set(message.id, controller)
+  const controller = message.method.startsWith("worktree.") || message.method === "vcs.init" ? new AbortController() : undefined
+  if (controller) cancellableCalls.set(message.id, controller)
   // Dispatch without awaiting inside the reader so a callback result can arrive
   // while its initiating request is still running.
   void invoke(message.method, message.params, controller?.signal).then(
@@ -262,13 +292,13 @@ function receive(line: string) {
       if (message.id !== undefined) send({ id: message.id, error: framed ? { code: -32000, message: text, data } : text })
       else console.error(text)
     },
-  ).finally(() => { if (controller) worktreeCalls.delete(message.id) })
+  ).finally(() => { if (controller) cancellableCalls.delete(message.id) })
 }
 
 function closeInput() {
   if (!inputOpen) return
   inputOpen = false
-  for (const controller of worktreeCalls.values()) controller.abort()
+  for (const controller of cancellableCalls.values()) controller.abort()
   for (const request of pending.values()) request.reject(new Error("plugin input closed"))
   pending.clear()
   void deactivate().then(

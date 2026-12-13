@@ -59,6 +59,7 @@ type V2Plugin struct {
 	problem   string
 	methods   map[string]json.RawMessage
 	worktrees []string
+	vcsInit   bool
 	skills    atomic.Bool
 	peer      *conn
 	process   *os.Process
@@ -311,6 +312,7 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 			ID              string                     `json:"pluginID"`
 			Methods         map[string]json.RawMessage `json:"methods"`
 			Worktrees       []string                   `json:"worktrees"`
+			VCSInit         bool                       `json:"vcsInit"`
 			SkillTransforms bool                       `json:"skillTransforms"`
 		}
 		err = json.Unmarshal(activation, &result)
@@ -320,6 +322,7 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 		if err == nil {
 			plugin.id, plugin.methods = result.ID, result.Methods
 			plugin.worktrees = result.Worktrees
+			plugin.vcsInit = result.VCSInit
 			if result.SkillTransforms {
 				plugin.skills.Store(true)
 			}
@@ -385,6 +388,23 @@ func (plugin *V2Plugin) Worktrees() []string {
 		return nil
 	}
 	return plugin.worktrees
+}
+
+// InitializeVCS invokes an initializer only if this worker owns the provider.
+func (plugin *V2Plugin) InitializeVCS(ctx context.Context, provider string, scope any) (registered, initialized bool, err error) {
+	if !plugin.vcsInit || !plugin.running() {
+		return false, false, nil
+	}
+	raw, err := plugin.Call(ctx, "vcs.init", map[string]any{"id": provider, "scope": scope})
+	if err != nil {
+		return false, false, err
+	}
+	var result struct {
+		Registered  bool `json:"registered"`
+		Initialized bool `json:"initialized"`
+	}
+	err = json.Unmarshal(raw, &result)
+	return result.Registered, result.Initialized, err
 }
 
 // ApplySkills replays the worker's transforms over the current catalog.
