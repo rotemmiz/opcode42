@@ -18,6 +18,7 @@ from v2_bootstrap_fixture import PASSWORD, USER, initialize_repository, server
 from v2_daemon import select_daemon
 from v2_instruction_fixture import provider
 from v2_integration_oauth_fixture import exercise_oauth
+from v2_integration_refresh_fixture import exercise_refresh
 
 
 PLUGIN = Path(__file__).resolve().parent / "fixtures" / "plugin-integration"
@@ -343,6 +344,10 @@ def main():
                 oauth_state.mkdir()
                 plugin, env = plugin_environment(daemon, oauth_state, plugin_host)
                 checks.update(exercise_oauth(daemon, oauth_state, plugin, env, request))
+                refresh_state = state / "refresh"
+                refresh_state.mkdir()
+                plugin, env = plugin_environment(daemon, refresh_state, plugin_host)
+                checks.update(exercise_refresh(daemon, refresh_state, plugin, env, request))
             report[label] = {**daemon.evidence(), "checks": checks}
     stock, go = (report[label]["checks"] for label in ("oracle", "candidate"))
     failures = [key for key in sorted(stock.keys() | go.keys()) if stock.get(key) != go.get(key)]

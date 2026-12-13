@@ -75,7 +75,7 @@ python3 -B conformance/rewrite/v2_project_catalog_fixture.py \
 
 ## Integration catalog
 
-The integration fixture compares each location's catalog, environment connections, form validation, and credential ordering across restart. With the staged Bun plugin host, it also pairs command and OAuth sign-in using an upstream Promise plugin. Loopback model requests check the selected synthetic credential.
+The integration fixture compares each location's catalog, environment connections, form validation, and credential ordering across restart. With the staged Bun plugin host, it also pairs command and OAuth sign-in, token refresh, and remote sign-out using an upstream Promise plugin. Loopback model requests check the selected synthetic credential.
 
 ```sh
 python3 -B conformance/rewrite/v2_integration_fixture.py \
