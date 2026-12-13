@@ -188,10 +188,10 @@ func (skill remoteSkill) update(ctx context.Context, cache *os.Root, base *url.U
 	if err := cache.WriteFile(filepath.Join(staged, skillVersionFile), []byte(*skill.Version), 0o600); err != nil {
 		return err
 	}
-	return replaceCachedSkill(cache, skill.Name, staged)
+	return replaceCacheDirectory(cache, skill.Name, staged)
 }
 
-func replaceCachedSkill(cache *os.Root, name, staged string) error {
+func replaceCacheDirectory(cache *os.Root, name, staged string) error {
 	backup := staged + "-old"
 	previous := cache.Rename(name, backup)
 	if previous != nil && !errors.Is(previous, os.ErrNotExist) {
