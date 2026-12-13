@@ -329,6 +329,7 @@ jobs:
             --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
             --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
             --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --plugin-host "$RUNNER_TEMP/opcode42-plugin-host/worker.ts" \
             --output "$RUNNER_TEMP/v2-integration-evidence.json"
       - name: Upload V2 credential and integration evidence
         if: always()

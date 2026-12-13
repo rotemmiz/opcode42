@@ -1,0 +1,6 @@
+{
+  "name": "opcode42-integration-fixture",
+  "private": true,
+  "type": "module",
+  "exports": { "./server": "./server.js" }
+}

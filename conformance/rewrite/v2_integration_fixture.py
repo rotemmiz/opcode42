@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""Pair integration discovery and key and external connection setup with OpenCode."""
+"""Pair integration discovery, credential setup, and command sign-in with OpenCode."""
 
 import argparse
 import json
 from pathlib import Path
+import re
+import shutil
 import tempfile
 from threading import Event
 import time
 from urllib.parse import urlencode
 
 from capture import probe
-from capture_v2_persistent_restart import require
+from capture_v2_persistent_restart import process, require, until, vanished
 from released_process_fixture import isolated_environment
 from v2_bootstrap_fixture import PASSWORD, USER, initialize_repository, server
 from v2_daemon import select_daemon
 from v2_instruction_fixture import provider
 
 
+PLUGIN = Path(__file__).resolve().parent / "fixtures" / "plugin-integration"
 ROUTE = "/api/integration"
 SESSION = "/api/session/ses_integration_fixture"
 ENV_KEY = "fixture-environment-placeholder"
@@ -164,10 +167,149 @@ def exercise(daemon, state):
     return checks
 
 
+def exercise_command(daemon, state, plugin_host):
+    env = isolated_environment(state / "home")
+    env.update(HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1")
+    workspace = state / "workspace"
+    initialize_repository(workspace, env)
+    nested = workspace / "nested sign-in"
+    nested.mkdir()
+    plugin = state / "plugin"
+    shutil.copytree(PLUGIN, plugin)
+    (state / "node_modules").symlink_to(plugin_host.parent / "node_modules", target_is_directory=True)
+    (nested / "opencode.json").write_text(json.dumps({
+        "plugins": [{"package": str(plugin)}],
+        "policies": [{"action": "integration.connect", "resource": "openai", "effect": "deny"}],
+    }))
+    if daemon.source == "candidate-executable":
+        env["OPCODE42_V2_PLUGIN_HOST"] = str(plugin_host)
+    gate, pids = state / "allow-command", state / "command-processes"
+    env.update(FIXTURE_SIGNIN_GATE=str(gate), FIXTURE_SIGNIN_PIDS=str(pids), FIXTURE_SIGNIN_CWD=str(workspace))
+    base = ROUTE + "/fixture-command"
+    path = base + "/connect/command"
+    query = "?" + urlencode({"location[directory]": str(nested)})
+    checks, ids, clocks = {}, {}, {}
+
+    def normalize(value):
+        if isinstance(value, dict):
+            return {key: normalize(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [normalize(item) for item in value]
+        if isinstance(value, str):
+            for id, token in ids.items():
+                value = value.replace(id, token)
+            return value.replace(str(workspace), "<workspace>")
+        return value
+
+    def call(label, method, route, expected, body=None, *, scope=query, user=USER, record=True):
+        reply = request(port, method, route + scope, body, user)
+        require(reply["status"] == expected, f"{label}: expected {expected}, got {reply!r}")
+        if record:
+            checks["command-" + label] = normalize(reply)
+        return reply.get("body")
+
+    def remember(label, body):
+        data = body["data"]
+        time = data["time"]
+        require(time.keys() == {"created", "expires"} and time["expires"] - time["created"] == 600_000,
+                f"{label}: invalid attempt time {time!r}")
+        clocks[label] = time
+        data["time"] = {"duration": 600_000}
+        checks["command-" + label + "-start"] = normalize(body)
+
+    def start(label, method, **payload):
+        body = call(label, "POST", path, 200, {"methodID": method, **payload}, record=False)
+        attempt = body["data"]["attemptID"]
+        require(re.fullmatch(r"con_[0-9a-f]{12}[A-Za-z0-9]{14}", attempt), "invalid command attempt ID")
+        ids[attempt] = f"<{label}>"
+        remember(label, body)
+        return path + "/" + attempt
+
+    def see(label, route, status, message=None):
+        def find():
+            body = call(label, "GET", route, 200, record=False)
+            data = body["data"]
+            if data["status"] == "pending" and (status != "pending" or data.get("message") != message):
+                return None
+            require(data == {"status": status, "time": clocks[label],
+                             **({"message": message} if message is not None else {})},
+                    f"{label}: unexpected status {data!r}")
+            data["time"] = {"duration": 600_000}
+            return body
+
+        checks["command-" + label + "-" + status] = normalize(until(find, f"{label} {status}"))
+
+    with server(daemon, state, workspace, env) as (port, _, _):
+        def plugin_ready():
+            reply = request(port, route=base + query)
+            require(reply["status"] in (200, 404), f"unexpected plugin discovery: {reply!r}")
+            return reply["body"] if reply["status"] == 200 else None
+
+        catalog = until(plugin_ready, "command integration discovery")
+        checks["command-discovery"] = normalize(catalog)
+        require([item["id"] for item in catalog["data"]["methods"]] ==
+                ["success", "failure", "silent-failure", "empty", "cancel"], "plugin did not replace and remove methods")
+        call("missing-root", "GET", base, 404, scope="")
+        call("removed-integration", "GET", ROUTE + "/fixture-removed", 404)
+        call("unauthorized", "POST", path, 401, {"methodID": "success"}, user=None)
+        call("invalid-payload", "POST", path, 400, {"methodID": True})
+        call("unknown-method", "POST", path, 404, {"methodID": "removed"})
+        call("denied", "POST", ROUTE + "/openai/connect/command", 400, {"methodID": "success"})
+        success = start("success", "success")
+        see("success", success, "pending", "Waiting for local sign-in\n")
+        call("other-location-cancel", "DELETE", success, 204, scope="")
+        gate.touch()
+        see("success", success, "complete")
+        call("terminal-cancel", "DELETE", success, 204)
+        see("success", success, "complete")
+        for method, message in (("failure", "Fixture command failed"),
+                                ("silent-failure", "Authentication command exited 9"),
+                                ("empty", "Authentication command returned no credential")):
+            see(method, start(method, method), "failed", message)
+        def command_processes():
+            if pids.is_file():
+                rows = pids.read_text().split()
+                if len(rows) == 2:
+                    owned = [process(int(pid)) for pid in rows]
+                    if all(owned):
+                        return owned
+            return None
+
+        cancelled = start("cancelled", "cancel")
+        owned = until(command_processes, "the authentication command and its child")
+        call("cancel", "DELETE", cancelled, 204)
+        call("cancelled-status", "GET", cancelled, 404)
+        until(lambda: vanished(owned), "authentication process group shutdown")
+        checks["command-processes-stopped"] = True
+        readback = call("saved", "GET", "/api/credential", 200, scope="", record=False)
+        expected = {"integrationID": "fixture-command", "label": "Fixture command", "active": True,
+                    "value": {"type": "key", "key": "fixture-command-key"}}
+        require(len(readback["data"]) == 1, f"unexpected credentials: {readback!r}")
+        entry = readback["data"][0]
+        ids[entry["id"]] = "<credential>"
+        require({k: v for k, v in entry.items() if k != "id"} == expected, f"wrong key or command cwd: {entry!r}")
+        checks["command-saved"] = normalize(readback)
+        call("connections", "GET", base, 200)
+
+        pids.unlink()
+        evicted = start("evicted", "cancel")
+        owned = until(command_processes, "the authentication command before workspace eviction")
+        call("evict-location", "DELETE", "/api/debug/location", 204)
+        until(lambda: vanished(owned), "command shutdown after workspace eviction")
+        until(plugin_ready, "command integration after eviction")
+        call("evicted-status", "GET", evicted, 404)
+
+    with server(daemon, state, workspace, env) as (port, _, _):
+        until(plugin_ready, "command integration after restart")
+        call("restart-attempt", "GET", success, 404)
+        call("restart-connections", "GET", base, 200)
+    return checks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oracle", type=Path, required=True)
-    for name in ("candidate", "candidate-config", "output", "record-catalog"):
+    for name in ("candidate", "candidate-config", "output", "record-catalog", "plugin-host"):
         parser.add_argument("--" + name, type=Path)
     args = parser.parse_args()
     if not args.record_catalog and not all((args.candidate, args.candidate_config, args.output)):
@@ -185,7 +327,12 @@ def main():
         candidate_dir.mkdir()
         candidate = select_daemon(args.candidate, args.candidate_config, candidate_dir)
         for label, daemon, state in (("oracle", oracle, stock), ("candidate", candidate, candidate_dir)):
-            report[label] = {**daemon.evidence(), "checks": exercise(daemon, state)}
+            checks = exercise(daemon, state)
+            if args.plugin_host:
+                command_state = state / "command"
+                command_state.mkdir()
+                checks.update(exercise_command(daemon, command_state, args.plugin_host.resolve()))
+            report[label] = {**daemon.evidence(), "checks": checks}
     stock, go = (report[label]["checks"] for label in ("oracle", "candidate"))
     failures = [key for key in sorted(stock.keys() | go.keys()) if stock.get(key) != go.get(key)]
     args.output.parent.mkdir(parents=True, exist_ok=True)
