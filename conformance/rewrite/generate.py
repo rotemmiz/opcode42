@@ -80,7 +80,8 @@ CANDIDATE_FIXTURES = {
     "v2_credential_fixture.py": "credential.list credential.create credential.update credential.activate credential.remove",
     "v2_integration_fixture.py": (
         "integration.list integration.get integration.connect.key integration.connect.external "
-        "integration.command.connect integration.command.cancel integration.command.status"
+        "integration.command.connect integration.command.cancel integration.command.status "
+        "integration.oauth.connect integration.oauth.cancel integration.oauth.status integration.oauth.complete"
     ),
     "v2_location_lifecycle_fixture.py": "debug.location.list debug.location.evict location.reload",
     "v2_event_bootstrap_fixture.py": "event.subscribe session.update session.remove",

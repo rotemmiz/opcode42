@@ -1,8 +1,10 @@
 import { Plugin } from "@opencode/plugin"
+import { registerOAuth } from "./oauth.js"
 
 export default Plugin.define({
   id: "opcode42-integration-fixture",
   async setup(ctx) {
+    await ctx.integration.transform(registerOAuth)
     await ctx.integration.transform((editor) => {
       const integrationID = "fixture-command"
       editor.update(integrationID, (entry) => { entry.name = "Fixture command" })

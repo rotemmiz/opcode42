@@ -17,6 +17,7 @@ from released_process_fixture import isolated_environment
 from v2_bootstrap_fixture import PASSWORD, USER, initialize_repository, server
 from v2_daemon import select_daemon
 from v2_instruction_fixture import provider
+from v2_integration_oauth_fixture import exercise_oauth
 
 
 PLUGIN = Path(__file__).resolve().parent / "fixtures" / "plugin-integration"
@@ -167,22 +168,27 @@ def exercise(daemon, state):
     return checks
 
 
-def exercise_command(daemon, state, plugin_host):
+def plugin_environment(daemon, state, plugin_host):
     env = isolated_environment(state / "home")
     env.update(HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1")
+    plugin = state / "plugin"
+    shutil.copytree(PLUGIN, plugin)
+    (state / "node_modules").symlink_to(plugin_host.parent / "node_modules", target_is_directory=True)
+    if daemon.source == "candidate-executable":
+        env["OPCODE42_V2_PLUGIN_HOST"] = str(plugin_host)
+    return plugin, env
+
+
+def exercise_command(daemon, state, plugin_host):
+    plugin, env = plugin_environment(daemon, state, plugin_host)
     workspace = state / "workspace"
     initialize_repository(workspace, env)
     nested = workspace / "nested sign-in"
     nested.mkdir()
-    plugin = state / "plugin"
-    shutil.copytree(PLUGIN, plugin)
-    (state / "node_modules").symlink_to(plugin_host.parent / "node_modules", target_is_directory=True)
     (nested / "opencode.json").write_text(json.dumps({
         "plugins": [{"package": str(plugin)}],
         "policies": [{"action": "integration.connect", "resource": "openai", "effect": "deny"}],
     }))
-    if daemon.source == "candidate-executable":
-        env["OPCODE42_V2_PLUGIN_HOST"] = str(plugin_host)
     gate, pids = state / "allow-command", state / "command-processes"
     env.update(FIXTURE_SIGNIN_GATE=str(gate), FIXTURE_SIGNIN_PIDS=str(pids), FIXTURE_SIGNIN_CWD=str(workspace))
     base = ROUTE + "/fixture-command"
@@ -331,7 +337,12 @@ def main():
             if args.plugin_host:
                 command_state = state / "command"
                 command_state.mkdir()
-                checks.update(exercise_command(daemon, command_state, args.plugin_host.resolve()))
+                plugin_host = args.plugin_host.resolve()
+                checks.update(exercise_command(daemon, command_state, plugin_host))
+                oauth_state = state / "oauth"
+                oauth_state.mkdir()
+                plugin, env = plugin_environment(daemon, oauth_state, plugin_host)
+                checks.update(exercise_oauth(daemon, oauth_state, plugin, env, request))
             report[label] = {**daemon.evidence(), "checks": checks}
     stock, go = (report[label]["checks"] for label in ("oracle", "candidate"))
     failures = [key for key in sorted(stock.keys() | go.keys()) if stock.get(key) != go.get(key)]
