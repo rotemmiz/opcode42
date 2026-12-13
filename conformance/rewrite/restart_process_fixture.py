@@ -105,13 +105,15 @@ def crash_server(process, port):
 
 
 @contextmanager
-def restart_server(binary, settings, port, workspace, env, password, log):
+def restart_server(binary, settings, port, workspace, env, password, log, *, managed=False):
     """Launch on the same address with the caller's existing workspace and state."""
     if not 0 < port <= 65535:
         raise ValueError("Restart requires a fixed TCP port")
     address = (LOOPBACK, port)
     arguments = loopback_arguments(settings["arguments"], required_host=LOOPBACK)
     arguments[arguments.index("--port") + 1] = str(port)
+    if managed:
+        arguments.append("--service")
     require_listener_closed(address)
     with log.open("wb") as output:
         process = _RestartProcess(binary, arguments, workspace, env, output, address)

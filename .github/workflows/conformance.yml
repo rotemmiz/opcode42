@@ -360,6 +360,13 @@ jobs:
             --output "$RUNNER_TEMP/v2-persistent-restart/paired-http.json"
           python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/v2-persistent-go/opcoded" \
             "$RUNNER_TEMP/v2-persistent-restart" --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json"
+      - name: Compare detached tool shell recovery across V2 restarts
+        run: |
+          python3 -B conformance/rewrite/v2_tool_shell_restart_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/v2-persistent-go/opcoded" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-persistent-restart/tool-shell.json"
       - name: Verify unattended automations on pinned OpenCode V2
         run: |
           python3 conformance/rewrite/capture_v2_automations.py "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
