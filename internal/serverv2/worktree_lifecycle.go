@@ -65,7 +65,7 @@ type worktreeRemoval struct {
 	Force     bool   `json:"force"`
 }
 
-func (routes *worktreeRoutes) createPluginWorktree(w http.ResponseWriter, r *http.Request, info project.Info, checkouts []project.Checkout, strategy worktreeStrategy, source, directory string, branch *string) {
+func (routes *worktreeRoutes) createPluginWorktree(w http.ResponseWriter, r *http.Request, info project.Info, checkouts []project.Checkout, strategy worktreeStrategy, source, directory string, branch *string, unlock func()) {
 	// A disconnected caller must not leave a successful plugin checkout unrecorded.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 35*time.Second)
 	defer cancel()
@@ -106,7 +106,7 @@ func (routes *worktreeRoutes) createPluginWorktree(w http.ResponseWriter, r *htt
 		writeUnexpected(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	routes.finishWorktreeCreate(w, r, info, strategy, source, result.Directory, unlock)
 }
 
 func (routes *worktreeRoutes) remove(w http.ResponseWriter, r *http.Request) {

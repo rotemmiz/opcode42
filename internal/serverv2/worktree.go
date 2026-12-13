@@ -59,7 +59,8 @@ func (routes *worktreeRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routes.mu.Lock()
-	defer routes.mu.Unlock()
+	unlock := sync.OnceFunc(routes.mu.Unlock)
+	defer unlock()
 	ctx := r.Context()
 	info, err := routes.catalog.Get(ctx, request.ProjectID)
 	if err != nil {
@@ -104,7 +105,7 @@ func (routes *worktreeRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if selected.plugin != nil {
-		routes.createPluginWorktree(w, r, info, checkouts, selected, source, directory, request.Branch)
+		routes.createPluginWorktree(w, r, info, checkouts, selected, source, directory, request.Branch, unlock)
 		return
 	}
 	preserve := false
@@ -137,9 +138,7 @@ func (routes *worktreeRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	preserve = true
-	writeJSON(w, http.StatusOK, struct {
-		Directory string `json:"directory"`
-	}{directory})
+	routes.finishWorktreeCreate(w, r, info, selected, source, directory, unlock)
 }
 
 func (routes *worktreeRoutes) recordWorktree(ctx context.Context, projectID, directory, strategy string) error {
