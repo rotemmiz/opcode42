@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/rotemmiz/opcode42/internal/filelock"
 	"github.com/rotemmiz/opcode42/internal/v2shell"
 )
 
@@ -77,7 +78,7 @@ func (cache *ReferenceCache) ensure(ctx context.Context, repository ReferenceRep
 		return err
 	}
 	defer func() { _ = stamp.Close() }()
-	if err := lockReferenceRepository(ctx, stamp); err != nil {
+	if err := filelock.Acquire(ctx, stamp); err != nil {
 		return err
 	}
 	if err := root.MkdirAll(filepath.Dir(repository.key), 0o700); err != nil {

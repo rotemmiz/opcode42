@@ -1,6 +1,6 @@
 //go:build unix
 
-package resource
+package filelock
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The caller owns the lock until file is closed.
-func lockReferenceRepository(ctx context.Context, file *os.File) error {
+// Acquire holds an exclusive advisory lock until file is closed.
+func Acquire(ctx context.Context, file *os.File) error {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
