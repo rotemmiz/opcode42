@@ -42,6 +42,7 @@ CANDIDATE_FIXTURES = {
     "v2_project_catalog_fixture.py": "project.list project.update",
     "v2_worktree_fixture.py": "worktree.create worktree.list worktree.remove worktree.refresh",
     "v2_filesystem_reads_fixture.py": "fs.list fs.read",
+    "v2_filesystem_changes_fixture.py": "experimental.fs.watch experimental.fs.unwatch experimental.fs.write",
     "v2_vcs_metadata_fixture.py": "vcs.get vcs.base vcs.branch.list",
     "v2_vcs_init_fixture.py": "vcs.init",
     "v2_reference_fixture.py": "reference.list",

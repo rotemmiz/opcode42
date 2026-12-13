@@ -38,9 +38,9 @@ v2.4.5	experimental.mcp.client	GET	/api/experimental/client-mcp	Tools	experiment
 v2.4.5	experimental.mcp.client.token	POST	/api/experimental/client-mcp/token	Tools	experimental	200,400,401,403,404				v2-listener-pending
 v2.4.5	experimental.config.update	PATCH	/api/experimental/config	Core	experimental	204,400,401,404			v2_config_fixture.py	v2-native-opt-in
 v2.4.5	experimental.flag.get	GET	/api/experimental/flag	Core	experimental	200,400,401,404				v2-listener-pending
-v2.4.5	experimental.fs.unwatch	DELETE	/api/experimental/fs/watch	Workspace	experimental	204,400,401,404				v2-listener-pending
-v2.4.5	experimental.fs.watch	POST	/api/experimental/fs/watch	Workspace	experimental	204,400,401,404,503				v2-listener-pending
-v2.4.5	experimental.fs.write	POST	/api/experimental/fs/write	Workspace	experimental	200,400,401,404,503				v2-listener-pending
+v2.4.5	experimental.fs.unwatch	DELETE	/api/experimental/fs/watch	Workspace	experimental	204,400,401,404			v2_filesystem_changes_fixture.py	v2-native-opt-in
+v2.4.5	experimental.fs.watch	POST	/api/experimental/fs/watch	Workspace	experimental	204,400,401,404,503			v2_filesystem_changes_fixture.py	v2-native-opt-in
+v2.4.5	experimental.fs.write	POST	/api/experimental/fs/write	Workspace	experimental	200,400,401,404,503			v2_filesystem_changes_fixture.py	v2-native-opt-in
 v2.4.5	experimental.generate.textLegacy	POST	/api/experimental/generate	Providers	experimental	200,400,401,404,422,502,503				v2-listener-pending
 v2.4.5	experimental.generate.decisions	POST	/api/experimental/generate/decisions	Providers	experimental	200,400,401,404,422,502,503				v2-listener-pending
 v2.4.5	experimental.generate.image	POST	/api/experimental/generate/image	Providers	experimental	200,400,401,404,422,502,503				v2-listener-pending
