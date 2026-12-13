@@ -51,7 +51,7 @@ func (runtime *promptRuntime) move(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	holdLocation(ctx, directory)
-	target, project, err := writer.sessionAt(ctx, sessionID, source.ParentID, directory, nil)
+	target, project, err := writer.sessionAt(ctx, sessionID, source.ParentID, directory, nil, nil)
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return

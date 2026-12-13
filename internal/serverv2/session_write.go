@@ -81,7 +81,7 @@ func (writer sessionWriter) createSession(ctx context.Context, payload createPay
 			}
 		}
 	}
-	row, found, err := writer.sessionAt(ctx, sessionID, parentID, directory, native)
+	row, found, err := writer.sessionAt(ctx, sessionID, parentID, directory, native, nil)
 	if err != nil {
 		return session.ReadRow{}, err
 	}
@@ -108,7 +108,11 @@ func (writer sessionWriter) importSession(w http.ResponseWriter, r *http.Request
 		writeUnexpected(w, r, err)
 		return
 	}
-	ctx := r.Context()
+	imported, err := writer.importPayload(r.Context(), payload, nil)
+	writeSessionWriteResult(w, r, imported, err)
+}
+
+func (writer sessionWriter) importPayload(ctx context.Context, payload importPayload, step *v1ExportStep) (session.ReadRow, error) {
 	info := payload.Info
 	var parentID string
 	if info.ParentID != nil {
@@ -116,12 +120,12 @@ func (writer sessionWriter) importSession(w http.ResponseWriter, r *http.Request
 	}
 	messages, err := settledTranscript(payload.Messages)
 	if err != nil {
-		writeUnexpected(w, r, err)
-		return
+		return session.ReadRow{}, err
 	}
-	if err := writer.sessions.CheckImport(ctx, info.ID, parentID, messages); err != nil {
-		writeSessionWriteResult(w, r, session.ReadRow{}, err)
-		return
+	if step == nil {
+		if err := writer.sessions.CheckImport(ctx, info.ID, parentID, messages); err != nil {
+			return session.ReadRow{}, err
+		}
 	}
 	fields := &session.NativeFields{
 		Metadata: info.Metadata, Permissions: info.Permissions,
@@ -132,21 +136,30 @@ func (writer sessionWriter) importSession(w http.ResponseWriter, r *http.Request
 		fields.Viewed = earlierEpoch(*info.Time.Idle, info.Time.Viewed)
 		fields.Outcome = info.Outcome
 	}
-	row, found, err := writer.sessionAt(ctx, info.ID, parentID, writer.requestedDirectory(payload.Location), fields)
+	var cache *sessionProjectCache
+	if step != nil {
+		cache = step.location
+		if payload.Location == nil {
+			payload.Location = &info.Location
+		}
+	}
+	row, found, err := writer.sessionAt(ctx, info.ID, parentID, writer.requestedDirectory(payload.Location), fields, cache)
 	if err != nil {
-		writeUnexpected(w, r, err)
-		return
+		return session.ReadRow{}, err
 	}
 	setSessionWriteFields(&row, info.Title, info.Agent, info.Model)
 	row.Cost, row.Tokens = info.Cost, info.Tokens
 	row.Time.Updated = time.Now().UnixMilli()
-	imported, err := writer.commitImport(ctx, row, found, messages)
-	writeSessionWriteResult(w, r, imported, err)
-}
-
-func (writer sessionWriter) commitImport(ctx context.Context, row session.ReadRow, found project.Discovered, messages []json.RawMessage) (session.ReadRow, error) {
+	if step != nil {
+		row.Time.Updated = int64(info.Time.Updated)
+	}
 	defer writer.lockMutations()()
-	imported, err := writer.sessions.ImportV2At(ctx, row, messages, writer.projects, found)
+	var imported session.ReadRow
+	if step != nil {
+		imported, err = writer.sessions.ImportV1Export(ctx, row, messages, writer.projects, found, step.checkpoint, step.nextOffset)
+	} else {
+		imported, err = writer.sessions.ImportV2At(ctx, row, messages, writer.projects, found)
+	}
 	if err == nil {
 		writer.publishSessionCreated(imported)
 	}
@@ -204,7 +217,15 @@ func (writer sessionWriter) requestedDirectory(location *sessionLocation) string
 	return writer.cwd
 }
 
-func (writer sessionWriter) sessionAt(ctx context.Context, sessionID, parentID, directory string, fields *session.NativeFields) (session.ReadRow, project.Discovered, error) {
+// Bulk imports commonly run through several consecutive sessions in one checkout.
+type sessionProjectCache struct {
+	directory string
+	project   locationProject
+}
+
+func (writer sessionWriter) sessionAt(ctx context.Context, sessionID, parentID, directory string,
+	fields *session.NativeFields, cache *sessionProjectCache,
+) (session.ReadRow, project.Discovered, error) {
 	lookup := directory
 	if lookup == "" {
 		lookup = writer.cwd
@@ -212,14 +233,14 @@ func (writer sessionWriter) sessionAt(ctx context.Context, sessionID, parentID, 
 	if !filepath.IsAbs(lookup) {
 		return session.ReadRow{}, project.Discovered{}, fmt.Errorf("session location is not absolute: %q", directory)
 	}
-	canonical := worktree.Resolve(lookup)
 	var location locationProject
-	if info, err := os.Stat(canonical); err == nil && !info.IsDir() {
-		location = locationProject{ID: locationID("", canonical), Directory: canonical, Canonical: canonical}
-	} else if cached := cachedLiveLocationProject(ctx, lookup); cached != nil {
-		location = *cached
+	if cache != nil && cache.directory == lookup {
+		location = cache.project
 	} else {
-		location = resolveLocationProject(ctx, canonical)
+		location = resolveSessionProject(ctx, lookup)
+		if cache != nil {
+			*cache = sessionProjectCache{directory: lookup, project: location}
+		}
 	}
 	return session.ReadRow{
 			Info: session.Info{
@@ -230,6 +251,17 @@ func (writer sessionWriter) sessionAt(ctx context.Context, sessionID, parentID, 
 		}, project.Discovered{
 			ID: location.ID, Directory: location.Directory, Canonical: location.Canonical, VCS: location.VCS,
 		}, nil
+}
+
+func resolveSessionProject(ctx context.Context, lookup string) locationProject {
+	canonical := worktree.Resolve(lookup)
+	if info, err := os.Stat(canonical); err == nil && !info.IsDir() {
+		return locationProject{ID: locationID("", canonical), Directory: canonical, Canonical: canonical}
+	}
+	if cached := cachedLiveLocationProject(ctx, lookup); cached != nil {
+		return *cached
+	}
+	return resolveLocationProject(ctx, canonical)
 }
 
 func setSessionWriteFields(row *session.ReadRow, title, agent *string, model *writeModel) {

@@ -28,14 +28,14 @@ func (e *NativeParentNotFoundError) Error() string { return "Session not found: 
 // CreateV2 saves a native session at an already resolved project location.
 // A repeated ID returns the original session, including a legacy session.
 func (s *Store) CreateV2(ctx context.Context, row ReadRow) (ReadRow, error) {
-	saved, _, err := s.writeV2(ctx, row, nil, false, nil, project.Discovered{})
+	saved, _, err := s.writeV2(ctx, row, nil, false, nil, project.Discovered{}, nil)
 	return saved, err
 }
 
 // CreateV2At saves a native session and its resolved project together.
 // It reports whether it inserted a session or returned an existing one.
 func (s *Store) CreateV2At(ctx context.Context, row ReadRow, catalog *project.Catalog, found project.Discovered) (ReadRow, bool, error) {
-	return s.writeV2(ctx, row, nil, false, catalog, found)
+	return s.writeV2(ctx, row, nil, false, catalog, found, nil)
 }
 
 // CheckImport checks conflicts and parent existence in one read snapshot before
@@ -55,22 +55,44 @@ func (s *Store) CheckImport(ctx context.Context, sessionID, parentID string, rec
 // ImportV2 saves a native session and its transcript in one transaction.
 // The supplied records are already normalized and validated by the caller.
 func (s *Store) ImportV2(ctx context.Context, row ReadRow, records []json.RawMessage) (ReadRow, error) {
-	saved, _, err := s.writeV2(ctx, row, records, true, nil, project.Discovered{})
+	saved, _, err := s.writeV2(ctx, row, records, true, nil, project.Discovered{}, nil)
 	return saved, err
 }
 
 // ImportV2At saves a native session, its transcript and its resolved project together.
 func (s *Store) ImportV2At(ctx context.Context, row ReadRow, records []json.RawMessage, catalog *project.Catalog, found project.Discovered) (ReadRow, error) {
-	saved, _, err := s.writeV2(ctx, row, records, true, catalog, found)
+	return s.importV2At(ctx, row, records, catalog, found, nil)
+}
+
+// ImportV1Export saves the prepared V2 session and advances its source journal atomically.
+func (s *Store) ImportV1Export(ctx context.Context, row ReadRow, records []json.RawMessage, catalog *project.Catalog,
+	found project.Discovered, checkpoint V1ExportCheckpoint, nextOffset int64,
+) (ReadRow, error) {
+	return s.importV2At(ctx, row, records, catalog, found, func(tx *sql.Tx) error {
+		return checkpoint.advance(ctx, tx, nextOffset)
+	})
+}
+
+func (s *Store) importV2At(ctx context.Context, row ReadRow, records []json.RawMessage, catalog *project.Catalog,
+	found project.Discovered, checkpoint func(*sql.Tx) error,
+) (ReadRow, error) {
+	saved, _, err := s.writeV2(ctx, row, records, true, catalog, found, checkpoint)
 	return saved, err
 }
 
-func (s *Store) writeV2(ctx context.Context, row ReadRow, records []json.RawMessage, importing bool, catalog *project.Catalog, found project.Discovered) (ReadRow, bool, error) {
+func (s *Store) writeV2(ctx context.Context, row ReadRow, records []json.RawMessage, importing bool, catalog *project.Catalog,
+	found project.Discovered, checkpoint func(*sql.Tx) error,
+) (ReadRow, bool, error) {
 	if catalog != nil {
 		row.ProjectID = found.ID
 		var saved ReadRow
 		var inserted bool
 		err := catalog.WithDiscovery(ctx, found, func(tx *sql.Tx, discover func() (bool, error)) error {
+			if checkpoint != nil {
+				if err := checkpoint(tx); err != nil {
+					return err
+				}
+			}
 			var err error
 			saved, inserted, err = s.saveV2(ctx, tx, row, records, importing, discover)
 			return err

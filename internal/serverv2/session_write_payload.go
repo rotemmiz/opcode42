@@ -141,8 +141,12 @@ func readCreatePayload(r *http.Request) (createPayload, *invalidRequestError) {
 }
 
 func readImportPayload(r *http.Request) (importPayload, *invalidRequestError, error) {
+	return decodeImportPayload(r.Body)
+}
+
+func decodeImportPayload(body io.Reader) (importPayload, *invalidRequestError, error) {
 	var result importPayload
-	value, err := readSessionWritePayload(r, "import")
+	value, err := readSessionWriteBody(body, "import")
 	if err != nil {
 		var invalid *invalidRequestError
 		if errors.As(err, &invalid) {
@@ -155,14 +159,18 @@ func readImportPayload(r *http.Request) (importPayload, *invalidRequestError, er
 }
 
 func readSessionWritePayload(r *http.Request, operation string) (map[string]any, error) {
+	return readSessionWriteBody(r.Body, operation)
+}
+
+func readSessionWriteBody(body io.Reader, operation string) (map[string]any, error) {
 	missing := "Expected object"
 	if operation == "configPatch" {
 		missing = "Expected Config.Patch"
 	}
-	if r.Body == nil {
+	if body == nil {
 		return nil, invalidSessionPayload("", missing)
 	}
-	reader := bufio.NewReader(r.Body)
+	reader := bufio.NewReader(body)
 	if _, err := reader.Peek(1); err == io.EOF {
 		return nil, invalidSessionPayload("", missing)
 	} else if err != nil {

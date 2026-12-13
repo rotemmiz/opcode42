@@ -68,6 +68,7 @@ type options struct {
 	pluginHost        bool
 	experimentalV2    bool
 	resumeInterrupted bool
+	v1SessionExports  string
 }
 
 func main() {
@@ -85,6 +86,7 @@ func main() {
 	pluginHost := flag.Bool("plugin-host", false, "enable the opencode-plugin host sidecar (plan 05; off by default)")
 	experimentalV2 := flag.Bool("experimental-v2", false, "serve the V2 development listener")
 	resumeInterrupted := flag.Bool("resume-interrupted", false, "recover interrupted V2 executions at startup")
+	v1SessionExports := flag.String("import-v1-exports", "", "resume or import a file of V2 session exports from a V1 migration")
 	var cors []string
 	flag.Func("cors", "allow a browser origin on the V2 listener (repeatable)", func(origin string) error {
 		if origin == "" {
@@ -118,6 +120,7 @@ func main() {
 		pluginHost:        *pluginHost || os.Getenv("OPCODE_PLUGIN_HOST") == "1",
 		experimentalV2:    *experimentalV2,
 		resumeInterrupted: *resumeInterrupted,
+		v1SessionExports:  *v1SessionExports,
 	}, explicit)
 
 	if err := run(opts); err != nil {
@@ -165,6 +168,9 @@ func resolveOptions(o options, explicit map[string]bool) options {
 func run(opts options) error {
 	if opts.experimentalV2 {
 		return runV2(opts)
+	}
+	if opts.v1SessionExports != "" {
+		return errors.New("--import-v1-exports requires --experimental-v2")
 	}
 	authCfg := auth.FromEnv()
 	if !authCfg.Required() {

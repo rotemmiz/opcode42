@@ -54,6 +54,7 @@ type Options struct {
 	ShellStateDir     string
 	SnapshotDir       string
 	WorktreeDir       string
+	V1SessionExports  string
 	PersistentPTY     PersistentPTYOwner
 	Plugins           *pluginbridge.V2Host
 	MCPDatabase       *storage.DB
@@ -86,6 +87,7 @@ type Server struct {
 	mcp           *nativeMCP
 	config        *configRoutes
 	fileWatches   *fileWatches
+	migration     *v1Migration
 }
 
 // Wait waits for prompt workers after the daemon cancels their lifecycle context.
@@ -98,7 +100,7 @@ func (server *Server) Close(ctx context.Context) error {
 	if server.persistentPTY != nil {
 		defer server.persistentPTY.Close()
 	}
-	err := errors.Join(server.terminals.close(ctx), server.fileWatches.close())
+	err := errors.Join(server.migration.close(ctx), server.terminals.close(ctx), server.fileWatches.close())
 	if server.sessionShell != nil {
 		err = errors.Join(err, server.sessionShell.shutdown(ctx))
 	}
@@ -346,6 +348,8 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/session/{sessionID}/permission/{requestID}", permissions.get)
 	mux.Post("/api/session/{sessionID}/permission/{requestID}/reply", permissions.reply)
 	mux.Post("/api/session", writer.create)
+	migration := &v1Migration{writer: writer}
+	mux.Get("/api/experimental/migration/v1", migration.status)
 	mux.Post("/api/experimental/session/import", writer.importSession)
 	mux.Get("/api/experimental/session/stats", sessionStatsHandler(opts.Sessions))
 	mux.Get("/api/experimental/session/{sessionID}/export", sessionExportHandler(opts.Sessions, opts.Transcript))
@@ -374,11 +378,12 @@ func New(opts Options) (*Server, error) {
 	if err := prompts.recoverShellJobs(recoveredShells, opts.ResumeInterrupted); err != nil {
 		return nil, fmt.Errorf("recover shell jobs: %w", err)
 	}
+	migration.start(opts.PromptContext, opts.V1SessionExports)
 	return &Server{
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, locations.middleware(mux)), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,
 		sessionShell: sessionShell, terminals: terminals, persistentPTY: opts.PersistentPTY,
-		plugins: opts.Plugins, mcp: mcpRuntime, config: configRoutes, fileWatches: files.watches,
+		plugins: opts.Plugins, mcp: mcpRuntime, config: configRoutes, fileWatches: files.watches, migration: migration,
 	}, nil
 }
 

@@ -103,6 +103,7 @@ func runV2(opts options) error {
 		ShellStateDir:     filepath.Join(filepath.Dir(dbPath), "shell"),
 		SnapshotDir:       filepath.Join(filepath.Dir(dbPath), "snapshot"),
 		WorktreeDir:       filepath.Join(filepath.Dir(dbPath), "worktree"),
+		V1SessionExports:  opts.v1SessionExports,
 		PersistentPTY:     persistentPTY,
 		Plugins:           pluginbridge.NewV2Host(db, firstNonEmpty(os.Getenv("OPCODE42_V2_PLUGIN_RUNTIME"), "bun"), pluginScript),
 		MCPDatabase:       db,
