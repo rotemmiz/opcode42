@@ -1,11 +1,14 @@
 package config
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
+	"strconv"
 
 	"github.com/tailscale/hujson"
 
@@ -64,9 +67,10 @@ func LoadDocuments(dir string) ([]map[string]any, error) {
 
 // Entry is a configuration document or directory in its load order.
 type Entry struct {
-	Type string         `json:"type"`
-	Path string         `json:"path,omitempty"`
-	Info map[string]any `json:"info,omitzero"`
+	Type           string         `json:"type"`
+	Path           string         `json:"path,omitempty"`
+	Info           map[string]any `json:"info,omitzero"`
+	ReferenceNames []string       `json:"-"`
 }
 
 // LoadEntries includes the directory entries used for resource discovery.
@@ -106,9 +110,9 @@ func EntryDocuments(entries []Entry) []map[string]any {
 func loadEntries(dir string, includeDirs bool) ([]Entry, error) {
 	entries := []Entry{}
 	load := func(path string) error {
-		document, err := readDocument(path)
-		if document != nil {
-			entries = append(entries, Entry{Type: "document", Path: path, Info: document})
+		entry, err := readDocument(path)
+		if entry.Info != nil {
+			entries = append(entries, entry)
 		}
 		return err
 	}
@@ -163,11 +167,11 @@ func loadEntries(dir string, includeDirs bool) ([]Entry, error) {
 
 	// 5. OPENCODE_CONFIG_CONTENT: a raw JSONC string, highest priority.
 	if content := os.Getenv("OPENCODE_CONFIG_CONTENT"); content != "" {
-		layer, err := parseJSONC([]byte(content), "OPENCODE_CONFIG_CONTENT")
+		entry, err := parseJSONC([]byte(content), "OPENCODE_CONFIG_CONTENT")
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, Entry{Type: "document", Info: layer})
+		entries = append(entries, entry)
 	}
 	return entries, nil
 }
@@ -248,16 +252,18 @@ func projectConfigFiles(dir string) []string {
 	return files
 }
 
-// readDocument returns nil for a missing config file.
-func readDocument(path string) (map[string]any, error) {
+// readDocument returns an empty entry for a missing config file.
+func readDocument(path string) (Entry, error) {
 	data, err := readConfigBytes(path)
 	if os.IsNotExist(err) {
-		return nil, nil
+		return Entry{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read config %s: %w", path, err)
+		return Entry{}, fmt.Errorf("read config %s: %w", path, err)
 	}
-	return parseJSONC(data, path)
+	entry, err := parseJSONC(data, path)
+	entry.Path = path
+	return entry, err
 }
 
 func readConfigBytes(path string) ([]byte, error) {
@@ -273,19 +279,41 @@ func readConfigBytes(path string) ([]byte, error) {
 
 // parseJSONC standardizes a JSONC document (strips comments and trailing commas)
 // and decodes it into a map, dropping deprecated TUI keys.
-func parseJSONC(data []byte, source string) (map[string]any, error) {
-	std, err := hujson.Standardize(data)
+func parseJSONC(data []byte, source string) (Entry, error) {
+	document, err := hujson.Parse(data)
 	if err != nil {
-		return nil, fmt.Errorf("parse config %s: %w", source, err)
+		return Entry{}, fmt.Errorf("parse config %s: %w", source, err)
 	}
-	var layer map[string]any
-	if err := json.Unmarshal(std, &layer); err != nil {
-		return nil, fmt.Errorf("decode config %s: %w", source, err)
+	document.Standardize()
+	entry := Entry{Type: "document"}
+	if err := json.Unmarshal(document.Pack(), &entry.Info); err != nil {
+		return Entry{}, fmt.Errorf("decode config %s: %w", source, err)
 	}
 	for _, k := range deprecatedKeys {
-		delete(layer, k)
+		delete(entry.Info, k)
 	}
-	return layer, nil
+	if references := document.Find("/references"); references != nil {
+		if object, ok := references.Value.(*hujson.Object); ok {
+			for _, member := range object.Members {
+				entry.ReferenceNames = append(entry.ReferenceNames, member.Name.Value.(hujson.Literal).String())
+			}
+			// JavaScript enumerates integer property names first and retains the
+			// declaration order for the remaining keys.
+			slices.SortStableFunc(entry.ReferenceNames, func(a, b string) int {
+				return cmp.Compare(configPropertyIndex(a), configPropertyIndex(b))
+			})
+		}
+	}
+	return entry, nil
+}
+
+func configPropertyIndex(name string) uint64 {
+	const notIndex = 1<<32 - 1
+	index, err := strconv.ParseUint(name, 10, 32)
+	if err != nil || name != strconv.FormatUint(index, 10) {
+		return notIndex
+	}
+	return index
 }
 
 // mergeInto deep-merges src into dst (last wins), concatenating and

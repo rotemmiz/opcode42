@@ -37,6 +37,21 @@ type VcsEditor = {
   add: (provider: VcsProvider) => void
   default: { get: () => string | undefined; set: (id: string) => void }
 }
+type ReferenceSource = {
+  type: "local" | "git"
+  path?: string
+  repository?: string
+  branch?: string
+  description?: string
+  hidden?: boolean
+}
+type NamedReference = { name: string; source: ReferenceSource }
+type ReferenceEditor = {
+  add: (name: string, source: ReferenceSource) => void
+  remove: (name: string) => void
+  list: () => readonly (readonly [string, ReferenceSource])[]
+  get: (name: string) => ReferenceSource | undefined
+}
 let nextID = 0
 let cleanup: (() => unknown) | undefined
 let pluginID: string | undefined
@@ -93,9 +108,24 @@ async function activate(params: { directory: string; name?: string; options: unk
   const sessionHooks = new Map<string, SessionHook[]>()
   const skillTransforms = new Set<{ apply: (editor: SkillEditor) => void }>()
   const vcsTransforms = new Set<{ apply: (editor: VcsEditor) => void }>()
+  const referenceTransforms = new Set<{ apply: (editor: ReferenceEditor) => void }>()
   const skillChanged = async () => {
     if (pluginID) await callback("skill.changed", null)
   }
+  const referenceChanged = async () => {
+    if (pluginID) await callback("reference.changed", null)
+  }
+  handlers.set("reference.apply", (input: NamedReference[] | null) => {
+    const sources = new Map((input ?? []).map(({ name, source }) => [name, source]))
+    const editor: ReferenceEditor = {
+      add: (name, source) => { sources.set(name, source) },
+      remove: (name) => { sources.delete(name) },
+      list: () => [...sources],
+      get: (name) => sources.get(name),
+    }
+    for (const { apply } of referenceTransforms) apply(editor)
+    return [...sources].map(([name, source]) => ({ name, source }))
+  })
   handlers.set("skill.apply", (input: SkillInfo[]) => {
     const skills = new Map(input.map((skill) => [skill.id, skill]))
     const editor: SkillEditor = {
@@ -128,6 +158,16 @@ async function activate(params: { directory: string; name?: string; options: unk
   try {
     cleanup = await plugin.setup({
       options: params.options,
+      reference: {
+        list: () => callback("reference.list", null),
+        async transform(apply: (editor: ReferenceEditor) => void) {
+          const registration = { apply }
+          referenceTransforms.add(registration)
+          await referenceChanged()
+          return { async dispose() { if (referenceTransforms.delete(registration)) await referenceChanged() } }
+        },
+        reload: referenceChanged,
+      },
       vcs: {
         async transform(apply: (editor: VcsEditor) => void) {
           const registration = { apply }
@@ -223,7 +263,8 @@ async function activate(params: { directory: string; name?: string; options: unk
       },
     })
     pluginID = plugin.id
-    return { pluginID, server, methods, worktrees, vcsInit: true, skillTransforms: skillTransforms.size > 0, metrics: metrics() }
+    return { pluginID, server, methods, worktrees, vcsInit: true, referenceEditor: true,
+             skillTransforms: skillTransforms.size > 0, metrics: metrics() }
   } catch (error) {
     handlers.clear()
     throw error

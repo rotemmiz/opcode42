@@ -26,10 +26,12 @@ type V2PluginPrompt func(context.Context, string, json.RawMessage, json.RawMessa
 
 // V2PluginCallbacks binds a worker to the services in its owning location.
 type V2PluginCallbacks struct {
-	Prompt        V2PluginPrompt
-	Ready         func()
-	ReadSkills    func() (any, error)
-	SkillsChanged func()
+	Prompt            V2PluginPrompt
+	Ready             func()
+	ReadSkills        func() (any, error)
+	SkillsChanged     func()
+	ReadReferences    func() any
+	ReferencesChanged func()
 }
 
 // V2Host owns the lazily started native plugin workers.
@@ -54,16 +56,17 @@ type v2PluginScope struct {
 
 // V2Plugin exposes the registered contributions of one scoped worker.
 type V2Plugin struct {
-	id        string
-	source    map[string]string
-	problem   string
-	methods   map[string]json.RawMessage
-	worktrees []string
-	vcsInit   bool
-	skills    atomic.Bool
-	peer      *conn
-	process   *os.Process
-	done      <-chan struct{}
+	id              string
+	source          map[string]string
+	problem         string
+	methods         map[string]json.RawMessage
+	worktrees       []string
+	vcsInit         bool
+	referenceEditor bool
+	skills          atomic.Bool
+	peer            *conn
+	process         *os.Process
+	done            <-chan struct{}
 }
 
 // NewV2Host creates the supervisor without starting Bun or reading plugin configuration.
@@ -286,6 +289,16 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 				callbacks.SkillsChanged()
 			}
 			return nil, nil
+		case "reference.list":
+			if callbacks.ReadReferences != nil {
+				return callbacks.ReadReferences(), nil
+			}
+			return nil, nil
+		case "reference.changed":
+			if callbacks.ReferencesChanged != nil {
+				callbacks.ReferencesChanged()
+			}
+			return nil, nil
 		}
 		return host.callback(ctx, directory, callbacks.Prompt, method, params)
 	})
@@ -313,6 +326,7 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 			Methods         map[string]json.RawMessage `json:"methods"`
 			Worktrees       []string                   `json:"worktrees"`
 			VCSInit         bool                       `json:"vcsInit"`
+			ReferenceEditor bool                       `json:"referenceEditor"`
 			SkillTransforms bool                       `json:"skillTransforms"`
 		}
 		err = json.Unmarshal(activation, &result)
@@ -323,6 +337,7 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 			plugin.id, plugin.methods = result.ID, result.Methods
 			plugin.worktrees = result.Worktrees
 			plugin.vcsInit = result.VCSInit
+			plugin.referenceEditor = result.ReferenceEditor
 			if result.SkillTransforms {
 				plugin.skills.Store(true)
 			}
@@ -421,6 +436,22 @@ func (plugin *V2Plugin) ApplySkills(ctx context.Context, skills []resource.V2Ski
 		return nil, err
 	}
 	return result, nil
+}
+
+// ApplyReferences replays the worker's reference editor over the location's declarations.
+func (plugin *V2Plugin) ApplyReferences(ctx context.Context, references []resource.NamedReference) ([]resource.NamedReference, error) {
+	if !plugin.referenceEditor || !plugin.running() {
+		return references, nil
+	}
+	raw, err := plugin.Call(ctx, "reference.apply", references)
+	if err != nil {
+		return nil, err
+	}
+	var updated []resource.NamedReference
+	if err := json.Unmarshal(raw, &updated); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // V2WorktreeFailure retains the worker's typed operation error and force hint.
