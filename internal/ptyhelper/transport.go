@@ -57,17 +57,24 @@ func (c *Client) Request(ctx context.Context, request, response any) error {
 func (c *Client) Open(ctx context.Context, request, response any) (*Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, exchangeTimeout)
 	defer cancel()
-	var dialer net.Dialer
-	socket, err := dialer.DialContext(ctx, "unix", c.socket)
+	conn, err := c.dial(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("connect to PTY helper: %w", err)
+		return nil, err
 	}
-	conn := &Conn{socket: socket, token: c.token, operation: make(chan struct{}, 1)}
-	if err := conn.Exchange(ctx, request, response); err != nil {
+	if err := conn.exchange(ctx, request, response); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 	return conn, nil
+}
+
+func (c *Client) dial(ctx context.Context) (*Conn, error) {
+	dialer := net.Dialer{Timeout: exchangeTimeout}
+	socket, err := dialer.DialContext(ctx, "unix", c.socket)
+	if err != nil {
+		return nil, fmt.Errorf("connect to PTY helper: %w", err)
+	}
+	return &Conn{socket: socket, token: c.token, operation: make(chan struct{}, 1)}, nil
 }
 
 // Conn serializes frame operations on an authenticated helper connection.
@@ -80,6 +87,12 @@ type Conn struct {
 
 // Exchange sends one authenticated request and consumes its JSON response.
 func (c *Conn) Exchange(ctx context.Context, request, response any) error {
+	ctx, cancel := context.WithTimeout(ctx, exchangeTimeout)
+	defer cancel()
+	return c.exchange(ctx, request, response)
+}
+
+func (c *Conn) exchange(ctx context.Context, request, response any) error {
 	payload, err := json.Marshal(struct {
 		Token   string `json:"token"`
 		Request any    `json:"request"`
@@ -91,8 +104,6 @@ func (c *Conn) Exchange(ctx context.Context, request, response any) error {
 		return fmt.Errorf("PTY helper request exceeds %d bytes", maxFrameBytes)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, exchangeTimeout)
-	defer cancel()
 	started := false
 	err = c.run(ctx, func() error {
 		started = true

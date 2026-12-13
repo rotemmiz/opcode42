@@ -68,13 +68,17 @@ func (c *Client) terminalRequest(ctx context.Context, request any, expected stri
 	if err := c.Request(ctx, request, &reply); err != nil {
 		return reply, err
 	}
-	if reply.Type == "error" {
-		return reply, &RejectedError{Message: reply.Message}
+	return reply, checkResponse(reply.Type, reply.Message, expected)
+}
+
+func checkResponse(kind, message, expected string) error {
+	if kind == "error" {
+		return &RejectedError{Message: message}
 	}
-	if reply.Type != expected {
-		return reply, fmt.Errorf("unexpected opencode-pty response: %s", reply.Type)
+	if kind != expected {
+		return fmt.Errorf("unexpected opencode-pty response: %s", kind)
 	}
-	return reply, nil
+	return nil
 }
 
 // ListTerminals returns only the helper's PTY records.
