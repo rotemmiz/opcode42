@@ -14,12 +14,18 @@ type ResponsesClient struct {
 	client             *Client
 	providerID         string
 	endpointCompaction bool
+	serviceTier        string
+	reasoning          *responsesReasoning
 }
 
 // NewResponses builds a Responses client using the same authentication and
 // transport settings as the Chat Completions client.
 func NewResponses(opts Options, providerID string) *ResponsesClient {
-	return &ResponsesClient{client: New(opts), providerID: providerID}
+	client := &ResponsesClient{client: New(opts), providerID: providerID, serviceTier: opts.ServiceTier}
+	if opts.ReasoningEffort != "" || opts.ReasoningSummary != "" {
+		client.reasoning = &responsesReasoning{Effort: opts.ReasoningEffort, Summary: opts.ReasoningSummary}
+	}
+	return client
 }
 
 // NewEndpointResponses uses the standalone compaction endpoint for this route.
@@ -53,21 +59,28 @@ type responsesConversation struct {
 	Tools   []map[string]any `json:"tools,omitempty"`
 }
 
+type responsesReasoning struct {
+	Effort  string `json:"effort,omitempty"`
+	Summary string `json:"summary,omitempty"`
+}
+
 type responsesRequest struct {
 	responsesConversation
-	Stream      bool           `json:"stream"`
-	Store       bool           `json:"store"`
-	ToolChoice  llm.ToolChoice `json:"tool_choice,omitempty"`
-	MaxOutput   int            `json:"max_output_tokens,omitempty"`
-	Temperature *float64       `json:"temperature,omitempty"`
-	TopP        *float64       `json:"top_p,omitempty"`
+	ServiceTier string              `json:"service_tier,omitempty"`
+	Reasoning   *responsesReasoning `json:"reasoning,omitempty"`
+	Stream      bool                `json:"stream"`
+	Store       bool                `json:"store"`
+	ToolChoice  llm.ToolChoice      `json:"tool_choice,omitempty"`
+	MaxOutput   int                 `json:"max_output_tokens,omitempty"`
+	Temperature *float64            `json:"temperature,omitempty"`
+	TopP        *float64            `json:"top_p,omitempty"`
 }
 
 func (c *ResponsesClient) build(req *llm.Request) (responsesRequest, error) {
 	out := responsesRequest{
 		responsesConversation: responsesConversation{Model: req.Model, Include: []string{"reasoning.encrypted_content"},
 			Input: make([]map[string]any, 0, len(req.Messages)+1)},
-		Stream: true, MaxOutput: req.MaxOutputTokens,
+		Stream: true, MaxOutput: req.MaxOutputTokens, ServiceTier: c.serviceTier, Reasoning: c.reasoning,
 		Temperature: req.Temperature, TopP: req.TopP,
 	}
 	if out.Model == "" {

@@ -28,6 +28,7 @@ type Client struct {
 	Cap           llm.Capability
 	requireFinish bool
 	encodePDF     bool
+	encoding      string
 }
 
 var _ llm.Provider = (*Client)(nil)
@@ -40,6 +41,10 @@ type Options struct {
 	Headers    map[string]string
 	HTTPClient *http.Client
 	Capability llm.Capability
+	Encoding   string
+
+	// Responses settings for subscription model variants.
+	ServiceTier, ReasoningEffort, ReasoningSummary string
 	// RequireFinish treats a read failure or EOF without a finish reason or
 	// [DONE] marker as a provider error.
 	RequireFinish bool
@@ -64,6 +69,7 @@ func New(opts Options) *Client {
 		Cap:           capability,
 		requireFinish: opts.RequireFinish,
 		encodePDF:     opts.EncodePDF,
+		encoding:      opts.Encoding,
 	}
 }
 

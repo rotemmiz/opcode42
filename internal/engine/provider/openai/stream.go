@@ -62,6 +62,10 @@ func (c *Client) post(ctx context.Context, route, accept string, req *llm.Reques
 	if err != nil {
 		return nil, err
 	}
+	body, err = encodeRequest(body, c.encoding)
+	if err != nil {
+		return nil, err
+	}
 	baseURL := req.BaseURL
 	if baseURL == "" {
 		baseURL = c.BaseURL
@@ -80,6 +84,9 @@ func (c *Client) post(ctx context.Context, route, accept string, req *llm.Reques
 	}
 	for k, v := range req.Headers {
 		httpReq.Header.Set(k, v)
+	}
+	if c.encoding == "gzip" || c.encoding == "zstd" {
+		httpReq.Header.Set("Content-Encoding", c.encoding)
 	}
 
 	resp, err := c.HTTPClient.Do(httpReq)
