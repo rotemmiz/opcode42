@@ -73,6 +73,18 @@ python3 -B conformance/rewrite/v2_project_catalog_fixture.py \
   --output /path/to/project-catalog-evidence.json
 ```
 
+## Integration catalog
+
+The integration fixture compares the location's full catalog, the environment connection names, key and external connection setup, form validation, and saved connection ordering across restart. A loopback model verifies credential selection. The fixture uses synthetic keys.
+
+Run it with the same launch settings as discovery. To refresh the bundled integration definitions from the pinned release, use its catalog capture mode with the checksum-pinned archive for the current platform.
+
+```sh
+python3 -B conformance/rewrite/v2_integration_fixture.py \
+  --oracle /path/to/pinned/archive \
+  --record-catalog internal/v2provider/integration_catalog.json
+```
+
 ## Session reads
 
 The session fixture uses the same launch settings and disposable seeded data
