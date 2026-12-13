@@ -36,6 +36,8 @@ type promptRuntime struct {
 	runs      map[string]*promptRun
 	workers   map[<-chan struct{}]struct{}
 	summaries map[string]*backgroundSummary
+	// Access to foreground shell waits is covered by the session mutation lock.
+	foregroundShells map[*foregroundToolShell]struct{}
 }
 
 type promptRun struct {

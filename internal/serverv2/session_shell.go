@@ -237,7 +237,6 @@ func (routes *sessionShellRoutes) recordStartFailure(ctx context.Context, run *s
 func (routes *sessionShellRoutes) complete(run *sessionShellRun) {
 	info, waitErr := run.process.Wait(context.Background())
 	const historyLimit = 1 << 20
-	const notificationLineLimit = 2000
 	const unavailable = "Shell command output is no longer available."
 	var output v2shell.Output
 	var captured string
@@ -246,7 +245,7 @@ func (routes *sessionShellRoutes) complete(run *sessionShellRun) {
 	if info.Status != v2shell.Killed {
 		output, readErr = run.process.ReadOutput(0, historyLimit)
 		if readErr == nil {
-			captured, truncated, readErr = run.process.CaptureOutput(shellToolOutputLimit, notificationLineLimit)
+			captured, truncated, readErr = run.process.CaptureOutput(shellToolOutputLimit, shellNotificationLines)
 		}
 	}
 	// Removal invalidates the retained output even if the process and its
@@ -261,7 +260,7 @@ func (routes *sessionShellRoutes) complete(run *sessionShellRun) {
 	record.Time.Completed = &now
 	record.Status, record.Exit, record.Output = info.Status, info.Exit, &output
 	raw, recordErr := json.Marshal(record)
-	payload, payloadErr := sessionShellNotification(info, captured, truncated)
+	payload, payloadErr := shellNotification(info, captured, truncated, "")
 
 	// Potentially large file reads and rendering run without excluding other
 	// sessions. Only a still-owned run can commit the prepared result.
@@ -298,7 +297,7 @@ func (routes *sessionShellRoutes) complete(run *sessionShellRun) {
 	}, run.sessionID, now)
 }
 
-func sessionShellNotification(info v2shell.Info, text string, truncated bool) (json.RawMessage, error) {
+func shellNotification(info v2shell.Info, text string, truncated bool, jobID string) (json.RawMessage, error) {
 	state := "completed"
 	empty := text == ""
 	meta := map[string]any{"source": "shell", "shellID": info.ID, "truncated": truncated}
@@ -308,7 +307,12 @@ func sessionShellNotification(info v2shell.Info, text string, truncated bool) (j
 	switch {
 	case info.Status == v2shell.Killed:
 		state = "cancelled"
-		text += "\n\nCancelled"
+		if jobID == "" {
+			text += "\n\nCancelled"
+		} else {
+			text = "Cancelled"
+			delete(meta, "truncated")
+		}
 	case info.Exit != nil:
 		meta["exit"] = *info.Exit
 		if *info.Exit != 0 {
@@ -323,14 +327,23 @@ func sessionShellNotification(info v2shell.Info, text string, truncated bool) (j
 		}
 	}
 	meta["state"] = state
-	text = fmt.Sprintf(
-		"The following shell command was executed by the user:\n<background-result kind=\"shell\" id=\"%s\" state=\"%s\" command=\"%s\">\n%s\n</background-result>",
+	text = fmt.Sprintf("<background-result kind=\"shell\" id=\"%s\" state=\"%s\" command=\"%s\">\n%s\n</background-result>",
 		info.ID, state, info.Command, text,
 	)
+	description := ""
+	if jobID == "" {
+		text = "The following shell command was executed by the user:\n" + text
+	} else {
+		meta["jobID"], description = jobID, info.Command
+		if info.Status == v2shell.TimedOut {
+			meta["timeout"] = true
+		}
+	}
 	return json.Marshal(struct {
-		Text     string         `json:"text"`
-		Metadata map[string]any `json:"metadata"`
-	}{text, meta})
+		Text        string         `json:"text"`
+		Metadata    map[string]any `json:"metadata"`
+		Description string         `json:"description,omitempty"`
+	}{text, meta, description})
 }
 
 // forgetSession runs under the shared mutation lock, before shell removal.

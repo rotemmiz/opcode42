@@ -19,6 +19,7 @@ import (
 const (
 	defaultShellToolTimeout = 2 * time.Minute
 	shellToolOutputLimit    = 50 * 1024
+	shellNotificationLines  = 2000
 )
 
 type promptTools struct {
@@ -119,17 +120,32 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	}
 	if input.Background {
 		options.Timeout = timeout
+		options.Metadata["background"] = true
 	}
-	process, err := tools.startShell(ctx, turn, messageID, span, options)
+	observing, stopWait := context.WithCancel(ctx)
+	defer stopWait()
+	var foreground *foregroundToolShell
+	if !input.Background {
+		foreground = &foregroundToolShell{owner: turn.row, stopWait: stopWait}
+	}
+	process, err := tools.startShell(ctx, turn, messageID, span, options, foreground)
 	if err != nil {
 		return nil, nil, err
 	}
 	if input.Background {
-		return backgroundShellResult(process.Info())
+		return backgroundShellResult(process.Info(), 0)
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	waitCtx, cancel := context.WithTimeout(observing, timeout)
 	info, waitErr := process.Wait(waitCtx)
 	cancel()
+	timedOut := ctx.Err() == nil && errors.Is(waitErr, context.DeadlineExceeded)
+	if turn.runtime.finishShellObservation(foreground, timedOut) {
+		elapsed := time.Duration(0)
+		if timedOut {
+			elapsed = timeout
+		}
+		return backgroundShellResult(process.Info(), elapsed)
+	}
 	// User cancellation stops the process. Exceeding the model's foreground
 	// observation timeout leaves it running and publishes a scoped handle.
 	if ctx.Err() != nil {
@@ -137,9 +153,6 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 		defer cancel()
 		_, err := tools.shells.Remove(cleanup, options.Location, process.Info().ID)
 		return nil, nil, errors.Join(ctx.Err(), err)
-	}
-	if errors.Is(waitErr, context.DeadlineExceeded) {
-		return backgroundShellResult(process.Info())
 	}
 	if waitErr != nil {
 		return nil, nil, waitErr
@@ -185,7 +198,8 @@ func (tools *promptTools) authorizeShell(ctx context.Context, sessionID, action 
 	return shellToolFault("%s", message)
 }
 
-func (tools *promptTools) startShell(ctx context.Context, turn promptExecution, messageID string, span *assistantSpan, options v2shell.StartOptions) (
+func (tools *promptTools) startShell(ctx context.Context, turn promptExecution, messageID string, span *assistantSpan, options v2shell.StartOptions,
+	foreground *foregroundToolShell) (
 	*v2shell.Process, error,
 ) {
 	writer := turn.runtime.writer
@@ -193,7 +207,7 @@ func (tools *promptTools) startShell(ctx context.Context, turn promptExecution, 
 	if !turn.current() {
 		return nil, session.ErrNotFound
 	}
-	return tools.shells.Start(ctx, options, func(info v2shell.Info) {
+	process, err := tools.shells.Start(ctx, options, func(info v2shell.Info) {
 		writer.events.publishVolatile("shell.created", turn.directory(), map[string]any{"info": info})
 		metadata := map[string]any{"shellID": info.ID}
 		span.State.Metadata = &metadata
@@ -201,16 +215,33 @@ func (tools *promptTools) startShell(ctx context.Context, turn promptExecution, 
 			"sessionID": turn.row.ID, "assistantMessageID": messageID, "id": span.ID, "metadata": metadata,
 		})
 	})
+	if err != nil {
+		return nil, err
+	}
+	if foreground == nil {
+		turn.runtime.watchToolShell(turn.row, process)
+	} else {
+		foreground.process = process
+		if turn.runtime.foregroundShells == nil {
+			turn.runtime.foregroundShells = make(map[*foregroundToolShell]struct{})
+		}
+		turn.runtime.foregroundShells[foreground] = struct{}{}
+	}
+	return process, nil
 }
 
 func shellToolFault(format string, args ...any) promptFault {
 	return promptFault{Type: "tool.execution", Message: fmt.Sprintf(format, args...)}
 }
 
-func backgroundShellResult(info v2shell.Info) ([]json.RawMessage, map[string]any, error) {
-	content, err := shellTextContent([]string{fmt.Sprintf(
+func backgroundShellResult(info v2shell.Info, timeout time.Duration) ([]json.RawMessage, map[string]any, error) {
+	text := fmt.Sprintf(
 		"Command moved to the background (shell ID: %s).\nPID: %d\nOutput is streaming to: %s", info.ID, info.PID, info.File,
-	)})
+	)
+	if timeout > 0 {
+		text += fmt.Sprintf("\n\nThe command reached its %s timeout and is still running in the background.", timeout)
+	}
+	content, err := shellTextContent([]string{text, "Continue with other work. The session will receive a completion notice when this command finishes."})
 	return content, map[string]any{"status": "running", "truncated": false, "shellID": info.ID, "pid": info.PID}, err
 }
 

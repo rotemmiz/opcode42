@@ -47,6 +47,10 @@ func (inbox promptInbox) persistSynthetic(ctx context.Context, item session.Inbo
 	if err != nil {
 		return session.InboxItem{}, err
 	}
+	return inbox.persistSyntheticLocked(ctx, row, item, resume)
+}
+
+func (inbox promptInbox) persistSyntheticLocked(ctx context.Context, row session.ReadRow, item session.InboxItem, resume bool) (session.InboxItem, error) {
 	directory := row.Directory
 	if directory == "" {
 		directory = inbox.writer.cwd

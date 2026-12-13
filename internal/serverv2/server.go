@@ -308,6 +308,7 @@ func New(opts Options) (*Server, error) {
 	mux.Patch("/api/session/{sessionID}/inbox/{inboxID}", inbox.changeDelivery)
 	mux.Delete("/api/session/{sessionID}/inbox/{inboxID}", inbox.cancel)
 	mux.Post("/api/session/{sessionID}/interrupt", prompts.interrupt)
+	mux.Post("/api/session/{sessionID}/background", prompts.background)
 	mux.Post("/api/experimental/session/{sessionID}/wait", prompts.waitSession)
 	mux.Post("/api/experimental/session/{sessionID}/skill", inbox.activateSkill)
 	mux.Get("/api/form", forms.listGlobalForms)
