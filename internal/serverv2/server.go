@@ -349,6 +349,7 @@ func New(opts Options) (*Server, error) {
 	mux.Post("/api/experimental/session/import", writer.importSession)
 	mux.Get("/api/experimental/session/stats", sessionStatsHandler(opts.Sessions))
 	mux.Get("/api/experimental/session/{sessionID}/export", sessionExportHandler(opts.Sessions, opts.Transcript))
+	mux.Get("/api/experimental/session/{sessionID}/log", sessionLogHandler(opts.Sessions, opts.Stopping))
 	mux.Get("/api/experimental/session/{sessionID}/instructions/entries", writer.listInstructions)
 	mux.Put("/api/experimental/session/{sessionID}/instructions/entries/{key}", writer.putInstruction)
 	mux.Delete("/api/experimental/session/{sessionID}/instructions/entries/{key}", writer.removeInstruction)

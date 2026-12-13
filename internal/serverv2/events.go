@@ -195,7 +195,7 @@ func (feed *eventFeed) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func eventFrame(event wireEvent) ([]byte, error) {
+func eventFrame(event any) ([]byte, error) {
 	body, err := json.Marshal(event)
 	if err != nil {
 		return nil, err
