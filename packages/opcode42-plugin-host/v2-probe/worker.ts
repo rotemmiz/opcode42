@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { Console } from "node:console"
 import { createInterface } from "node:readline"
-import type { Plugin } from "@opencode/plugin"
+import type { Credential, Plugin } from "@opencode/plugin"
 import { Host } from "@opencode/plugin/host"
 import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 
@@ -57,6 +57,33 @@ type IntegrationTransform = Parameters<Plugin.Context["integration"]["transform"
 type IntegrationEditor = Parameters<IntegrationTransform>[0]
 type IntegrationMethod = Parameters<IntegrationEditor["method"]["remove"]>[1]
 type IntegrationEntry = NonNullable<ReturnType<IntegrationEditor["get"]>> & { methods: IntegrationMethod[] }
+type OAuthRegistration = Extract<Parameters<IntegrationEditor["method"]["update"]>[0], { authorize: unknown }>
+type OAuthAuthorization = Awaited<ReturnType<OAuthRegistration["authorize"]>>
+type OAuthOutcome = { value: Credential.OAuth; label?: string } | { failure: string }
+type WorkerOAuthAttempt = {
+  cancelled: PromiseWithResolvers<null>
+  authorization?: OAuthAuthorization
+  outcome?: Promise<OAuthOutcome>
+  label?: OAuthRegistration["label"]
+}
+
+function oauthMethodKey(integrationID: string, methodID: string) {
+  return JSON.stringify([integrationID, methodID])
+}
+
+function oauthFailure(error: unknown) {
+  return error instanceof Error && error.message.trim() ? error.message : "Authentication failed"
+}
+
+async function oauthOutcome(result: Promise<Credential.OAuth>, label?: OAuthRegistration["label"]): Promise<OAuthOutcome> {
+  try {
+    const value = await result
+    return { value, label: label?.(value) }
+  } catch (error) {
+    return { failure: oauthFailure(error) }
+  }
+}
+
 
 function sameIntegrationMethod(a: IntegrationMethod, b: IntegrationMethod) {
   return a.type === b.type && (!("id" in a) || !("id" in b) || a.id === b.id)
@@ -117,6 +144,9 @@ async function activate(params: { directory: string; name?: string; options: unk
   type SessionHook = { execute: (event: object) => unknown; providerID?: string }
   const sessionHooks = new Map<string, SessionHook[]>()
   const integrationTransforms = new Set<{ apply: IntegrationTransform }>()
+  let oauthMethods = new Map<string, OAuthRegistration>()
+  const oauthAttempts = new Map<string, WorkerOAuthAttempt>()
+
   const skillTransforms = new Set<{ apply: (editor: SkillEditor) => void }>()
   const vcsTransforms = new Set<{ apply: (editor: VcsEditor) => void }>()
   const referenceTransforms = new Set<{ apply: (editor: ReferenceEditor) => void }>()
@@ -128,6 +158,7 @@ async function activate(params: { directory: string; name?: string; options: unk
   }
   handlers.set("integration.apply", (input: IntegrationEntry[]) => {
     const entries = new Map(input.map((entry) => [entry.id, entry]))
+    const registered = new Map<string, OAuthRegistration>()
     const ensure = (id: string): IntegrationEntry => {
       let entry = entries.get(id)
       if (!entry) {
@@ -144,10 +175,19 @@ async function activate(params: { directory: string; name?: string; options: unk
         apply(entry)
         entry.id = id
       },
-      remove: (id) => { entries.delete(id) },
+      remove: (id) => {
+        const entry = entries.get(id)
+        for (const method of entry?.methods ?? []) {
+          if (method.type === "oauth") registered.delete(oauthMethodKey(id, method.id))
+        }
+        entries.delete(id)
+      },
       method: {
         list: (id) => entries.get(id)?.methods ?? [],
-        update: ({ integrationID, method }) => {
+        update: (registration) => {
+          const { integrationID, method } = registration
+          if ("authorize" in registration)
+            registered.set(oauthMethodKey(integrationID, registration.method.id), registration)
           const methods = ensure(integrationID).methods
           const index = methods.findIndex((candidate) => sameIntegrationMethod(candidate, method))
           if (index === -1) methods.push(method)
@@ -158,11 +198,64 @@ async function activate(params: { directory: string; name?: string; options: unk
           if (!methods) return
           const index = methods.findIndex((candidate) => sameIntegrationMethod(candidate, method))
           if (index !== -1) methods.splice(index, 1)
+          if (method.type === "oauth") registered.delete(oauthMethodKey(id, method.id))
         },
       },
     }
     for (const { apply } of integrationTransforms) apply(editor)
+    oauthMethods = registered
     return [...entries.values()]
+  })
+  handlers.set("integration.oauth.start", async ({ attemptID, integrationID, methodID, answer, explicitLabel }: {
+    attemptID: string
+    integrationID: string
+    methodID: string
+    answer: Parameters<OAuthRegistration["authorize"]>[0]
+    explicitLabel: boolean
+  }) => {
+    const method = oauthMethods.get(oauthMethodKey(integrationID, methodID))
+    if (!method) return null
+    const attempt: WorkerOAuthAttempt = {
+      cancelled: Promise.withResolvers(),
+      label: explicitLabel ? undefined : method.label,
+    }
+    oauthAttempts.set(attemptID, attempt)
+    try {
+      const authorization = await method.authorize(answer)
+      attempt.authorization = authorization
+      if (authorization.mode === "auto")
+        attempt.outcome = oauthOutcome(authorization.callback, attempt.label)
+      if (oauthAttempts.get(attemptID) !== attempt) return null
+      const { mode, url, instructions, expiresAt } = authorization
+      return { mode, url, instructions, expiresAt, paste: mode === "auto" && authorization.submit ? true : undefined }
+    } catch (error) {
+      oauthAttempts.delete(attemptID)
+      return { failure: oauthFailure(error) }
+    }
+  })
+  handlers.set("integration.oauth.result", ({ attemptID, code }: { attemptID: string; code?: string }) => {
+    const attempt = oauthAttempts.get(attemptID)
+    const authorization = attempt?.authorization
+    if (!attempt || !authorization) return null
+    const outcome = authorization.mode === "auto"
+      ? attempt.outcome
+      : oauthOutcome(Promise.resolve().then(() => authorization.callback(code!)), attempt.label)
+    return Promise.race([outcome, attempt.cancelled.promise])
+  })
+  handlers.set("integration.oauth.submit", async ({ attemptID, code }: { attemptID: string; code: string }) => {
+    const attempt = oauthAttempts.get(attemptID)
+    const authorization = attempt?.authorization
+    if (!attempt || authorization?.mode !== "auto" || !authorization.submit) return null
+    try {
+      await Promise.race([authorization.submit(code), attempt.cancelled.promise])
+      return null
+    } catch (error) {
+      return { failure: oauthFailure(error) }
+    }
+  })
+  handlers.set("integration.oauth.close", ({ attemptID }: { attemptID: string }) => {
+    oauthAttempts.get(attemptID)?.cancelled.resolve(null)
+    oauthAttempts.delete(attemptID)
   })
   handlers.set("reference.apply", (input: NamedReference[] | null) => {
     const sources = new Map((input ?? []).map(({ name, source }) => [name, source]))
@@ -205,7 +298,7 @@ async function activate(params: { directory: string; name?: string; options: unk
     return { registered: provider !== undefined, initialized: provider?.init !== undefined }
   })
   try {
-    cleanup = await plugin.setup({
+    const dispose = await plugin.setup({
       options: params.options,
       integration: {
         async transform(apply: IntegrationTransform) {
@@ -327,6 +420,11 @@ async function activate(params: { directory: string; name?: string; options: unk
         scan: operation("storage.scan"),
       },
     })
+    cleanup = async () => {
+      for (const attempt of oauthAttempts.values()) attempt.cancelled.resolve(null)
+      oauthAttempts.clear()
+      await dispose?.()
+    }
     pluginID = plugin.id
     return { pluginID, server, methods, worktrees, vcsInit: true, referenceEditor: true,
              skillTransforms: skillTransforms.size > 0, integrationTransforms: integrationTransforms.size > 0,

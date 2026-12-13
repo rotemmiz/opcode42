@@ -613,6 +613,14 @@ func (plugin *V2Plugin) Call(ctx context.Context, method string, value any) (jso
 	return plugin.peer.call(ctx, method, value)
 }
 
+// AwaitOAuth waits for the provider callback for the lifetime of the sign-in attempt.
+func (plugin *V2Plugin) AwaitOAuth(ctx context.Context, attemptID string, code *string) (json.RawMessage, error) {
+	return plugin.peer.call(ctx, "integration.oauth.result", struct {
+		AttemptID string  `json:"attemptID"`
+		Code      *string `json:"code,omitempty"`
+	}{attemptID, code})
+}
+
 // Close allows setup disposers to finish, then reaps the daemon's workers.
 func (host *V2Host) Close(ctx context.Context) error {
 	host.mu.Lock()
