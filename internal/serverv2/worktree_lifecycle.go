@@ -30,7 +30,7 @@ func (routes *worktreeRoutes) strategies(ctx context.Context, canonical string) 
 	}
 	plugins := routes.plugins
 	holdLocation(ctx, canonical)
-	activated, err := plugins.host.Load(ctx, canonical, plugins.callbacks(canonical))
+	activated, err := plugins.load(ctx, canonical)
 	if err != nil {
 		return nil, err
 	}

@@ -51,12 +51,8 @@ func (routes *configRoutes) activateReferences(ctx context.Context, directory st
 		return snapshot
 	}
 	snapshot := &referenceSnapshot{rows: []resource.Reference{}}
-	if plugins := routes.plugins; plugins != nil && plugins.host != nil {
-		var err error
-		snapshot.pluginReady, err = plugins.host.Start(directory, plugins.callbacks(directory))
-		if err != nil {
-			slog.WarnContext(ctx, "activate V2 reference plugins", "directory", directory, "error", err)
-		}
+	if err := routes.plugins.start(directory, scope); err != nil {
+		slog.WarnContext(ctx, "activate V2 reference plugins", "directory", directory, "error", err)
 	}
 	scope.references.Store(snapshot)
 	routes.changed()
@@ -70,28 +66,31 @@ func (routes *configRoutes) promptReferenceScope(ctx context.Context, directory 
 	if err != nil {
 		return nil, err
 	}
-	snapshot := routes.activateReferences(ctx, directory, scope)
-	if snapshot.guidance != nil {
-		return scope, nil
-	}
-	if snapshot.pluginReady != nil {
-		select {
-		case <-snapshot.pluginReady:
-		case <-scope.ctx.Done():
-			return nil, scope.ctx.Err()
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	routes.activateReferences(ctx, directory, scope)
+	for {
+		snapshot, ready := scope.references.Load(), routes.plugins.readiness(directory)
+		if snapshot.guidance != nil && snapshot.pluginReady == ready {
+			return scope, nil
+		}
+		if ready != nil {
+			select {
+			case <-ready:
+			case <-scope.ctx.Done():
+				return nil, scope.ctx.Err()
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		scope.reload.Lock()
+		err := scope.ctx.Err()
+		if err == nil && scope.references.Load() == snapshot {
+			routes.reloadReferences(directory, scope, *scope.entries.Load())
+		}
+		scope.reload.Unlock()
+		if err != nil {
+			return nil, err
 		}
 	}
-	scope.reload.Lock()
-	defer scope.reload.Unlock()
-	if err := scope.ctx.Err(); err != nil {
-		return nil, err
-	}
-	if scope.references.Load() == snapshot {
-		routes.reloadReferences(directory, scope, *scope.entries.Load())
-	}
-	return scope, nil
 }
 
 func (routes *configRoutes) currentReferences(directory string) []resource.Reference {
@@ -112,33 +111,34 @@ func (routes *configRoutes) reloadReferences(directory string, scope *configLoca
 	if previous == nil || scope.ctx.Err() != nil {
 		return
 	}
-	if previous.pluginReady != nil {
-		select {
-		case <-previous.pluginReady:
-		default:
-			return
-		}
+	workers, ready, settled := routes.plugins.snapshot(directory)
+	if !settled {
+		return
 	}
 	var sources []resource.NamedReference
-	if plugins := routes.plugins; plugins != nil && plugins.host != nil {
-		for _, plugin := range plugins.host.Current(directory) {
-			updated, err := plugin.ApplyReferences(scope.ctx, sources)
-			if err != nil {
-				slog.Warn("apply V2 plugin references", "directory", directory, "error", err)
-				continue
-			}
-			sources = updated
+	for _, plugin := range workers {
+		updated, err := plugin.ApplyReferences(scope.ctx, sources)
+		if err != nil {
+			slog.Warn("apply V2 plugin references", "directory", directory, "error", err)
+			continue
 		}
+		sources = updated
 	}
 	sources = resource.ApplyConfigReferences(directory, entries, sources)
 	rows, repositories := resource.ResolveReferences(sources, routes.repos.Directory)
 	rowsChanged := !reflect.DeepEqual(previous.rows, rows)
-	if previous.guidance != nil && !rowsChanged && reflect.DeepEqual(previous.repositories, repositories) {
+	reposChanged := !reflect.DeepEqual(previous.repositories, repositories)
+	if previous.guidance != nil && previous.pluginReady == ready && !rowsChanged && !reposChanged {
 		return
 	}
-	snapshot := &referenceSnapshot{rows: rows, repositories: repositories, guidance: referenceGuidance(rows)}
+	snapshot := &referenceSnapshot{rows: rows, repositories: repositories, guidance: previous.guidance, pluginReady: ready}
+	if snapshot.guidance == nil || rowsChanged {
+		snapshot.guidance = referenceGuidance(rows)
+	}
 	scope.references.Store(snapshot)
-	routes.refreshReferences(scope.ctx, snapshot)
+	if reposChanged {
+		routes.refreshReferences(scope.ctx, snapshot)
+	}
 	if rowsChanged {
 		routes.runtime.events.publishVolatile("reference.updated", directory, struct{}{})
 	}

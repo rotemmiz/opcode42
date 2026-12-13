@@ -47,11 +47,14 @@ type configLocation struct {
 	references   atomic.Pointer[referenceSnapshot]
 	skills       atomic.Pointer[skillSnapshot]
 	skillLayers  *skillLayers
-	pluginReady  <-chan struct{}
 	configWatch  configWatchSet
 	skillWatch   configWatchSet
 	skillSources []resource.V2SkillSource
 	remoteSkills map[string]*remoteSkillLocation
+}
+
+func (scope *configLocation) pluginEntries() []config.Entry {
+	return *scope.entries.Load()
 }
 
 type configWatchSet struct {
@@ -166,6 +169,9 @@ func (routes *configRoutes) reload(directory string, scope *configLocation, refr
 	}
 	if !reflect.DeepEqual(*previous, entries) {
 		scope.entries.Store(&entries)
+		if plugins := routes.plugins; plugins != nil && plugins.host != nil {
+			plugins.host.Refresh(directory, entries)
+		}
 		maps.DeleteFunc(scope.remoteSkills, func(_ string, remote *remoteSkillLocation) bool {
 			return remote.loaded && len(remote.roots) == 0
 		})

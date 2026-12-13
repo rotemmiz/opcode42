@@ -51,6 +51,38 @@ func (routes *pluginRoutes) location(w http.ResponseWriter, r *http.Request) (se
 	return nativeWorkspaceLocation(w, r, routes.cwd)
 }
 
+func (routes *pluginRoutes) start(directory string, scope *configLocation) error {
+	if routes == nil || routes.host == nil {
+		return nil
+	}
+	return routes.host.Start(directory, scope.pluginEntries, routes.callbacks(directory))
+}
+
+func (routes *pluginRoutes) load(ctx context.Context, directory string) ([]*pluginbridge.V2Plugin, error) {
+	if routes == nil || routes.host == nil {
+		return nil, nil
+	}
+	scope, err := routes.config.location(directory)
+	if err != nil {
+		return nil, err
+	}
+	return routes.host.Load(ctx, directory, scope.pluginEntries, routes.callbacks(directory))
+}
+
+func (routes *pluginRoutes) readiness(directory string) <-chan struct{} {
+	if routes == nil || routes.host == nil {
+		return nil
+	}
+	return routes.host.Readiness(directory)
+}
+
+func (routes *pluginRoutes) snapshot(directory string) ([]*pluginbridge.V2Plugin, <-chan struct{}, bool) {
+	if routes == nil || routes.host == nil {
+		return nil, nil, true
+	}
+	return routes.host.Snapshot(directory)
+}
+
 func (routes *pluginRoutes) callbacks(directory string) pluginbridge.V2PluginCallbacks {
 	return pluginbridge.V2PluginCallbacks{
 		Prompt: routes.inbox.pluginPrompt,

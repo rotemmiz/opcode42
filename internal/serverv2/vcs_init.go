@@ -101,7 +101,7 @@ func (routes vcsRoutes) initRepository(w http.ResponseWriter, r *http.Request) {
 func (routes vcsRoutes) initializeVCS(ctx context.Context, provider string, scope vcsInitScope) (registered, initialized bool, err error) {
 	plugins := routes.locations.plugins
 	if plugins.host != nil {
-		workers, err := plugins.host.Load(ctx, scope.Directory, plugins.callbacks(scope.Directory))
+		workers, err := plugins.load(ctx, scope.Directory)
 		if err != nil {
 			return false, false, err
 		}

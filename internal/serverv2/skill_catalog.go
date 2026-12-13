@@ -36,6 +36,7 @@ type skillSnapshot struct {
 	mcp         map[string]mcp.Skill
 	initialized bool
 	pending     []<-chan struct{}
+	pluginReady <-chan struct{}
 }
 
 func (snapshot *skillSnapshot) skill(id string) (resource.V2Skill, bool) {
@@ -70,10 +71,7 @@ func (routes *configRoutes) activateSkills(directory string, scope *configLocati
 		return skills, nil
 	}
 	empty := &skillSnapshot{rows: []resource.V2Skill{}}
-	var err error
-	if plugins := routes.plugins; plugins != nil && plugins.host != nil {
-		scope.pluginReady, err = plugins.host.Start(directory, plugins.callbacks(directory))
-	}
+	err := routes.plugins.start(directory, scope)
 	scope.skills.Store(empty)
 	routes.changed()
 	return empty, err
@@ -123,28 +121,23 @@ func (routes *configRoutes) refreshSkillSnapshot(directory string) {
 func (routes *configRoutes) publishSkills(directory string, scope *configLocation) {
 	layers := scope.skillLayers
 	pending := layers.pending
-	if ready := scope.pluginReady; ready != nil {
-		select {
-		case <-ready:
-		default:
-			pending = append(slices.Clone(pending), ready)
-		}
+	workers, pluginReady, settled := routes.plugins.snapshot(directory)
+	if !settled {
+		pending = append(slices.Clone(pending), pluginReady)
 	}
 	// The pinned daemon installs the core skills before configured plugins,
 	// then adds the browser skill and discovers filesystem sources.
 	skills := layers.core
-	if plugins := routes.plugins; plugins != nil && plugins.host != nil {
-		for _, plugin := range plugins.host.Current(directory) {
-			updated, err := plugin.ApplySkills(scope.ctx, skills)
-			if err != nil {
-				slog.Warn("apply V2 plugin skills", "error", err)
-				continue
-			}
-			skills = updated
+	for _, plugin := range workers {
+		updated, err := plugin.ApplySkills(scope.ctx, skills)
+		if err != nil {
+			slog.Warn("apply V2 plugin skills", "error", err)
+			continue
 		}
+		skills = updated
 	}
 	skills = resource.MergeV2Skills(skills, layers.browser, layers.local)
-	snapshot := skillSnapshot{rows: skills, initialized: true, pending: pending}
+	snapshot := skillSnapshot{rows: skills, initialized: true, pending: pending, pluginReady: pluginReady}
 	if layers.mcp {
 		if location, err := routes.runtime.scope(directory); err == nil {
 			snapshot.addMCPSkills(location.manager.SkillCatalog())

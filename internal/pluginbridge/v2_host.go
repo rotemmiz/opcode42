@@ -47,15 +47,19 @@ type V2Host struct {
 }
 
 type v2PluginScope struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	ready     chan struct{}
-	activated chan struct{}
-	plugins   []*V2Plugin
+	ctx    context.Context
+	cancel context.CancelFunc
+	hooks  V2PluginCallbacks
+	// The host mutex protects the desired configuration, active workers, and
+	// readiness of this location. One goroutine applies changes in order.
+	specs   []v2PluginSpec
+	plugins []*V2Plugin
+	ready   chan struct{}
 }
 
 // V2Plugin exposes the registered contributions of one scoped worker.
 type V2Plugin struct {
+	spec            v2PluginSpec
 	id              string
 	source          map[string]string
 	problem         string
@@ -101,80 +105,126 @@ func (host *V2Host) Catalog(directory string) []any {
 
 // Current returns the contributions that have finished activating.
 func (host *V2Host) Current(directory string) []*V2Plugin {
+	workers, _, _ := host.Snapshot(directory)
+	return workers
+}
+
+// Snapshot pairs visible contributions with their activation state.
+func (host *V2Host) Snapshot(directory string) ([]*V2Plugin, <-chan struct{}, bool) {
 	host.mu.Lock()
+	defer host.mu.Unlock()
 	scope := host.scopes[directory]
-	host.mu.Unlock()
-	if scope != nil {
-		select {
-		case <-scope.ready:
-			return scope.plugins
-		default:
+	if scope == nil {
+		return nil, nil, true
+	}
+	if pluginPending(scope.ready) {
+		var retained []*V2Plugin
+		for _, worker := range scope.plugins {
+			if slices.Contains(scope.specs, worker.spec) {
+				retained = append(retained, worker)
+			}
 		}
+		return retained, scope.ready, false
+	}
+	return scope.plugins, scope.ready, true
+}
+
+// Readiness identifies the most recent configuration change. A nil or closed
+// channel means the location has settled.
+func (host *V2Host) Readiness(directory string) <-chan struct{} {
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	if scope := host.scopes[directory]; scope != nil {
+		return scope.ready
 	}
 	return nil
 }
 
-// Start requests activation and returns the completion signal if plugins are configured.
-func (host *V2Host) Start(directory string, callbacks V2PluginCallbacks) (<-chan struct{}, error) {
-	scope, err := host.startScope(directory, callbacks)
-	if err != nil || scope == nil {
-		return nil, err
-	}
-	return scope.ready, nil
+// Start requests activation without waiting for setup. Entries reads the
+// caller's current config snapshot and must not block or call back into the host.
+func (host *V2Host) Start(directory string, entries func() []config.Entry, callbacks V2PluginCallbacks) error {
+	_, err := host.startScope(directory, entries, callbacks)
+	return err
 }
 
 // Load waits for activation before dispatching a command in the location.
-func (host *V2Host) Load(ctx context.Context, directory string, callbacks V2PluginCallbacks) ([]*V2Plugin, error) {
-	scope, err := host.startScope(directory, callbacks)
-	if err != nil || scope == nil {
+func (host *V2Host) Load(ctx context.Context, directory string, entries func() []config.Entry, callbacks V2PluginCallbacks) ([]*V2Plugin, error) {
+	scope, err := host.startScope(directory, entries, callbacks)
+	if err != nil {
 		return nil, err
 	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-scope.ready:
-		return scope.plugins, nil
+	for {
+		host.mu.Lock()
+		ready, workers := scope.ready, scope.plugins
+		pending := pluginPending(ready)
+		evicted := host.scopes[directory] != scope
+		host.mu.Unlock()
+		if evicted {
+			return nil, context.Canceled
+		}
+		if !pending {
+			return workers, ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ready:
+		}
 	}
 }
 
-func (host *V2Host) startScope(directory string, callbacks V2PluginCallbacks) (*v2PluginScope, error) {
+func (host *V2Host) startScope(directory string, entries func() []config.Entry, callbacks V2PluginCallbacks) (*v2PluginScope, error) {
 	host.mu.Lock()
-	scope := host.scopes[directory]
-	closed := host.closed
-	host.mu.Unlock()
-	if closed {
+	defer host.mu.Unlock()
+	if host.closed {
 		return nil, context.Canceled
 	}
+	scope := host.scopes[directory]
 	if scope == nil {
-		entries, err := config.LoadEntries(directory)
-		if err != nil {
-			return nil, err
-		}
-		specs := v2PluginSpecs(entries, directory)
-		if len(specs) == 0 {
-			return nil, nil
-		}
-		host.mu.Lock()
-		if host.closed {
-			host.mu.Unlock()
-			return nil, context.Canceled
-		}
-		scope = host.scopes[directory]
-		if scope == nil {
-			ctx, cancel := context.WithCancel(host.ctx)
-			scope = &v2PluginScope{ctx: ctx, cancel: cancel, ready: make(chan struct{}), activated: make(chan struct{})}
-			host.scopes[directory] = scope
-			go host.activate(scope, directory, specs, callbacks)
-		}
-		host.mu.Unlock()
+		ctx, cancel := context.WithCancel(host.ctx)
+		scope = &v2PluginScope{ctx: ctx, cancel: cancel, hooks: callbacks}
+		host.scopes[directory] = scope
+		host.updateScope(directory, scope, v2PluginSpecs(entries(), directory))
 	}
 	return scope, nil
+}
+
+// Refresh reconciles an already requested location with its watched configuration.
+func (host *V2Host) Refresh(directory string, entries []config.Entry) {
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	if scope := host.scopes[directory]; scope != nil && !host.closed {
+		host.updateScope(directory, scope, v2PluginSpecs(entries, directory))
+	}
+}
+
+func (host *V2Host) updateScope(directory string, scope *v2PluginScope, specs []v2PluginSpec) {
+	if slices.Equal(scope.specs, specs) {
+		return
+	}
+	scope.specs = specs
+	if !pluginPending(scope.ready) {
+		scope.ready = make(chan struct{})
+		go host.activate(directory, scope)
+	}
+}
+
+func pluginPending(ready <-chan struct{}) bool {
+	if ready == nil {
+		return false
+	}
+	select {
+	case <-ready:
+		return false
+	default:
+		return true
+	}
 }
 
 type v2PluginSpec struct {
 	local   bool
 	target  string
-	options any
+	options string
 }
 
 func v2PluginSpecs(entries []config.Entry, directory string) []v2PluginSpec {
@@ -199,7 +249,13 @@ func v2PluginSpecs(entries []config.Entry, directory string) []v2PluginSpec {
 				}
 				target = filepath.Join(base, target)
 			}
-			spec := v2PluginSpec{local: local, target: target, options: obj["options"]}
+			options, _ := obj["options"].(map[string]any)
+			value := "{}"
+			if len(options) > 0 {
+				encoded, _ := json.Marshal(options)
+				value = string(encoded)
+			}
+			spec := v2PluginSpec{local: local, target: target, options: value}
 			if index, exists := indices[target]; exists {
 				specs[index] = spec
 			} else {
@@ -211,26 +267,77 @@ func v2PluginSpecs(entries []config.Entry, directory string) []v2PluginSpec {
 	return specs
 }
 
-func (host *V2Host) activate(scope *v2PluginScope, directory string, specs []v2PluginSpec, callbacks V2PluginCallbacks) {
-	defer close(scope.activated)
-	for _, spec := range specs {
-		if scope.ctx.Err() != nil {
-			break
+func (host *V2Host) activate(directory string, scope *v2PluginScope) {
+	for {
+		host.mu.Lock()
+		if host.scopes[directory] != scope {
+			close(scope.ready)
+			host.mu.Unlock()
+			return
 		}
-		plugin := &V2Plugin{source: map[string]string{"type": "local", "path": spec.target}}
+		specs, workers := scope.specs, scope.plugins
+		var retained, retired []*V2Plugin
+		for _, worker := range workers {
+			if slices.Contains(specs, worker.spec) {
+				retained = append(retained, worker)
+			} else {
+				retired = append(retired, worker)
+			}
+		}
+		scope.plugins = retained
+		host.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(scope.ctx, readyTimeout)
+		stopV2Plugins(ctx, retired)
+		cancel()
+
+		host.mu.Lock()
+		current := host.scopes[directory] == scope && slices.Equal(scope.specs, specs)
+		host.mu.Unlock()
+		if !current {
+			continue
+		}
+		workers = host.activatePlugins(scope.ctx, directory, specs, retained, scope.hooks)
+
+		host.mu.Lock()
+		scope.plugins = workers
+		evicted := host.scopes[directory] != scope
+		settled := evicted || slices.Equal(scope.specs, specs)
+		if settled {
+			close(scope.ready)
+		}
+		host.mu.Unlock()
+		if settled {
+			if !evicted && scope.hooks.Ready != nil {
+				scope.hooks.Ready()
+			}
+			return
+		}
+	}
+}
+
+func (host *V2Host) activatePlugins(ctx context.Context, directory string, specs []v2PluginSpec, retained []*V2Plugin, callbacks V2PluginCallbacks) []*V2Plugin {
+	workers := make([]*V2Plugin, 0, len(specs))
+	for _, spec := range specs {
+		at := slices.IndexFunc(retained, func(worker *V2Plugin) bool { return worker.spec == spec })
+		if at >= 0 {
+			workers = append(workers, retained[at])
+			continue
+		}
+		if ctx.Err() != nil {
+			continue
+		}
+		plugin := &V2Plugin{spec: spec, source: map[string]string{"type": "local", "path": spec.target}}
 		if !spec.local {
 			plugin.source = map[string]string{"type": "package", "target": spec.target}
 			plugin.problem = "Registry plugin resolution is unavailable"
-		} else if err := host.start(scope.ctx, plugin, directory, spec, callbacks); err != nil {
+		} else if err := host.start(ctx, plugin, directory, spec, callbacks); err != nil {
 			plugin.problem = err.Error()
 			slog.Warn("V2 plugin failed to activate", "source", spec.target, "error", err)
 		}
-		scope.plugins = append(scope.plugins, plugin)
+		workers = append(workers, plugin)
 	}
-	close(scope.ready)
-	if callbacks.Ready != nil && scope.ctx.Err() == nil {
-		callbacks.Ready()
-	}
+	return workers
 }
 
 func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory string, spec v2PluginSpec, callbacks V2PluginCallbacks) error {
@@ -319,7 +426,7 @@ func (host *V2Host) start(lifetime context.Context, plugin *V2Plugin, directory 
 	_ = childOutput.Close()
 	ctx, cancel := context.WithTimeout(lifetime, readyTimeout)
 	defer cancel()
-	activation, err := plugin.peer.call(ctx, "activate", map[string]any{"directory": spec.target, "options": spec.options})
+	activation, err := plugin.peer.call(ctx, "activate", map[string]any{"directory": spec.target, "options": json.RawMessage(spec.options)})
 	if err == nil {
 		var result struct {
 			ID              string                     `json:"pluginID"`
@@ -484,6 +591,7 @@ func (host *V2Host) Close(ctx context.Context) error {
 	host.mu.Lock()
 	host.closed = true
 	scopes := slices.Collect(maps.Values(host.scopes))
+	clear(host.scopes)
 	host.mu.Unlock()
 	defer host.cancel()
 	var shutdown sync.WaitGroup
@@ -496,13 +604,20 @@ func (host *V2Host) Close(ctx context.Context) error {
 
 func (scope *v2PluginScope) close(ctx context.Context) error {
 	defer scope.cancel()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-scope.activated:
+	if scope.ready != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-scope.ready:
+		}
 	}
+	stopV2Plugins(ctx, scope.plugins)
+	return ctx.Err()
+}
+
+func stopV2Plugins(ctx context.Context, plugins []*V2Plugin) {
 	var shutdown sync.WaitGroup
-	for _, plugin := range scope.plugins {
+	for _, plugin := range plugins {
 		if plugin.process == nil {
 			continue
 		}
@@ -519,5 +634,4 @@ func (scope *v2PluginScope) close(ctx context.Context) error {
 		})
 	}
 	shutdown.Wait()
-	return ctx.Err()
 }

@@ -132,7 +132,11 @@ func (routes *configRoutes) promptSkillSnapshot(ctx context.Context, directory s
 		return nil, err
 	}
 	fromPlugin := ctx.Value(pluginPromptContextKey{}) != nil
-	for !snapshot.initialized || (!fromPlugin && len(snapshot.pending) != 0) {
+	for {
+		ready := routes.plugins.readiness(directory)
+		if snapshot.initialized && (fromPlugin || (len(snapshot.pending) == 0 && snapshot.pluginReady == ready)) {
+			return snapshot, nil
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -142,6 +146,15 @@ func (routes *configRoutes) promptSkillSnapshot(ctx context.Context, directory s
 				return snapshot, nil
 			}
 		} else {
+			if ready != nil && ready != snapshot.pluginReady {
+				select {
+				case <-ready:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-scope.ctx.Done():
+					return nil, scope.ctx.Err()
+				}
+			}
 			for _, ready := range snapshot.pending {
 				select {
 				case <-ready:
@@ -163,7 +176,6 @@ func (routes *configRoutes) promptSkillSnapshot(ctx context.Context, directory s
 		snapshot = scope.skills.Load()
 		scope.reload.Unlock()
 	}
-	return snapshot, nil
 }
 
 func promptSkillText(ctx context.Context, skill resource.V2Skill, files []string) string {

@@ -494,7 +494,7 @@ func (turn *promptExecution) deliverStep(ctx context.Context, mode promptWake) (
 			record, err := turn.startCompaction(ctx, item)
 			return stepAdmission{compaction: record}, err
 		}
-		if !turn.modelReady {
+		if !turn.modelReady || !turn.referenceScopeCurrent() {
 			return stepAdmission{needsModel: true}, nil
 		}
 		if err := turn.observeInstructions(ctx); err != nil {

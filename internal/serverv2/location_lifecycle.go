@@ -264,7 +264,7 @@ func (locations *locationLifecycle) rebuild(directory string, previous disposedS
 		_, err = locations.config.location(directory)
 	}
 	if previous.plugin {
-		_, pluginErr := locations.plugins.host.Load(locations.mcp.ctx, directory, locations.plugins.callbacks(directory))
+		_, pluginErr := locations.plugins.load(locations.mcp.ctx, directory)
 		err = errors.Join(err, pluginErr)
 	}
 	return err

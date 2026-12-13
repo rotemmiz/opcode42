@@ -12,10 +12,7 @@ import (
 type sessionHooks []*pluginbridge.V2Plugin
 
 func (routes *pluginRoutes) sessionHooks(ctx context.Context, directory string) (sessionHooks, error) {
-	if routes == nil || routes.host == nil {
-		return nil, nil
-	}
-	return routes.host.Load(ctx, directory, routes.callbacks(directory))
+	return routes.load(ctx, directory)
 }
 
 func (hooks sessionHooks) has(method string) bool {

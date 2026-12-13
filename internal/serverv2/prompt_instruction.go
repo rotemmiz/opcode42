@@ -24,12 +24,19 @@ func (turn *promptExecution) observeContinuationInstructions(ctx context.Context
 }
 
 func (turn *promptExecution) loadReferenceScope(ctx context.Context) error {
-	if turn.referenceScope != nil && turn.referenceScope.ctx.Err() == nil {
+	if turn.referenceScope != nil && turn.referenceScopeCurrent() {
 		return nil
 	}
 	var err error
 	turn.referenceScope, err = turn.runtime.referenceScope(ctx, turn.directory())
 	return err
+}
+
+func (turn *promptExecution) referenceScopeCurrent() bool {
+	if scope := turn.referenceScope; scope != nil {
+		return scope.ctx.Err() == nil && scope.references.Load().pluginReady == turn.runtime.plugins.readiness(turn.directory())
+	}
+	return true
 }
 
 func (prompt *promptRuntime) referenceScope(ctx context.Context, directory string) (*configLocation, error) {
