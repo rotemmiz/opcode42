@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/transcript"
@@ -65,8 +64,7 @@ func (runtime *promptRuntime) handoffForSpan(ctx context.Context, row session.Re
 		span: index, resume: pending,
 	}
 	if !found {
-		note.Time.Created = time.Now().UnixMilli()
-		note.Payload = json.RawMessage(`{"text":"The server restarted while you were working. Continue from where you left off without repeating completed work.","description":"Continuing after restart","metadata":{"notice":"restart"}}`)
+		note = executionRestartNotice(row.ID, note.ID)
 		handoff.note, handoff.resume = &note, true
 	}
 	return handoff, nil

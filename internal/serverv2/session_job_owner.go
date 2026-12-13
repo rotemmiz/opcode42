@@ -7,18 +7,18 @@ import (
 	"syscall"
 )
 
-type shellJobOwner struct {
+type listenerOwner struct {
 	pid     int
 	started string
 }
 
-var currentShellJobOwner = sync.OnceValue(func() shellJobOwner {
+var currentListenerOwner = sync.OnceValue(func() listenerOwner {
 	pid := os.Getpid()
 	started, _ := shellJobProcessStart(pid)
-	return shellJobOwner{pid: pid, started: started}
+	return listenerOwner{pid: pid, started: started}
 })
 
-func (owner shellJobOwner) alive() bool {
+func (owner listenerOwner) alive() bool {
 	if owner.pid <= 0 {
 		return false
 	}

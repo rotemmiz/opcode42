@@ -43,11 +43,12 @@ type promptRuntime struct {
 var errPromptStopped = errors.New("prompt stopped by caller")
 
 type promptRun struct {
-	cancel context.CancelCauseFunc
-	done   chan struct{}
-	next   promptWake
-	active bool
-	span   livePromptSpan
+	cancel   context.CancelCauseFunc
+	done     chan struct{}
+	next     promptWake
+	active   bool
+	span     livePromptSpan
+	recovery *session.V2ExecutionClaim
 }
 
 type promptWake uint8
@@ -101,12 +102,12 @@ func (runtime *promptRuntime) schedule(sessionID string, mode promptWake) {
 		existing.next = max(existing.next, mode)
 		return
 	}
-	runtime.startLocked(sessionID, mode)
+	runtime.startLocked(sessionID, mode, nil)
 }
 
-func (runtime *promptRuntime) startLocked(sessionID string, mode promptWake) {
+func (runtime *promptRuntime) startLocked(sessionID string, mode promptWake, recovery *session.V2ExecutionClaim) {
 	ctx, cancel := context.WithCancelCause(runtime.parent)
-	run := &promptRun{cancel: cancel, done: make(chan struct{}), active: true}
+	run := &promptRun{cancel: cancel, done: make(chan struct{}), active: true, recovery: recovery}
 	runtime.runs[sessionID] = run
 	runtime.workers[run.done] = struct{}{}
 	go runtime.worker(ctx, sessionID, run, mode)
@@ -133,7 +134,7 @@ func (runtime *promptRuntime) worker(ctx context.Context, sessionID string, run 
 		if run.next != wakeNone && runtime.parent.Err() == nil {
 			mode = run.next
 			if ctx.Err() != nil {
-				runtime.startLocked(sessionID, mode)
+				runtime.startLocked(sessionID, mode, nil)
 				runtime.mu.Unlock()
 				return
 			}
@@ -279,15 +280,35 @@ func (runtime *promptRuntime) interrupt(w http.ResponseWriter, r *http.Request) 
 
 func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run *promptRun, mode promptWake) error {
 	sessions := runtime.writer.sessions
-	row, err := sessions.GetV2(ctx, sessionID)
+	recovery := run.recovery
+	run.recovery = nil
+	startCtx := ctx
+	if recovery != nil {
+		// Bootstrap has already reserved the execution. Give it a start so
+		// even a user interrupt during startup reaches normal finalization.
+		var cancel context.CancelFunc
+		startCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+	}
+	row, err := sessions.GetV2(startCtx, sessionID)
 	if err != nil {
 		return err
 	}
-	pending, err := sessions.ListInboxV2(ctx, sessionID)
+	turn := promptExecution{runtime: runtime, row: row, runState: run, recovering: recovery != nil}
+	if turn.directory() == "" {
+		return errors.New("prompt execution requires a resolved directory")
+	}
+	if recovery != nil && recovery.Attempts > maxExecutionRecoveryAttempts {
+		if err := turn.recoverUnfinished(startCtx, errExecutionRestart); err != nil {
+			return err
+		}
+		return turn.finish(startCtx, promptFault{Type: "aborted", Message: "Execution was interrupted repeatedly and will not be resumed automatically."}, false)
+	}
+	pending, err := sessions.ListInboxV2(startCtx, sessionID)
 	if err != nil {
 		return err
 	}
-	var standalone bool
+	standalone := recovery != nil
 	if mode == wakeSkill {
 		standalone, err = runtime.history.HasUnansweredSkill(ctx, sessionID)
 		if err != nil {
@@ -297,14 +318,17 @@ func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run
 	if _, found := nextInboxItem(pending, mode); !found && !standalone {
 		return nil
 	}
-	turn := promptExecution{runtime: runtime, row: row, runState: run}
-	if turn.directory() == "" {
-		return errors.New("prompt execution requires a resolved directory")
+	claim, previous, err := runtime.claimForStart(startCtx, sessionID, recovery)
+	if err != nil || claim == nil {
+		return err
 	}
-
+	turn.claimID = claim.ID
 	now := time.Now().UnixMilli()
-	if err := turn.commit(ctx, "session.execution.started", "", now, nil,
-		session.V2TurnChange{Started: &now}); err != nil {
+	if err := turn.commit(startCtx, "session.execution.started", "", now, nil,
+		session.V2TurnChange{Started: &now, Claim: claim, PreviousClaim: previous}); err != nil {
+		if errors.Is(err, session.ErrV2ExecutionClaimChanged) {
+			return nil
+		}
 		return err
 	}
 	err = turn.run(ctx, mode, standalone)
@@ -320,7 +344,11 @@ func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run
 	// Finalization must commit even if the HTTP client or daemon stopped the stream.
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	return errors.Join(err, turn.finish(finishCtx, err, runtime.parent.Err() != nil))
+	var recoveryErr error
+	if turn.recovering && errors.Is(context.Cause(ctx), errPromptStopped) {
+		recoveryErr = turn.recoverUnfinished(finishCtx, errExecutionRestart)
+	}
+	return errors.Join(err, recoveryErr, turn.finish(finishCtx, err, turn.shuttingDown(ctx)))
 }
 
 type promptExecution struct {
@@ -330,6 +358,8 @@ type promptExecution struct {
 	instructionBaseline session.V2InstructionBaseline
 	environment         string
 	modelReady          bool
+	claimID             string
+	recovering          bool
 }
 
 type promptModelSelector func(ctx context.Context, preflight bool) (v2provider.Selection, error)
@@ -341,11 +371,19 @@ func (turn promptExecution) directory() string {
 	return turn.runtime.writer.cwd
 }
 
+func (turn promptExecution) shuttingDown(ctx context.Context) bool {
+	return ctx.Err() != nil && turn.runtime.parent.Err() != nil && !errors.Is(context.Cause(ctx), errPromptStopped)
+}
+
 func (turn *promptExecution) run(ctx context.Context, mode promptWake, standalone bool) error {
 	if err := turn.recoverCompactions(ctx); err != nil {
 		return err
 	}
-	if err := turn.recoverUnfinished(ctx); err != nil {
+	cause := context.Canceled
+	if turn.recovering {
+		cause = errExecutionRestart
+	}
+	if err := turn.recoverUnfinished(ctx, cause); err != nil {
 		return err
 	}
 	selectModel := turn.modelSelector()
@@ -595,6 +633,10 @@ func (turn promptExecution) commitEvent(ctx context.Context, event wireEvent, ve
 		if err != nil {
 			return err
 		}
+		if len(events) != 0 {
+			// Committing a staged revert clears the previous execution's claim.
+			change.PreviousClaim = ""
+		}
 		writer.publishMutations(events)
 	}
 	seq, err := writer.sessions.CommitV2TurnEvent(ctx, turn.row.ID, change)
@@ -617,11 +659,11 @@ func (turn promptExecution) finish(ctx context.Context, cause error, shuttingDow
 	if cause != nil {
 		if errors.Is(cause, context.Canceled) {
 			kind, outcome = "session.execution.interrupted", "interrupted"
-			reason := "user"
 			if shuttingDown {
-				reason = "shutdown"
+				// A shutdown records the interruption without ending the durable execution.
+				return turn.commit(ctx, kind, "", now, map[string]any{"reason": "shutdown"}, session.V2TurnChange{})
 			}
-			fields["reason"] = reason
+			fields["reason"] = "user"
 		} else {
 			kind, outcome = "session.execution.failed", "failed"
 			fields["error"] = promptFailure(cause)

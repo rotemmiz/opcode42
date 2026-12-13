@@ -153,7 +153,7 @@ func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Se
 		turn.precomputeSummary(ctx, selected, window, request)
 		err = step.stream(ctx, selected, request)
 	}
-	if errors.Is(err, errShellHandoff) {
+	if errors.Is(err, errShellHandoff) || (err != nil && turn.shuttingDown(ctx)) {
 		return false, err
 	}
 	if err != nil {
@@ -476,7 +476,7 @@ func (step *promptStep) project(ctx context.Context, kind string, now int64, fie
 	return step.turn.commitVersion(ctx, kind, version, step.turn.directory(), now, fields, session.V2TurnChange{Update: record})
 }
 
-func (turn promptExecution) recoverUnfinished(ctx context.Context) error {
+func (turn promptExecution) recoverUnfinished(ctx context.Context, cause error) error {
 	entries, err := turn.runtime.history.List(ctx, turn.row.ID, transcript.Filter{Type: "assistant", Order: "asc"})
 	if err != nil {
 		return err
@@ -491,7 +491,7 @@ func (turn promptExecution) recoverUnfinished(ctx context.Context) error {
 		}
 		if record.Time.Completed == nil {
 			step := promptStep{turn: turn, assistant: record}
-			if err := step.failUnfinishedTools(ctx, context.Canceled); err != nil {
+			if err := step.failUnfinishedTools(ctx, cause); err != nil {
 				return err
 			}
 			if err := step.fail(ctx, context.Canceled); err != nil {

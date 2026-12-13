@@ -120,7 +120,7 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 		Metadata: map[string]any{"sessionID": turn.row.ID, "callID": span.ID},
 		Tool: &v2shell.ToolShellOwner{
 			Slug: turn.row.Slug, Created: turn.row.Time.Created, NotificationID: id.Ascending(id.Message),
-			AssistantID: messageID, CallID: span.ID, RestartID: id.Ascending(id.Message),
+			AssistantID: messageID, CallID: span.ID, RestartID: turn.claimID,
 		},
 	}
 	if input.Background {
@@ -140,7 +140,7 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	waitCtx, cancel := context.WithTimeout(observing, timeout)
 	info, waitErr := process.Wait(waitCtx)
 	cancel()
-	if turn.runtime.parent.Err() != nil && !errors.Is(context.Cause(ctx), errPromptStopped) && process.HandingOff() {
+	if turn.shuttingDown(ctx) && process.HandingOff() {
 		return nil, nil, errShellHandoff
 	}
 	timedOut := ctx.Err() == nil && errors.Is(waitErr, context.DeadlineExceeded)

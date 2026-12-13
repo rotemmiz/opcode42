@@ -106,7 +106,7 @@ func (runtime *promptRuntime) finishShellObservation(ctx context.Context, job *t
 }
 
 func (job *toolShellJob) record(info v2shell.Info) session.V2ShellJob {
-	owner := currentShellJobOwner()
+	owner := currentListenerOwner()
 	return session.V2ShellJob{
 		ShellID: info.ID, SessionID: job.owner.ID, ReceiptID: job.process.NotificationID(),
 		Command: info.Command, Created: info.Time.Started, OwnerPID: owner.pid, OwnerStart: owner.started,

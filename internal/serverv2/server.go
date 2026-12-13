@@ -37,25 +37,26 @@ import (
 
 // Options provides the daemon identity and the listener's actual bound address.
 type Options struct {
-	Version        string
-	Auth           auth.Config
-	Cwd            string
-	Address        *net.TCPAddr
-	Projects       *project.Catalog
-	Sessions       *session.Store
-	Runs           *runstate.RunState
-	Transcript     *transcript.Store
-	CORS           []string
-	Stopping       <-chan struct{}
-	PromptContext  context.Context
-	Provider       *v2provider.Resolver
-	PromptResolver PromptResolver
-	ShellStateDir  string
-	SnapshotDir    string
-	WorktreeDir    string
-	PersistentPTY  PersistentPTYOwner
-	Plugins        *pluginbridge.V2Host
-	MCPDatabase    *storage.DB
+	Version           string
+	Auth              auth.Config
+	Cwd               string
+	Address           *net.TCPAddr
+	Projects          *project.Catalog
+	Sessions          *session.Store
+	Runs              *runstate.RunState
+	Transcript        *transcript.Store
+	CORS              []string
+	Stopping          <-chan struct{}
+	PromptContext     context.Context
+	ResumeInterrupted bool
+	Provider          *v2provider.Resolver
+	PromptResolver    PromptResolver
+	ShellStateDir     string
+	SnapshotDir       string
+	WorktreeDir       string
+	PersistentPTY     PersistentPTYOwner
+	Plugins           *pluginbridge.V2Host
+	MCPDatabase       *storage.DB
 }
 
 type serverCapabilities struct {
@@ -361,7 +362,7 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/session/{sessionID}/context", sessionContextHandler(opts.Transcript))
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
 	mux.Get("/api/session/{sessionID}/message/{messageID}", sessionMessageHandler(opts.Transcript, prompts))
-	if err := prompts.recoverShellJobs(recoveredShells); err != nil {
+	if err := prompts.recoverShellJobs(recoveredShells, opts.ResumeInterrupted); err != nil {
 		return nil, fmt.Errorf("recover shell jobs: %w", err)
 	}
 	return &Server{

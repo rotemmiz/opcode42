@@ -196,7 +196,9 @@ func (step *promptStep) failUnfinishedTools(ctx context.Context, cause error) er
 			continue
 		}
 		fault := cause
-		if errors.Is(cause, context.Canceled) {
+		if errors.Is(cause, errExecutionRestart) {
+			fault = promptFault{Type: "aborted", Message: "Tool execution interrupted: " + span.Name}
+		} else if errors.Is(cause, context.Canceled) {
 			fault = shellToolFault("Command interrupted by the user before it started.")
 			if span.State.Metadata != nil && (*span.State.Metadata)["shellID"] != nil {
 				fault = shellToolFault("Command interrupted by the user.")

@@ -10,7 +10,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/v2shell"
 )
 
-func (runtime *promptRuntime) recoverShellJobs(shells []v2shell.RecoveredToolShell) error {
+func (runtime *promptRuntime) recoverShellJobs(shells []v2shell.RecoveredToolShell, resumeInterrupted bool) error {
 	// Bootstrap settles all adopted tool calls before starting any watcher or turn.
 	ctx := runtime.parent
 	jobs, err := runtime.writer.sessions.ListV2ShellJobs(ctx)
@@ -58,12 +58,12 @@ func (runtime *promptRuntime) recoverShellJobs(shells []v2shell.RecoveredToolShe
 	// A second listener can use the same database. Only recover jobs whose
 	// owning process is gone. Resolve against the observed row inside SQLite
 	// so a takeover that changed the owner can't be overwritten.
-	alive := make(map[shellJobOwner]bool)
+	alive := make(map[listenerOwner]bool)
 	for _, job := range jobs {
 		if _, exists := pending[job.ShellID]; !exists {
 			continue
 		}
-		owner := shellJobOwner{pid: job.OwnerPID, started: job.OwnerStart}
+		owner := listenerOwner{pid: job.OwnerPID, started: job.OwnerStart}
 		live, checked := alive[owner]
 		if !checked {
 			live = owner.alive()
@@ -76,6 +76,18 @@ func (runtime *promptRuntime) recoverShellJobs(shells []v2shell.RecoveredToolShe
 		}
 	}
 	defer runtime.writer.lockMutations()()
+	if resumeInterrupted {
+		recovered, err := runtime.recoverExecutions(ctx)
+		if err != nil {
+			return err
+		}
+		for _, claim := range recovered {
+			delete(resumes, claim.SessionID)
+			runtime.mu.Lock()
+			runtime.startLocked(claim.SessionID, wakeAll, &claim)
+			runtime.mu.Unlock()
+		}
+	}
 	for _, job := range adopted {
 		runtime.shellJobs[job.process.Info().ID] = job
 		runtime.watchToolShell(job, job.directory)

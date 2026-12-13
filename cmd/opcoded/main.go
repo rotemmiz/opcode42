@@ -65,8 +65,9 @@ type options struct {
 	fcmServiceAccount string
 	// pluginHost enables the flag-gated opencode-plugin sidecar (plan 05). Off
 	// by default; never affects the default daemon path.
-	pluginHost     bool
-	experimentalV2 bool
+	pluginHost        bool
+	experimentalV2    bool
+	resumeInterrupted bool
 }
 
 func main() {
@@ -83,6 +84,7 @@ func main() {
 			"empty = push relay disabled (registration still persists)")
 	pluginHost := flag.Bool("plugin-host", false, "enable the opencode-plugin host sidecar (plan 05; off by default)")
 	experimentalV2 := flag.Bool("experimental-v2", false, "serve the V2 development listener")
+	resumeInterrupted := flag.Bool("resume-interrupted", false, "recover interrupted V2 executions at startup")
 	var cors []string
 	flag.Func("cors", "allow a browser origin on the V2 listener (repeatable)", func(origin string) error {
 		if origin == "" {
@@ -115,6 +117,7 @@ func main() {
 		fcmServiceAccount: firstNonEmpty(*fcmServiceAccount, os.Getenv("OPCODE_FCM_SERVICE_ACCOUNT")),
 		pluginHost:        *pluginHost || os.Getenv("OPCODE_PLUGIN_HOST") == "1",
 		experimentalV2:    *experimentalV2,
+		resumeInterrupted: *resumeInterrupted,
 	}, explicit)
 
 	if err := run(opts); err != nil {

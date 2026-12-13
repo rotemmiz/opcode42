@@ -123,6 +123,35 @@ func waitPromptIdle(t *testing.T, handler *Server) {
 	}
 }
 
+func TestInterruptedExecutionStopsAfterRecoveryLimit(t *testing.T) {
+	handler, provider := newPromptRuntimeServer(t)
+	const sid = "ses_recovery_limit"
+	callPromptAPI(t, handler, "POST", "/api/session", `{"id":"ses_recovery_limit","title":"recovery"}`, http.StatusOK)
+	store := handler.prompts.writer.sessions
+	claim := session.V2ExecutionClaim{SessionID: sid, ID: "msg_abandoned", Attempts: maxExecutionRecoveryAttempts}
+	started := time.Now().UnixMilli()
+	if _, err := store.CommitV2TurnEvent(t.Context(), sid, session.V2TurnChange{Started: &started, Claim: &claim}); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.prompts.recoverShellJobs(nil, true); err != nil {
+		t.Fatal(err)
+	}
+	waitPromptIdle(t, handler)
+	select {
+	case text := <-provider.started:
+		t.Fatalf("attempt limit unexpectedly started a model request: %s", text)
+	default:
+	}
+	history := callPromptAPI(t, handler, "GET", "/api/session/"+sid+"/message", "", http.StatusOK)
+	if !strings.Contains(history, `"outcome":"failed"`) || !strings.Contains(history, `"type":"aborted"`) ||
+		!strings.Contains(history, "Execution was interrupted repeatedly and will not be resumed automatically.") {
+		t.Fatalf("recovery limit did not settle the execution: %s", history)
+	}
+	if claim, err := store.GetV2ExecutionClaim(t.Context(), sid); err != nil || claim != nil {
+		t.Fatalf("abandoned execution remained recoverable: %+v, %v", claim, err)
+	}
+}
+
 func TestPromptAdmittedDuringInterruptStartsAfterCommit(t *testing.T) {
 	handler, provider := newPromptRuntimeServer(t)
 	const route = "/api/session/ses_wake"
