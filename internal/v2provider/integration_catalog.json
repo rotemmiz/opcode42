@@ -38,7 +38,7 @@
 {"id":"augure","name":"Augure","methods":[{"type":"key"},{"type":"env","names":["AUGURE_API_KEY"]}]},
 {"id":"auriko","name":"Auriko","methods":[{"type":"key"},{"type":"env","names":["AURIKO_API_KEY"]}]},
 {"id":"autarcho","name":"Autarcho","methods":[{"type":"key"},{"type":"env","names":["AUTARCHO_API_KEY"]}]},
-{"id":"azure","name":"Azure","methods":[{"type":"key","label":"API key","form":[{"key":"resourceName","title":"Enter Azure Resource Name","required":true,"type":"string","placeholder":"e.g. my-models"}]},{"type":"env","names":["AZURE_API_KEY","AZURE_COGNITIVE_SERVICES_API_KEY"]}]},
+{"id":"azure","name":"Azure","methods":[{"type":"key","label":"API key","form":[{"key":"resourceName","title":"Enter Azure Resource Name","required":true,"type":"string","placeholder":"e.g. my-models"}]},{"type":"env","names":["AZURE_API_KEY","AZURE_COGNITIVE_SERVICES_API_KEY"]},{"id":"azure-cli","type":"external","label":"Microsoft Entra ID (Azure CLI)","form":[{"key":"resourceName","title":"Azure resource","description":"Enter the name of your Azure OpenAI or AI Services resource.","required":true,"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9-]*$","placeholder":"e.g. my-models"}]}]},
 {"id":"bailing","name":"Bailing","methods":[{"type":"key"},{"type":"env","names":["BAILING_API_TOKEN"]}]},
 {"id":"baseten","name":"Baseten","methods":[{"type":"key"},{"type":"env","names":["BASETEN_API_KEY"]}]},
 {"id":"bee","name":"Bee by HEOSSI","methods":[{"type":"key"},{"type":"env","names":["BEE_API_KEY"]}]},

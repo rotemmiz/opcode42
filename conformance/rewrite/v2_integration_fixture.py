@@ -44,6 +44,13 @@ def ready(port, expected=(), route=ROUTE):
 
 def record_catalog(daemon, state, output):
     env = isolated_environment(state / "home")
+    # Capture Azure's optional method without consulting any installed CLI or account.
+    bin_dir = state / "bin"
+    bin_dir.mkdir()
+    az = bin_dir / "az"
+    az.write_text("#!/bin/sh\nexit 1\n")
+    az.chmod(0o700)
+    env["PATH"] = str(bin_dir) + ":" + env["PATH"]
     workspace = state / "workspace"
     initialize_repository(workspace, env)
     with server(daemon, state, workspace, env) as (port, _, _):
@@ -62,7 +69,10 @@ def exercise(daemon, state):
     initialize_repository(workspace, env)
     nested = workspace / "nested workspace λ"
     nested.mkdir()
-    (nested / "opencode.json").write_text(json.dumps({"providers": {"local-integration": {"name": "Local only"}}}))
+    (nested / "opencode.json").write_text(json.dumps({"providers": {
+        "local-integration": {"name": "Local only"},
+        "azure": {"settings": {"resourceName": "fixture-resource"}},
+    }}))
     checks, observed, ids = {}, [], {}
 
     def normalize(value):
@@ -113,6 +123,7 @@ def exercise(daemon, state):
             query = "?" + urlencode({"location[directory]": str(nested)})
             ready(port, ("local-integration",), ROUTE + query)
             call("location-integration", "GET", ROUTE + "/local-integration" + query, 200)
+            call("configured-azure", "GET", ROUTE + "/azure" + query, 200)
             call("location-isolation", "GET", ROUTE + "/local-integration", 404)
             call("session", "POST", "/api/session", 200, {"id": SESSION.rsplit("/", 1)[1]}, record=False)
             generate("env-over-config", ENV_KEY)

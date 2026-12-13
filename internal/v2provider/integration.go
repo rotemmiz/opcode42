@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 
 	"golang.org/x/text/collate"
@@ -58,7 +60,8 @@ func (r *Resolver) Integrations(ctx context.Context, cfg map[string]any) map[str
 				Methods: []IntegrationMethod{{Type: "key"}, {Type: "env", Names: &provider.Env}}}
 		}
 	}
-	for id, value := range providerConfigs(cfg) {
+	configured := providerConfigs(cfg)
+	for id, value := range configured {
 		entry := object(value)
 		integration, known := integrations[id]
 		if !known {
@@ -79,7 +82,35 @@ func (r *Resolver) Integrations(ctx context.Context, cfg map[string]any) map[str
 		}
 		integrations[id] = integration
 	}
+	azure := integrations["azure"]
+	azure.Methods = azureIntegrationMethods(azure.Methods, object(configured["azure"]))
+	integrations[azure.ID] = azure
 	return integrations
+}
+
+func azureIntegrationMethods(methods []IntegrationMethod, entry map[string]any) []IntegrationMethod {
+	_, cliErr := exec.LookPath("az")
+	settings := object(entry["settings"])
+	resource, found := os.LookupEnv("AZURE_RESOURCE_NAME")
+	if !found {
+		resource = os.Getenv("AZURE_COGNITIVE_SERVICES_RESOURCE_NAME")
+	}
+	_, configuredURL := settings["baseURL"].(string)
+	configured := configuredURL || resource != "" || strings.TrimSpace(text(settings["resourceName"])) != ""
+	if cliErr == nil && !configured {
+		return methods
+	}
+	result := make([]IntegrationMethod, 0, len(methods))
+	for _, method := range methods {
+		if method.ID == "azure-cli" && cliErr != nil {
+			continue
+		}
+		if configured && (method.Type == "key" || method.ID == "azure-cli") {
+			method.Form = nil
+		}
+		result = append(result, method)
+	}
+	return result
 }
 
 // OrderedIntegrations puts the registry in display name order.
