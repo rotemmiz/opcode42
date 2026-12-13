@@ -17,6 +17,7 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/pty"
+	"github.com/rotemmiz/opcode42/internal/ptyhelper"
 )
 
 const (
@@ -74,6 +75,7 @@ type StartOptions struct {
 	SessionID string
 	Metadata  map[string]any
 	Timeout   time.Duration
+	Tool      *ToolShellOwner
 }
 
 // Manager tracks active shells and retains completed command output until
@@ -85,6 +87,8 @@ type Manager struct {
 	processes   map[string]*Process
 	environment map[string][]string
 	onExit      func(string, Info)
+	helper      PipeHelper
+	handoffBy   time.Time
 	closed      bool
 	done        chan struct{}
 	closeErr    error
@@ -100,6 +104,8 @@ type Process struct {
 	path                       string
 	original                   os.FileInfo
 	cmd                        *exec.Cmd
+	pipe                       *retainedPipe
+	notificationID             string
 	done                       chan struct{}
 	stop                       Status
 	grace                      *time.Timer
@@ -152,20 +158,20 @@ func (m *Manager) SetSessionEnvironment(sessionID string, variables map[string]s
 // called before exit delivery and must return without waiting on the shell.
 // The context governs admission only. Remove and Close own process cancellation.
 func (m *Manager) Start(ctx context.Context, input StartOptions, onStart func(Info)) (*Process, error) {
-	p, spool, started, err := m.start(ctx, input)
+	p, reap, err := m.start(ctx, input)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { go p.reap(spool, started, input.Timeout) }()
+	defer func() { go reap() }()
 	if onStart != nil {
 		onStart(p.Info())
 	}
 	return p, nil
 }
 
-func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *outputSpool, time.Time, error) {
+func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, func(), error) {
 	if input.Location == "" || input.Timeout < 0 {
-		return nil, nil, time.Time{}, errors.New("invalid shell location or timeout")
+		return nil, nil, errors.New("invalid shell location or timeout")
 	}
 	location := filepath.Clean(input.Location)
 	cwd := filepath.Clean(input.Cwd)
@@ -173,7 +179,7 @@ func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *out
 		cwd = filepath.Join(location, cwd)
 	}
 	if !filepath.IsAbs(cwd) {
-		return nil, nil, time.Time{}, errors.New("shell working directory must be absolute")
+		return nil, nil, errors.New("shell working directory must be absolute")
 	}
 	shell := input.Shell
 	if shell == "" {
@@ -182,15 +188,15 @@ func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *out
 	cmd := exec.Command(shell, pty.NativeShellArgs(shell, input.Command)...) //nolint:gosec // the authorized shell command is user-supplied
 	cmd.Dir = cwd
 	if err := configureProcessGroup(cmd); err != nil {
-		return nil, nil, time.Time{}, err
+		return nil, nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		return nil, nil, time.Time{}, ErrClosed
+		return nil, nil, ErrClosed
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, nil, time.Time{}, err
+		return nil, nil, err
 	}
 	environmentSession := input.SessionID
 	if environmentSession == "" {
@@ -203,18 +209,38 @@ func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *out
 	}
 	cmd.Env = append(cmd.Env, "TERM=xterm-256color", "OPENCODE_TERMINAL=1")
 	shellID := id.Ascending(shellIDPrefix)
-	dir := fmt.Sprintf("%x", sha256.Sum256([]byte(location)))
-	path := filepath.Join(dir, shellID+".out")
-	if err := m.output.MkdirAll(dir, 0o700); err != nil {
-		return nil, nil, time.Time{}, fmt.Errorf("create shell output scope: %w", err)
+	path := shellOutputPath(location, shellID)
+	if err := m.output.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, nil, fmt.Errorf("create shell output scope: %w", err)
 	}
+	metadata := cloneMetadata(input.Metadata)
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	p := &Process{manager: m, location: location, session: input.SessionID, path: path, done: make(chan struct{}),
+		info: Info{ID: shellID, Status: Running, Command: input.Command, Cwd: cwd, Shell: shell,
+			File: filepath.Join(m.outputDir, path), Metadata: metadata}}
 	file, err := m.output.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return nil, nil, time.Time{}, fmt.Errorf("create shell output file: %w", err)
+		return nil, nil, fmt.Errorf("create shell output file: %w", err)
+	}
+	p.original, err = file.Stat()
+	if err != nil {
+		_ = file.Close()
+		_ = m.output.Remove(path)
+		return nil, nil, fmt.Errorf("stat shell output file: %w", err)
+	}
+	if input.Tool != nil {
+		p.notificationID = input.Tool.NotificationID
+		if m.helper != nil {
+			if client, err := m.helper.Client(ctx, true); err == nil && client != nil {
+				_ = file.Close()
+				return m.startPipe(ctx, p, client, cmd.Path, cmd.Args[1:], cmd.Env, *input.Tool, input.Timeout)
+			}
+		}
 	}
 	spool := &outputSpool{file: file}
-	original, err := file.Stat()
-	if err == nil {
+	if err = ctx.Err(); err == nil {
 		// exec copies a shared pipe into this writer. The pipe stays open when
 		// a background child inherits it, so the group remains addressable.
 		cmd.Stdout, cmd.Stderr = spool, spool
@@ -223,22 +249,17 @@ func (m *Manager) start(ctx context.Context, input StartOptions) (*Process, *out
 	if err != nil {
 		_ = file.Close()
 		_ = m.output.Remove(path)
-		return nil, nil, time.Time{}, fmt.Errorf("start shell %s: %w", shell, err)
+		return nil, nil, fmt.Errorf("start shell %s: %w", shell, err)
 	}
 	started := time.Now()
-	metadata := cloneMetadata(input.Metadata)
-	if metadata == nil {
-		metadata = map[string]any{}
-	}
-	p := &Process{
-		manager: m, location: location, session: input.SessionID, path: path, original: original,
-		cmd: cmd, done: make(chan struct{}),
-		info: Info{ID: shellID, Status: Running, Command: input.Command, Cwd: cwd, Shell: shell,
-			File: filepath.Join(m.outputDir, path), PID: cmd.Process.Pid, Metadata: metadata,
-			Time: Times{Started: started.UnixMilli()}},
-	}
+	p.cmd = cmd
+	p.info.PID, p.info.Time.Started = cmd.Process.Pid, started.UnixMilli()
 	m.processes[shellID] = p
-	return p, spool, started, nil
+	return p, func() { p.reap(spool, started, input.Timeout) }, nil
+}
+
+func shellOutputPath(location, shellID string) string {
+	return filepath.Join(fmt.Sprintf("%x", sha256.Sum256([]byte(location))), shellID+".out")
 }
 
 func (p *Process) reap(spool *outputSpool, started time.Time, timeout time.Duration) {
@@ -283,14 +304,28 @@ func (p *Process) terminate(status Status) {
 		return
 	}
 	p.stop = status
-	signalGroup(p.cmd.Process, false)
+	p.signal(false)
 	p.grace = time.AfterFunc(defaultTerminationGrace, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.info.Status == Running {
-			signalGroup(p.cmd.Process, true)
+			p.signal(true)
 		}
 	})
+}
+
+func (p *Process) signal(force bool) {
+	if p.pipe == nil {
+		signalGroup(p.cmd.Process, force)
+		return
+	}
+	signal := "SIGTERM"
+	if force {
+		signal = "SIGKILL"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = p.pipe.client.SignalPipe(ctx, p.pipe.id, signal)
 }
 
 // Stop terminates the process group and retains its output for later readers.
@@ -410,6 +445,14 @@ func (m *Manager) remove(ctx context.Context, p *Process) (bool, error) {
 	if m.processes[p.info.ID] != p {
 		return false, nil
 	}
+	if p.pipe != nil {
+		if err := p.pipe.client.RemovePipe(ctx, p.pipe.id); err != nil {
+			var rejected *ptyhelper.RejectedError
+			if !errors.As(err, &rejected) {
+				return false, err
+			}
+		}
+	}
 	if err := m.output.Remove(p.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("remove shell output: %w", err)
 	}
@@ -442,9 +485,9 @@ func (m *Manager) RemoveSession(ctx context.Context, sessionID string) error {
 	return err
 }
 
-// Close stops admissions and terminates all active shell groups. Completed
-// output files stay available on disk. A later Close can finish waiting if
-// the first caller's context expires.
+// Close stops admissions and terminates active shell groups, preserving
+// detached pipes during a prepared handoff. Completed output files stay on
+// disk. A later Close can finish waiting if the first caller's context expires.
 func (m *Manager) Close(ctx context.Context) error {
 	m.mu.Lock()
 	if !m.closed {
@@ -453,7 +496,7 @@ func (m *Manager) Close(ctx context.Context) error {
 		for _, p := range m.processes {
 			processes = append(processes, p)
 		}
-		go m.close(processes)
+		go m.close(processes, time.Now().Before(m.handoffBy))
 	}
 	m.mu.Unlock()
 	select {
@@ -464,9 +507,11 @@ func (m *Manager) Close(ctx context.Context) error {
 	}
 }
 
-func (m *Manager) close(processes []*Process) {
+func (m *Manager) close(processes []*Process, handoff bool) {
 	for _, p := range processes {
-		p.terminate(Killed)
+		if !handoff || !p.detachPipe() {
+			p.terminate(Killed)
+		}
 	}
 	for _, p := range processes {
 		<-p.done
