@@ -249,7 +249,7 @@ jobs:
             --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
             --plugin-host "$RUNNER_TEMP/opcode42-plugin-host/worker.ts" \
             --output "$RUNNER_TEMP/v2-plugin-sdk/vcs-init.json"
-      - name: Compare Go session writes and instructions with pinned OpenCode V2
+      - name: Compare Go session writes, instructions, and statistics with pinned OpenCode V2
         run: |
           python3 -B conformance/rewrite/v2_session_write_fixture.py \
             --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
@@ -261,6 +261,11 @@ jobs:
             --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
             --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
             --output "$RUNNER_TEMP/v2-instructions-evidence.json"
+          python3 -B conformance/rewrite/v2_session_stats_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-session-stats-evidence.json"
       - name: Upload V2 session-write evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -269,6 +274,7 @@ jobs:
           path: |
             ${{ runner.temp }}/v2-session-write-evidence.json
             ${{ runner.temp }}/v2-instructions-evidence.json
+            ${{ runner.temp }}/v2-session-stats-evidence.json
           if-no-files-found: ignore
       - name: Compare Go event streaming and lifecycle filters with pinned OpenCode V2
         run: |
