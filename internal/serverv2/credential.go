@@ -49,11 +49,7 @@ func (routes *credentialRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if permissionRuleEffect(permissions.policies, "integration.connect", payload.IntegrationID) == permissionDeny {
-		writeJSON(w, http.StatusBadRequest, invalidRequestError{
-			apiError: apiError{Tag: "InvalidRequestError",
-				Message: "Blocked by configuration policy: connecting " + payload.IntegrationID + " is not allowed"},
-			Kind: "integration_policy",
-		})
+		writeIntegrationPolicyDenied(w, payload.IntegrationID)
 		return
 	}
 	entry := credential.Entry{IntegrationID: payload.IntegrationID, Label: "default", Value: payload.Value}

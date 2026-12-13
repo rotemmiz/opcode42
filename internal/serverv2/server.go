@@ -173,6 +173,13 @@ func New(opts Options) (*Server, error) {
 		mux.Patch("/api/credential/{credentialID}", credentials.rename)
 		mux.Delete("/api/credential/{credentialID}", credentials.action(opts.Credentials.Remove))
 		mux.Post("/api/credential/{credentialID}/activate", credentials.action(opts.Credentials.Activate))
+		if opts.Provider != nil {
+			integrations := integrationRoutes{cwd: opts.Cwd, provider: opts.Provider, credentials: credentials}
+			mux.Get("/api/integration", func(w http.ResponseWriter, r *http.Request) { integrations.read(w, r, false) })
+			mux.Get("/api/integration/{integrationID}", func(w http.ResponseWriter, r *http.Request) { integrations.read(w, r, true) })
+			mux.Post("/api/integration/{integrationID}/connect/key", integrations.connect("key", "integrationKey"))
+			mux.Post("/api/integration/{integrationID}/connect/external", integrations.connect("external", "integrationExternal"))
+		}
 	}
 	mux.Get("/api/location", locationHandler(opts.Cwd, opts.Projects, events))
 	mux.Get("/api/project", projectListHandler(opts.Projects))

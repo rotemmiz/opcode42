@@ -3765,6 +3765,72 @@
       ],
       "additionalProperties": false,
       "$comment": "label"
+    },
+    "integrationKey": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Form.Answer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "additionalProperties": false,
+      "$comment": "key,answer,label"
+    },
+    "integrationExternal": {
+      "type": "object",
+      "properties": {
+        "methodID": {
+          "$ref": "#/$defs/Integration.MethodID"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Form.Answer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "methodID"
+      ],
+      "additionalProperties": false,
+      "$comment": "methodID,answer,label"
     }
   }
 }
