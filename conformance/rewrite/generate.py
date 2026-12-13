@@ -59,6 +59,7 @@ CANDIDATE_FIXTURES = {
     "v2_shell_fixture.py": "shell.list shell.create shell.get shell.remove shell.output",
     "v2_session_reads_fixture.py": "session.list session.get session.active",
     "v2_session_stats_fixture.py": "experimental.session.stats",
+    "v2_session_log_fixture.py": "experimental.session.log",
     "v2_transcript_history_fixture.py": "session.message.list session.message.get session.context",
     "v2_session_write_fixture.py": (
         "session.create session.fork experimental.session.import session.switchAgent session.switchModel session.view"

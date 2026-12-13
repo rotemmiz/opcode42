@@ -276,7 +276,7 @@ jobs:
             ${{ runner.temp }}/v2-instructions-evidence.json
             ${{ runner.temp }}/v2-session-stats-evidence.json
           if-no-files-found: ignore
-      - name: Compare Go event streaming and lifecycle filters with pinned OpenCode V2
+      - name: Compare Go event streaming and session logs with pinned OpenCode V2
         run: |
           python3 -B conformance/rewrite/capture_event_filters.py \
             "$RUNNER_TEMP/opcoded-v2-bootstrap" "$RUNNER_TEMP/v2-go-event-filters" \
@@ -286,6 +286,11 @@ jobs:
             --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
             --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
             --output "$RUNNER_TEMP/v2-event-bootstrap-evidence.json"
+          python3 -B conformance/rewrite/v2_session_log_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-session-log-evidence.json"
       - name: Upload V2 event feed evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -294,6 +299,7 @@ jobs:
           path: |
             ${{ runner.temp }}/v2-go-event-filters/event-filters.json
             ${{ runner.temp }}/v2-event-bootstrap-evidence.json
+            ${{ runner.temp }}/v2-session-log-evidence.json
           if-no-files-found: ignore
       - name: Compare Go prompt admission and crash recovery with pinned OpenCode V2
         run: |
