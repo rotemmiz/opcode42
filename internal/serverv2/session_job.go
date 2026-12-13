@@ -38,7 +38,7 @@ func (job *toolShellJob) info() shellJobInfo {
 		info.Status = "cancelled"
 		at := job.cancelledAt
 		info.Time.Completed = &at
-	case shell.Status == v2shell.Killed:
+	case shell.Status == v2shell.Killed && shell.LostReason == "":
 		info.Status = "cancelled"
 	case shell.Status != v2shell.Running:
 		info.Status = "completed"

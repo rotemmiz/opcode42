@@ -23,6 +23,7 @@ from v2_instruction_fixture import BACKGROUND_TOOL_OUTPUT, BACKGROUND_TOOL_PROMP
 
 
 RESTART_TEXT = "The server restarted while you were working. Continue from where you left off without repeating completed work."
+HELPER_LOSS_TEXT = "Command was killed: the process daemon stopped"
 
 
 def exercise(daemon, state, report, scenario):
@@ -193,6 +194,42 @@ def exercise(daemon, state, report, scenario):
         report[scenario] = {"helper_and_shell_lost": True, "original_tool_aborted": True, "resumed_once": True,
                             "next_idle_outcome": "succeeded", "later_boot_did_not_resume": True}
 
+    def verify_live_helper_loss(listener, requests, original):
+        helper = owned[0]
+        require(same_process(helper, process(helper["pid"])), "The fixture no longer owns the helper")
+        before = len(requests)
+        os.kill(helper["pid"], signal.SIGKILL)
+        until(lambda: vanished([helper]), "owned helper to stop")
+        for mode, shell in shells.items():
+            if original is not None:
+                wait(mode)
+                records = history(mode)
+                tool = next(row for row in records if row["id"] == original["id"])["content"][0]["state"]
+                require(tool["status"] == "completed" and tool["metadata"] == {"status": "completed", "truncated": False, "killed": True} and
+                        [part["text"] for part in tool["content"]] == ["(no output)", HELPER_LOSS_TEXT] and
+                        not notices(mode) and records[-1]["outcome"] == "succeeded",
+                        "The original foreground tool did not complete with the helper-loss reason")
+                continue
+            until(lambda: notices(mode), f"{mode} helper-loss notice")
+            wait(mode)
+            results = notices(mode)
+            shell_id = shell["id"]
+            metadata = {"source": "shell", "shellID": shell_id, "jobID": shell_id,
+                        "state": "completed", "truncated": False, "killed": True}
+            require(len(results) == 1 and results[0]["metadata"] == metadata and
+                    f"(no output)\n\n{HELPER_LOSS_TEXT}\n" in results[0]["text"],
+                    f"Unexpected {mode} helper-loss result")
+        require(call("GET", "/api/info")["pid"] == listener.pid and not active_shells() and
+                not call("GET", "/api/experimental/job")["data"] and len(requests) == before + len(shells) and
+                all(HELPER_LOSS_TEXT in json.dumps(request["messages"]) for request in requests[before:]),
+                "Helper loss must settle all jobs in the original listener")
+        for shell in shells.values():
+            route = f"/api/shell/{shell['id']}?{scope}"
+            call("DELETE", route, status=204)
+            call("DELETE", route, status=204)
+        report[scenario] = {"same_listener": True, "each_lost_shell_settled_once": True, "each_model_resumed_once": True,
+                            "each_retained_shell_removable": True}
+
     held, released, summary, summary_released = (Event() for _ in range(4))
     try:
         with provider(held, released, summary, summary_released) as (config, requests, _):
@@ -243,6 +280,9 @@ def exercise(daemon, state, report, scenario):
                 jobs = call("GET", "/api/experimental/job?status=running")["data"]
                 expected = set() if foreground else {row["id"] for row in shells.values()}
                 require({row["id"] for row in jobs} == expected, "Unexpected running jobs before handoff")
+                if scenario.endswith("helper-loss"):
+                    verify_live_helper_loss(old, requests, original if foreground else None)
+                    return
                 if scenario in ("crash", "foreground-unprepared"):
                     if not managed:
                         # A separate Go listener can open the shared database while the owner is live.
@@ -334,7 +374,8 @@ def main():
             state.mkdir()
             report[label] = daemon.evidence()
             try:
-                for scenario in ("handoff", "crash", "foreground", "foreground-crash", "foreground-offline", "foreground-unprepared"):
+                for scenario in ("handoff", "crash", "foreground", "foreground-crash", "foreground-offline",
+                                 "foreground-unprepared", "helper-loss", "foreground-helper-loss"):
                     exercise(daemon, state / scenario, report[label], scenario)
             except (OSError, RuntimeError, ValueError, KeyError) as error:
                 failures.append(f"{label}: {error}")

@@ -62,6 +62,9 @@ type Info struct {
 	Signal   string         `json:"signal,omitempty"`
 	Metadata map[string]any `json:"metadata"`
 	Time     Times          `json:"time"`
+
+	// LostReason distinguishes a lost process from an explicit stop.
+	LostReason string `json:"-"`
 }
 
 // StartOptions supplies the resolved location, configuration and caller
@@ -451,7 +454,12 @@ func (m *Manager) remove(ctx context.Context, p *Process) (bool, error) {
 		if err := p.pipe.client.RemovePipe(ctx, p.pipe.id); err != nil {
 			var rejected *ptyhelper.RejectedError
 			if !errors.As(err, &rejected) {
-				return false, err
+				// A departed helper no longer owns this pipe. The retained file
+				// still belongs to this listener and can be removed locally.
+				active, checkErr := m.helper.Client(ctx, false)
+				if checkErr != nil || active == p.pipe.client {
+					return false, err
+				}
 			}
 		}
 	}

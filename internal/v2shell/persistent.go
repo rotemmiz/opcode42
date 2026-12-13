@@ -202,6 +202,7 @@ func (p *Process) reapPipe(ctx context.Context, deadline time.Time) {
 		p.info.Status = p.stop
 	} else if err != nil {
 		p.info.Status = Killed
+		p.info.LostReason = "Command was killed: the process daemon stopped"
 	}
 	if exit.ExitedAt == 0 {
 		exit.ExitedAt = time.Now().UnixMilli()

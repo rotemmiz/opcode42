@@ -166,7 +166,7 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 		_, err := tools.shells.Remove(cleanup, options.Location, process.Info().ID)
 		return nil, nil, errors.Join(ctx.Err(), err)
 	}
-	if waitErr != nil {
+	if waitErr != nil && info.LostReason == "" {
 		return nil, nil, waitErr
 	}
 	page, err := process.ReadOutput(0, shellToolOutputLimit)
@@ -178,6 +178,13 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	if page.Cursor < page.Size {
 		metadata["shellID"] = info.ID
 		lines = append(lines, "Full shell output retained at: "+info.File)
+	}
+	if info.LostReason != "" {
+		if page.Output == "" {
+			lines[0] = "(no output)"
+		}
+		lines = append(lines, info.LostReason)
+		metadata["killed"] = true
 	}
 	if info.Exit != nil {
 		metadata["exit"] = *info.Exit

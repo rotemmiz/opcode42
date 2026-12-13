@@ -305,6 +305,9 @@ func shellNotification(info v2shell.Info, text string, truncated bool, jobID str
 		text = "(no output)"
 	}
 	switch {
+	case info.LostReason != "":
+		text = strings.TrimSuffix(text, "\n") + "\n\n" + info.LostReason
+		meta["killed"] = true
 	case info.Status == v2shell.Killed:
 		state = "cancelled"
 		if jobID == "" {

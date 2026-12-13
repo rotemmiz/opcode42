@@ -159,12 +159,12 @@ func (runtime *promptRuntime) watchToolShell(job *toolShellJob, directory string
 func (runtime *promptRuntime) completeToolShell(ctx context.Context, job *toolShellJob, resume bool) error {
 	owner, process := job.owner, job.process
 	info, err := process.Wait(ctx)
-	if err != nil {
+	if err != nil && (info.LostReason == "" || ctx.Err() != nil) {
 		return err
 	}
 	var text string
 	var truncated bool
-	if info.Status != v2shell.Killed {
+	if info.Status != v2shell.Killed || info.LostReason != "" {
 		text, truncated, err = process.CaptureOutput(shellToolOutputLimit, shellNotificationLines)
 		if err != nil {
 			text, truncated = "Shell command output is no longer available.", false
