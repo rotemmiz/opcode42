@@ -352,7 +352,7 @@ jobs:
         run: |
           bash scripts/stage-pty-helper.sh linux_amd64 "$RUNNER_TEMP/v2-persistent-go"
           install -m 755 "$RUNNER_TEMP/opcoded-v2-bootstrap" "$RUNNER_TEMP/v2-persistent-go/opcoded"
-          OPCODE42_TEST_PTY_HELPER="$RUNNER_TEMP/v2-persistent-go/opencode-pty" go test -race ./internal/ptyhelper
+          OPCODE42_TEST_PTY_HELPER="$RUNNER_TEMP/v2-persistent-go/opencode-pty" go test -race ./internal/ptyhelper ./internal/v2shell
           python3 -B conformance/rewrite/v2_persistent_pty_fixture.py \
             --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
             --candidate "$RUNNER_TEMP/v2-persistent-go/opcoded" \
@@ -360,6 +360,13 @@ jobs:
             --output "$RUNNER_TEMP/v2-persistent-restart/paired-http.json"
           python3 conformance/rewrite/capture_v2_persistent_restart.py "$RUNNER_TEMP/v2-persistent-go/opcoded" \
             "$RUNNER_TEMP/v2-persistent-restart" --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json"
+      - name: Compare V2 shell jobs and cancellation with pinned OpenCode
+        run: |
+          python3 -B conformance/rewrite/v2_job_fixture.py \
+            --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/v2-persistent-go/opcoded" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-persistent-restart/shell-jobs.json"
       - name: Compare detached tool shell recovery across V2 restarts
         run: |
           python3 -B conformance/rewrite/v2_tool_shell_restart_fixture.py \

@@ -93,6 +93,9 @@ def exercise(daemon, state, report):
                         call("POST", path + "/background", status=204)
                     wait(mode)
                     require(not notices(mode), "A shell reported completion while its gate was closed")
+                jobs = call("GET", "/api/experimental/job?status=running")["data"]
+                require({row["id"] for row in jobs} == {row["id"] for row in shells.values()},
+                        "Running tool shells did not appear in the job list before handoff")
                 handoff = call("POST", HANDOFF)["handoff"]
                 require(handoff is not None, "No helper handoff was returned for detached shell tools")
 
@@ -112,6 +115,9 @@ def exercise(daemon, state, report):
                         explicit["id"] == shells["explicit"]["id"] and explicit["pid"] == owned[2]["pid"],
                         "The replacement changed the helper or live shell identity")
                 until(lambda: notices("manual"), "offline shell result to arrive")
+                jobs = call("GET", "/api/experimental/job")["data"]
+                require(len(jobs) == 1 and jobs[0]["id"] == explicit["id"] and jobs[0]["status"] == "running",
+                        "The replacement did not list the adopted live shell job")
                 # Cross the ordinary five-second helper request deadline with a live wait.
                 time.sleep(max(0, 5.25 - (time.monotonic() - live_since)))
                 require(not notices("explicit"), "The helper wait settled before the live shell finished")
@@ -133,7 +139,8 @@ def exercise(daemon, state, report):
                 call("POST", SHUTDOWN, status=204)
                 until(lambda: vanished(owned), "helper and shell cleanup")
         report["contract"] = {"same_helper": True, "same_live_shell": True, "offline_completion_delivered_once": True,
-                              "long_wait_delivered_once": True, "restart_replayed_no_notices": True,
+                              "long_wait_delivered_once": True, "live_job_remained_listed": True,
+                              "restart_replayed_no_notices": True,
                               "shutdown_reaped_helper": True}
     finally:
         clear_owned(owned)
