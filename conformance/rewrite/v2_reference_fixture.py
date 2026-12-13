@@ -156,6 +156,49 @@ def exercise(daemon, state, report, plugin_host):
         check("dispose-rpc", call("POST", rpc + "dispose", plugin, {"input": {}}), 200, {"output": {}})
         catalog("plugin-disposed", plugin, plugin_config)
 
+        package = mkdir(state / "stable-package")
+        (package / "package.json").write_text((PLUGIN / "package.json").read_text())
+        (package / "server.js").write_text(
+            f'import original from {json.dumps((PLUGIN / "server.js").as_uri())};\n'
+            'export default { ...original, id: "opcode42-reference-stable" };\n'
+        )
+        stable = {"package": str(package), "options": {
+            "name": "stable", "rpcID": "opcode42-reference-stable", "path": str(plugin / "stable")}}
+
+        def configure(local_path, target=None):
+            plugins = [stable]
+            if target is not None:
+                plugins.append({"package": str(PLUGIN), "options": {"path": str(plugin / target)}})
+            write_config(plugin / "opencode.json", {"replace-me": "./" + local_path}, plugins=plugins)
+            return [*common, local("replace-me", plugin / local_path)]
+
+        plugin_config = configure("watch-start", "revision-one")
+        stable_row = local("stable", plugin / "stable", description="Initial")
+        changed_row = local("plugin", plugin / "revision-one", description="Initial")
+        catalog("plugin-watch-add", plugin, [stable_row, changed_row, *plugin_config])
+        stable_rpc = "/api/rpc/opcode42-reference-stable/refresh"
+        check("stable-rpc-refresh", call("POST", stable_rpc, plugin, {"input": {}}), 200, {"output": {}})
+        stable_row["description"] = "Reloaded"
+        plugin_config = configure("unrelated-edit", "revision-one")
+        catalog("watch-unrelated-edit-preserves-state", plugin, [stable_row, changed_row, *plugin_config])
+        plugin_config = configure("options-edit", "revision-two")
+        changed_row = local("plugin", plugin / "revision-two", description="Initial")
+        catalog("watch-replaces-changed-worker-only", plugin, [stable_row, changed_row, *plugin_config])
+        plugin_config = configure("removed")
+        catalog("watch-plugin-removed", plugin, [stable_row, *plugin_config])
+        check("watch-removed-rpc", call("POST", rpc + "refresh", plugin, {"input": {}}), 400)
+        plugin_config = configure("restored", "revision-three")
+        changed_row = local("plugin", plugin / "revision-three", description="Initial")
+        catalog("watch-plugin-restored", plugin, [stable_row, changed_row, *plugin_config])
+
+        neighbor_plugin = {"package": str(PLUGIN), "options": {"path": str(neighbor / "provided")}}
+        write_config(neighbor / "opencode.json", {}, plugins=[neighbor_plugin])
+        catalog("watch-first-plugin-in-active-location", neighbor,
+                [local("plugin", neighbor / "provided", description="Initial"), *common])
+        write_config(neighbor / "opencode.json", {})
+        catalog("watch-last-plugin-removed", neighbor, common)
+        catalog("watch-other-location-unchanged", plugin, [stable_row, changed_row, *plugin_config])
+
     with server(daemon, state, main, env) as (port, _, _):
         catalog("restart", main, expected)
         for item in expected[-2:]:
