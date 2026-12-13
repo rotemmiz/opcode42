@@ -70,9 +70,16 @@ func (r *Resolver) requestCredential(ctx context.Context, providerID, canonical 
 				return credresolve.Credential{}, fmt.Errorf("unknown credential type for integration %q", integration)
 			}
 		}
+		if value := firstEnv(integrationEnvironment(integration, entry, provider.Env)); value != "" {
+			return credresolve.Credential{APIKey: value}, nil
+		}
 	}
 	settings, options := object(entry["settings"]), object(entry["options"])
+	var legacyEnv string
+	if r.credentials == nil {
+		legacyEnv = firstNonempty(firstEnv(stringList(entry["env"])), firstEnv(provider.Env), firstEnv(builtinEnv(canonical)))
+	}
 	apiKey := firstNonempty(text(settings["apiKey"]), text(options["apiKey"]), storedAPIKey(r.legacyCredentials(), providerID),
-		firstEnv(stringList(entry["env"])), firstEnv(provider.Env), firstEnv(builtinEnv(canonical)), os.Getenv("OPCODE_PROVIDER_API_KEY"))
+		legacyEnv, os.Getenv("OPCODE_PROVIDER_API_KEY"))
 	return credresolve.Resolve(ctx, r.oauth, providerID, apiKey)
 }
