@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/rotemmiz/opcode42/internal/ptyhelper"
 )
 
 func newManager(t *testing.T, observer func(string, Info)) *Manager {
@@ -267,5 +269,77 @@ func TestOutputRejectsReplacedFile(t *testing.T) {
 	}
 	if _, err := process.ReadOutput(0, 64); err == nil {
 		t.Fatal("output handle opened a substituted file")
+	}
+}
+
+func TestRetainedPipeKeepsCancellationAcrossHandoff(t *testing.T) {
+	binary := os.Getenv("OPCODE42_TEST_PTY_HELPER")
+	if binary == "" {
+		t.Skip("set OPCODE42_TEST_PTY_HELPER to the verified opencode-pty binary")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	helperRoot := filepath.Join(t.TempDir(), "helpers")
+	old, err := ptyhelper.NewManager(binary, helperRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(old.Close)
+	first := newManager(t, nil)
+	if _, err := first.UsePipeHelper(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	process := start(t, first, StartOptions{
+		Location: t.TempDir(), SessionID: "ses_pipe_cancel", Tool: &ToolShellOwner{NotificationID: "msg_pipe_cancel"},
+		Command: "trap '' TERM; printf 'ready\\n'; while :; do sleep 1; done",
+	}, nil)
+	if process.pipe == nil || waitForLine(t, process) != "ready" {
+		t.Fatal("the retained command did not start")
+	}
+	if err := process.Background(ctx); err != nil {
+		t.Fatal(err)
+	}
+	handoff, err := old.PrepareHandoff(ctx)
+	if err != nil || handoff == nil {
+		t.Fatalf("prepare pipe handoff: %v", err)
+	}
+	first.PrepareHandoff(time.UnixMilli(handoff.ExpiresAt))
+	if !process.Stop() {
+		t.Fatal("the live pipe did not accept cancellation")
+	}
+	if err := first.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	next, err := ptyhelper.NewManager(binary, helperRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(next.Close)
+	if err := next.Adopt(ctx, *handoff); err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewManager(first.outputDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		if err := second.Close(cleanup); err != nil {
+			t.Error(err)
+		}
+	})
+	recovered, err := second.UsePipeHelper(ctx, next)
+	if err != nil || len(recovered) != 1 {
+		t.Fatalf("recover cancelled pipe: %d shells, %v", len(recovered), err)
+	}
+	info := wait(t, recovered[0].Process)
+	if info.ID != process.Info().ID || info.Status != Killed {
+		t.Fatalf("cancelled pipe changed outcome after handoff: %+v", info)
+	}
+	if err := next.Shutdown(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

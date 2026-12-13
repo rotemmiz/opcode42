@@ -28,6 +28,7 @@ type ToolShellOwner struct {
 // RecoveredToolShell associates an adopted pipe with its session.
 type RecoveredToolShell struct {
 	SessionID string
+	Location  string
 	Owner     ToolShellOwner
 	Process   *Process
 }
@@ -42,6 +43,7 @@ type storedToolShell struct {
 	Owner      ToolShellOwner `json:"owner"`
 	Deadline   time.Time      `json:"deadline,omitempty"`
 	Background bool           `json:"background"`
+	StopReason Status         `json:"stopReason,omitempty"`
 }
 
 type pipeMetadata struct {
@@ -88,7 +90,7 @@ func (m *Manager) UsePipeHelper(ctx context.Context, helper PipeHelper) ([]Recov
 			slog.Warn("skip retained shell", "shell", state.ID, "error", err)
 			continue
 		}
-		recovered = append(recovered, RecoveredToolShell{state.SessionID, state.Owner, p})
+		recovered = append(recovered, RecoveredToolShell{state.SessionID, state.Location, state.Owner, p})
 		go reap()
 	}
 	return recovered, nil
@@ -150,12 +152,20 @@ func (m *Manager) attachPipe(p *Process, client *ptyhelper.Client, record ptyhel
 	ctx, cancel := context.WithCancel(context.Background())
 	p.pipe = &retainedPipe{client: client, id: record.ID, state: state, stopWait: cancel}
 	p.info.PID, p.info.Time.Started = record.PID, record.StartedAt
+	p.stop = state.StopReason
 	m.processes[p.info.ID] = p
+	running := record.Lifecycle.Status == "running"
 	deadline := state.Deadline
-	if record.Lifecycle.Status != "running" {
+	if !running || state.StopReason != "" {
 		deadline = time.Time{}
 	}
-	return func() { p.reapPipe(ctx, deadline) }, nil
+	return func() {
+		if running && state.StopReason != "" {
+			// The previous listener owned the stop's grace timer.
+			p.signal(true)
+		}
+		p.reapPipe(ctx, deadline)
+	}, nil
 }
 
 func (p *Process) reapPipe(ctx context.Context, deadline time.Time) {
@@ -205,7 +215,25 @@ func (p *Process) Background(ctx context.Context) error {
 		return nil
 	}
 	state := p.pipe.state
-	state.Background = true
+	state.Background, state.StopReason = true, p.stop
+	return p.setPipeMetadata(ctx, state)
+}
+
+// storeStopReason runs under p.mu, before signalling the retained pipe.
+func (p *Process) storeStopReason() {
+	if p.pipe == nil || !p.pipe.state.Background {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	state := p.pipe.state
+	state.StopReason = p.stop
+	if err := p.setPipeMetadata(ctx, state); err != nil {
+		slog.Warn("retain shell stop during handoff", "shell", p.info.ID, "error", err)
+	}
+}
+
+func (p *Process) setPipeMetadata(ctx context.Context, state storedToolShell) error {
 	if err := p.pipe.client.SetPipeMetadata(ctx, p.pipe.id, pipeMetadata{state}); err != nil {
 		return err
 	}

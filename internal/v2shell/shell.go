@@ -297,13 +297,14 @@ func (p *Process) reap(spool *outputSpool, started time.Time, timeout time.Durat
 	}
 }
 
-func (p *Process) terminate(status Status) {
+func (p *Process) terminate(status Status) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.info.Status != Running || p.stop != "" {
-		return
+		return false
 	}
 	p.stop = status
+	p.storeStopReason()
 	p.signal(false)
 	p.grace = time.AfterFunc(defaultTerminationGrace, func() {
 		p.mu.Lock()
@@ -312,6 +313,7 @@ func (p *Process) terminate(status Status) {
 			p.signal(true)
 		}
 	})
+	return true
 }
 
 func (p *Process) signal(force bool) {
@@ -328,9 +330,9 @@ func (p *Process) signal(force bool) {
 	_ = p.pipe.client.SignalPipe(ctx, p.pipe.id, signal)
 }
 
-// Stop terminates the process group and retains its output for later readers.
-func (p *Process) Stop() {
-	p.terminate(Killed)
+// Stop requests termination of a running group, retaining its output.
+func (p *Process) Stop() bool {
+	return p.terminate(Killed)
 }
 
 // Info returns an owned snapshot of the shell's current state.
