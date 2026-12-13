@@ -3,10 +3,13 @@
 
 import argparse
 from contextlib import ExitStack
+from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
+from threading import Event
 import time
 from urllib.parse import urlencode
 
@@ -14,14 +17,23 @@ sys.dont_write_bytecode = True
 from capture import normalize, probe
 from capture_v2_persistent_restart import require, until
 from released_process_fixture import isolated_environment
-from v2_bootstrap_fixture import PASSWORD, USER, git, server
+from v2_bootstrap_fixture import PASSWORD, USER, git, initialize_repository, server
 from v2_daemon import select_daemon
 from v2_event_bootstrap_fixture import Stream
+from v2_instruction_fixture import message_text, provider
 
 
 ROUTE = "/api/reference"
 UPDATED = "reference.updated"
 PLUGIN = Path(__file__).resolve().parent / "fixtures" / "plugin-reference"
+GUIDANCE = "core/reference-guidance"
+INSTRUCTIONS_UPDATED = "session.instructions.updated"
+
+
+def write_config(path, references, **more):
+    staged = path.with_suffix(".staged")
+    staged.write_text(json.dumps({"references": references, **more}))
+    staged.replace(path)
 
 
 def exercise(daemon, state, report, plugin_host):
@@ -54,11 +66,6 @@ def exercise(daemon, state, report, plugin_host):
     commit("feature fixture\n")
     git(source, env, "checkout", "-q", "main")
     git(state, env, "config", "--global", f"url.{source.as_uri()}.insteadOf", remote)
-
-    def write_config(path, references, **more):
-        staged = path.with_suffix(".staged")
-        staged.write_text(json.dumps({"references": references, **more}))
-        staged.replace(path)
 
     write_config(global_config / "opencode.json", {"z-first": "./shared", "override": "./old", "2": "./two", "1": "./one"})
     configured = {
@@ -155,6 +162,141 @@ def exercise(daemon, state, report, plugin_host):
             require((Path(item["path"]) / "fixture.txt").is_file(), f"Lost cached reference on restart: {item['name']}")
 
 
+def exercise_guidance(daemon, state, checks, plugin_host):
+    state.mkdir()
+    env = isolated_environment(state / "home")
+    if daemon.source == "candidate-executable":
+        env["OPCODE42_V2_PLUGIN_HOST"] = str(plugin_host)
+    workspace = state / "workspace"
+    initialize_repository(workspace, env)
+    config_path = workspace / "opencode.json"
+    for name in ("guide", "support", "provided"):
+        (workspace / name).mkdir()
+    guide = {"path": "./guide", "description": "Fixture guide", "hidden": True}
+    settings = {"Zoo": guide, "undocumented": "./support"}
+    plugin = {"package": str(PLUGIN), "options": {"path": str(workspace / "provided")}}
+    write_config(config_path, settings, plugins=[plugin])
+    sid = "ses_reference_guidance_fixture"
+    session = "/api/session/" + sid
+    turns = []
+
+    def call(method, route, body=None, status=200):
+        response = probe(port, method, route, USER, body, password=PASSWORD)
+        require(response["status"] == status, f"{route}: HTTP {response['status']} expected {status}: {response!r}")
+        return response.get("body")
+
+    def wait_for_catalog(expected):
+        def summary():
+            return {row["name"]: row["description"] for row in call("GET", ROUTE)["data"] if "description" in row}
+
+        until(lambda: summary() == expected, f"reference guidance catalog {expected!r}")
+
+    def notices():
+        return [{key: item[key] for key in ("text", "description", "metadata")}
+                for item in call("GET", session + "/message?order=asc")["data"]
+                if GUIDANCE in item.get("metadata", {}).get("instructionSources", [])]
+
+    def request_view():
+        pattern = r"Project references provide[^\n]*\n<available_references>.*?</available_references>|<system-update>.*?</system-update>"
+        return [[item["role"], block] for item in requests[-1]["messages"]
+                for block in re.findall(pattern, message_text(item), re.S) if "reference" in block.lower()]
+
+    def next_event(feed):
+        deadline = time.monotonic() + 8
+        while True:
+            event = feed.frame(deadline)
+            if event is not None:
+                return event
+
+    def turn(label, expected_rows=None, text_fragment=None):
+        start = len(requests)
+        prompt = "Automatic compaction seed. " if label == "cold" else ""
+        call("POST", session + "/prompt", {"text": prompt + f"Reference guidance {label}."})
+        call("POST", "/api/experimental/session/" + sid + "/wait", status=204)
+        require(len(requests) == start + 1, f"{label}: expected one model request")
+        history = notices()
+        view = request_view()
+        digest = None
+        if expected_rows is not None:
+            event = next_event(stream)
+            rows = [dict(name=name, path=str(workspace / path), description=description)
+                    for name, path, description in expected_rows]
+            digest = sha256(json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+            delta = event["data"]["delta"]
+            require(event["type"] == INSTRUCTIONS_UPDATED and event["durable"]["aggregateID"] == sid
+                    and event["location"] == {"directory": str(workspace)} and delta.get(GUIDANCE) == (digest if rows else "removed"),
+                    f"{label}: wrong guidance update {event!r}")
+            if text_fragment is None:
+                require(event.get("metadata") == {"instructions": {"initial": True}} and not history,
+                        f"{label}: first observation must be a baseline")
+            else:
+                text = event["data"]["text"]
+                require(text_fragment in text and history[-1] == {
+                    "description": "Instructions updated: " + GUIDANCE, "text": text,
+                    "metadata": {"notice": "instructions", "instructionSources": [GUIDANCE]},
+                }, f"{label}: wrong guidance notice: {history!r}")
+                escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                require(["user", "<system-update>\n" + escaped + "\n</system-update>"] in view,
+                        f"{label}: model omitted the notice")
+        turns.append((view, history))
+        checks["guidance-" + label] = normalize({"model": view, "history": history}, {str(state): "<fixture>"})
+        return digest
+
+    with provider(*(Event() for _ in range(4))) as (model, requests, _):
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(model)
+        with server(daemon, state, workspace, env) as (port, _, _), ExitStack() as stack:
+            stream = Stream(stack, port, "reference instruction updates", query=f"types={INSTRUCTIONS_UPDATED}")
+            call("POST", "/api/session", {"id": sid, "title": "Reference guidance fixture"})
+            turn("cold", [("plugin", "provided", "Initial"), ("Zoo", "guide", "Fixture guide")])
+            initial = turns[-1][0]
+            require(len(initial) == 1 and initial[0][0] == "system" and "undocumented" not in initial[0][1]
+                    and initial[0][1].index("<name>plugin</name>") < initial[0][1].index("<name>Zoo</name>"),
+                    f"wrong initial guidance {initial!r}")
+            settings = {"Zoo": {**guide, "description": "Guide & setup"},
+                        "alpha": {"path": "./support", "description": "Support"}}
+            write_config(config_path, settings, plugins=[plugin])
+            wait_for_catalog({"alpha": "Support", "plugin": "Initial", "Zoo": "Guide & setup"})
+            call("POST", session + "/generate", {"prompt": "Preview reference guidance."})
+            preview = request_view()
+            require(any("Guide &amp; setup" in block and "New project references" in block for _, block in preview)
+                    and not notices(), "buffered generation failed to preview the unpublished guidance change")
+            checks["guidance-preview"] = normalize(preview, {str(state): "<fixture>"})
+            turn("added-and-changed", [("alpha", "support", "Support"), ("plugin", "provided", "Initial"),
+                                       ("Zoo", "guide", "Guide & setup")], "Each entry replaces")
+            call("POST", "/api/rpc/opcode42-reference-fixture/dispose", {"input": {}})
+            write_config(config_path, {"alpha": settings["alpha"]})
+            wait_for_catalog({"alpha": "Support"})
+            turn("some-removed", [("alpha", "support", "Support")], "must not be used: plugin, Zoo.")
+
+        with server(daemon, state, workspace, env) as (port, _, _), ExitStack() as stack:
+            stream = Stream(stack, port, "reference instruction updates after restart", query=f"types={INSTRUCTIONS_UPDATED}")
+            turn("unchanged-after-restart")
+            require(turns[-1] == turns[-2], "restart changed the model's guidance or repeated a notice")
+            write_config(config_path, {})
+            wait_for_catalog({})
+            turn("all-removed", [], "Do not use previously listed references.")
+            write_config(config_path, {"Zoo": guide})
+            wait_for_catalog({"Zoo": "Fixture guide"})
+            digest = turn("restored", [("Zoo", "guide", "Fixture guide")], "<available_references>")
+            fork_stream = Stream(stack, port, "forked reference instructions", query="types=session.forked")
+            child = call("POST", session + "/fork", {})["data"]["id"]
+            fork = next_event(fork_stream)
+            require(fork["durable"]["aggregateID"] == child and fork["data"]["instructions"].get(GUIDANCE) == digest,
+                    f"fork lost the observed guidance hash: {fork!r}")
+            call("POST", "/api/session/" + child + "/generate", {"prompt": "Preview references in the fork."})
+            view = request_view()
+            require(view and view[0][0] == "system" and "<name>Zoo</name>" in view[0][1] and "<name>plugin</name>" not in view[0][1]
+                    and view[1:] == turns[-1][0][1:], f"wrong fork baseline or inherited notices {view!r}")
+            checks["guidance-fork"] = normalize(view, {str(state): "<fixture>"})
+            call("POST", session + "/compact", {})
+            call("POST", "/api/experimental/session/" + sid + "/wait", status=204)
+            records = call("GET", session + "/message?order=asc")["data"]
+            require(any(row["type"] == "compaction" and row.get("status") == "completed" for row in records),
+                    "manual compaction did not complete")
+            turn("after-compaction")
+            require(turns[-1][0] and turns[-1][0][0] == view[0], "compaction lost the current reference baseline")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oracle", type=Path, required=True)
@@ -173,6 +315,7 @@ def main():
             report[label] = daemon.evidence()
             try:
                 exercise(daemon, state, report[label], args.plugin_host.resolve())
+                exercise_guidance(daemon, state / "guidance", report[label]["checks"], args.plugin_host.resolve())
             except (OSError, ValueError, RuntimeError, KeyError) as error:
                 failures.append(f"{label}: {error}")
     if not failures:
