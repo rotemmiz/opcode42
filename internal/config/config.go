@@ -121,7 +121,7 @@ func loadEntries(dir string, includeDirs bool) ([]Entry, error) {
 	cfgHome := configHome()
 	names := []string{"config.json", "opencode.json", "opencode.jsonc"}
 	if includeDirs {
-		cfgHome = globalConfigDir()
+		cfgHome = GlobalConfigDir()
 		names = names[1:]
 	}
 	for _, name := range names {
@@ -176,7 +176,8 @@ func loadEntries(dir string, includeDirs bool) ([]Entry, error) {
 	return entries, nil
 }
 
-func globalConfigDir() string {
+// GlobalConfigDir returns the V2 global configuration location.
+func GlobalConfigDir() string {
 	if dir := os.Getenv("OPENCODE_CONFIG_DIR"); dir != "" {
 		return dir
 	}
@@ -186,7 +187,7 @@ func globalConfigDir() string {
 // InputFiles returns the source paths, including optional files that can be
 // created after a V2 location has loaded its configuration.
 func InputFiles(directory string) []string {
-	global := globalConfigDir()
+	global := GlobalConfigDir()
 	files := []string{filepath.Join(global, "opencode.jsonc"), filepath.Join(global, "opencode.json")}
 	if explicit := os.Getenv("OPENCODE_CONFIG"); explicit != "" {
 		files = append(files, explicit)

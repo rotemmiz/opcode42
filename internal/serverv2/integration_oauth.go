@@ -175,8 +175,7 @@ func (attempts *integrationAttempts) finishOAuth(ctx context.Context, attemptID 
 	if err != nil || bytes.Equal(raw, []byte("null")) || json.Unmarshal(raw, &result) != nil {
 		result.Failure = "Authentication failed"
 	} else if result.Failure == "" {
-		value, decodeErr := jsonschema.UnmarshalJSON(bytes.NewReader(result.Value))
-		if decodeErr != nil || sessionWriteSchemas()["oauthCredential"].Validate(value) != nil {
+		if !validOAuthCredential(result.Value) {
 			result.Failure = "Invalid OAuth credential"
 		}
 	}
@@ -191,6 +190,11 @@ func (attempts *integrationAttempts) finishOAuth(ctx context.Context, attemptID 
 		return errors.New("OAuth callback failed")
 	}
 	return nil
+}
+
+func validOAuthCredential(raw json.RawMessage) bool {
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	return err == nil && sessionWriteSchemas()["oauthCredential"].Validate(value) == nil
 }
 
 func (attempts *integrationAttempts) completeOAuth(w http.ResponseWriter, r *http.Request) {

@@ -16,7 +16,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/engine/provider/openai"
 )
 
-func (r *Resolver) client(ctx context.Context, providerID, canonical, wireModel, baseURL string, provider catalog.Provider, model catalog.Model,
+func (r *Resolver) client(ctx context.Context, directory, providerID, canonical, wireModel, baseURL string, provider catalog.Provider, model catalog.Model,
 	entry, modelConfig, variant, request map[string]any,
 ) (llm.Provider, error) {
 	if err := ctx.Err(); err != nil {
@@ -24,7 +24,7 @@ func (r *Resolver) client(ctx context.Context, providerID, canonical, wireModel,
 	}
 	settings := object(entry["settings"])
 	options := object(entry["options"])
-	credential, err := r.requestCredential(ctx, providerID, canonical, provider, entry)
+	credential, err := r.requestCredential(ctx, directory, providerID, canonical, provider, entry)
 	if err != nil {
 		return nil, fmt.Errorf("resolve credentials for provider %q: %w", providerID, err)
 	}

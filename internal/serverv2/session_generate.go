@@ -38,6 +38,10 @@ func (runtime *promptRuntime) generate(w http.ResponseWriter, r *http.Request) {
 		writeSessionNotFound(w, sessionID)
 		return
 	}
+	if errors.Is(err, errOAuthRefreshRejected) {
+		writeUnexpected(w, r, err)
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, struct {
 			apiError

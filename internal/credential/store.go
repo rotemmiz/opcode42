@@ -33,10 +33,13 @@ type Change struct {
 }
 
 // Store persists credentials in the daemon's private database.
-type Store struct{ db *storage.DB }
+type Store struct {
+	db   *storage.DB
+	path string
+}
 
 // NewStore uses the daemon's open database.
-func NewStore(db *storage.DB) *Store { return &Store{db: db} }
+func NewStore(db *storage.DB, path string) *Store { return &Store{db: db, path: path} }
 
 // List returns all credentials, with each integration's selected record last.
 func (s *Store) List(ctx context.Context) ([]Entry, error) {
@@ -60,14 +63,34 @@ func (s *Store) List(ctx context.Context) ([]Entry, error) {
 	return entries, rows.Err()
 }
 
-// Active returns the selected value, or nil when the integration has no credentials.
-func (s *Store) Active(ctx context.Context, integration string) (json.RawMessage, error) {
+// Active returns the selected entry, or nil when the integration has no credentials.
+func (s *Store) Active(ctx context.Context, integration string) (*Entry, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, integration_id, label, value, COALESCE(active, 1)
+		FROM v2_credential WHERE integration_id = ? AND active IS NOT 0`, integration)
+	return scanEntry(row)
+}
+
+// Get returns a credential by ID, independent of selection.
+func (s *Store) Get(ctx context.Context, id string) (*Entry, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, integration_id, label, value, COALESCE(active, 1)
+		FROM v2_credential WHERE id = ?`, id)
+	return scanEntry(row)
+}
+
+func scanEntry(row *sql.Row) (*Entry, error) {
+	var entry Entry
 	var value string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM v2_credential WHERE integration_id = ? AND active IS NOT 0`, integration).Scan(&value)
+	err := row.Scan(&entry.ID, &entry.IntegrationID, &entry.Label, &value, &entry.Active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	return json.RawMessage(value), err
+	if err != nil {
+		return nil, err
+	}
+	entry.Value = json.RawMessage(value)
+	return &entry, nil
 }
 
 // ActiveIntegrations returns the integrations with selected credentials.

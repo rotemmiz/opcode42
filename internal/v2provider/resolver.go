@@ -22,9 +22,10 @@ import (
 
 // Resolver selects and configures the provider for a session location.
 type Resolver struct {
-	catalog     catalog.Source
-	oauth       credresolve.Accessor
-	credentials *credential.Store
+	catalog      catalog.Source
+	oauth        credresolve.Accessor
+	credentials  *credential.Store
+	refreshOAuth OAuthRefresh
 }
 
 // New uses the supplied source for providers that need catalog metadata. A nil
@@ -179,7 +180,7 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 	if !ValidBaseURL(baseURL) {
 		return Selection{}, fmt.Errorf("invalid base URL for provider %q", ref.provider)
 	}
-	client, err := r.client(ctx, ref.provider, canonical, wireModel, baseURL, providerMeta, modelMeta,
+	client, err := r.client(ctx, directory, ref.provider, canonical, wireModel, baseURL, providerMeta, modelMeta,
 		entry, modelConfig, variantConfig, request)
 	if err != nil {
 		return Selection{}, err

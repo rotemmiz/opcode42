@@ -74,7 +74,7 @@ func runV2(opts options) error {
 	if err := projects.IncludeLegacyProjects(stopping); err != nil {
 		return fmt.Errorf("include V1 projects in V2 catalog: %w", err)
 	}
-	credentials := credential.NewStore(db)
+	credentials := credential.NewStore(db, dbPath)
 	if err := credentials.ImportLegacy(stopping); err != nil {
 		return fmt.Errorf("import V1 credentials: %w", err)
 	}

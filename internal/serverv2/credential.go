@@ -14,6 +14,7 @@ import (
 type credentialRoutes struct {
 	store  *credential.Store
 	events *eventFeed
+	revoke func(context.Context, credential.Entry)
 	mu     sync.Mutex
 }
 
@@ -93,6 +94,27 @@ func (routes *credentialRoutes) rename(w http.ResponseWriter, r *http.Request) {
 	routes.mu.Lock()
 	defer routes.mu.Unlock()
 	change, err := routes.store.Rename(r.Context(), id, payload.Label)
+	routes.finish(w, r, change, err)
+}
+
+func (routes *credentialRoutes) remove(w http.ResponseWriter, r *http.Request) {
+	id, valid := catalogPathID(w, r, "credentialID")
+	if !valid {
+		return
+	}
+	if routes.revoke != nil {
+		entry, err := routes.store.Get(r.Context(), id)
+		if err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+		if entry != nil {
+			routes.revoke(r.Context(), *entry)
+		}
+	}
+	routes.mu.Lock()
+	defer routes.mu.Unlock()
+	change, err := routes.store.Remove(r.Context(), id)
 	routes.finish(w, r, change, err)
 }
 

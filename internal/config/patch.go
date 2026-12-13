@@ -53,7 +53,7 @@ func PatchGlobal(patch map[string]any) error {
 }
 
 func globalPatchPath() (string, error) {
-	dir := globalConfigDir()
+	dir := GlobalConfigDir()
 	for _, name := range []string{"opencode.jsonc", "opencode.json"} {
 		path := filepath.Join(dir, name)
 		info, err := os.Stat(path)

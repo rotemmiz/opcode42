@@ -84,7 +84,6 @@ async function oauthOutcome(result: Promise<Credential.OAuth>, label?: OAuthRegi
   }
 }
 
-
 function sameIntegrationMethod(a: IntegrationMethod, b: IntegrationMethod) {
   return a.type === b.type && (!("id" in a) || !("id" in b) || a.id === b.id)
 }
@@ -256,6 +255,23 @@ async function activate(params: { directory: string; name?: string; options: unk
   handlers.set("integration.oauth.close", ({ attemptID }: { attemptID: string }) => {
     oauthAttempts.get(attemptID)?.cancelled.resolve(null)
     oauthAttempts.delete(attemptID)
+  })
+  type OAuthCredentialInput = { integrationID: string; value: Credential.OAuth }
+  handlers.set("integration.oauth.refresh", async ({ integrationID, value }: OAuthCredentialInput) => {
+    const method = oauthMethods.get(oauthMethodKey(integrationID, value.methodID))
+    if (!method) return null
+    if (!method.refresh) return {}
+    try {
+      return { value: await method.refresh(value) ?? null }
+    } catch {
+      return { rejected: true }
+    }
+  })
+  handlers.set("integration.oauth.revoke", async ({ integrationID, value }: OAuthCredentialInput) => {
+    const method = oauthMethods.get(oauthMethodKey(integrationID, value.methodID))
+    if (!method) return null
+    await method.revoke?.(value)
+    return {}
   })
   handlers.set("reference.apply", (input: NamedReference[] | null) => {
     const sources = new Map((input ?? []).map(({ name, source }) => [name, source]))

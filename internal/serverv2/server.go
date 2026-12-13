@@ -315,10 +315,13 @@ func New(opts Options) (*Server, error) {
 		mux.Get("/api/credential", credentials.list)
 		mux.Post("/api/credential", credentials.create)
 		mux.Patch("/api/credential/{credentialID}", credentials.rename)
-		mux.Delete("/api/credential/{credentialID}", credentials.action(opts.Credentials.Remove))
+		mux.Delete("/api/credential/{credentialID}", credentials.remove)
 		mux.Post("/api/credential/{credentialID}/activate", credentials.action(opts.Credentials.Activate))
 		if opts.Provider != nil {
 			integrations := integrationRoutes{cwd: opts.Cwd, provider: opts.Provider, credentials: credentials, plugins: plugins}
+			oauth := &oauthCredentials{integrations: integrations, lifetime: prompts.parent}
+			opts.Provider.WithOAuthRefresh(oauth.resolve)
+			credentials.revoke = oauth.revoke
 			mux.Get("/api/integration", func(w http.ResponseWriter, r *http.Request) { integrations.read(w, r, false) })
 			mux.Get("/api/integration/{integrationID}", func(w http.ResponseWriter, r *http.Request) { integrations.read(w, r, true) })
 			mux.Post("/api/integration/{integrationID}/connect/key", integrations.connect("key", "integrationKey"))
