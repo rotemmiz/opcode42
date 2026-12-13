@@ -16,6 +16,8 @@ type V2TurnChange struct {
 	Append                  []json.RawMessage
 	Update                  json.RawMessage
 	Started                 *int64
+	Claim                   *V2ExecutionClaim
+	PreviousClaim           string
 	Completed               *int64
 	Updated                 *int64
 	Outcome                 string
@@ -55,6 +57,11 @@ func (s *Store) CommitV2TurnEvent(ctx context.Context, sessionID string, change 
 
 	switch {
 	case change.Started != nil:
+		if change.Claim != nil {
+			if err := writeV2ExecutionClaim(ctx, tx, *change.Claim, change.PreviousClaim); err != nil {
+				return 0, err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO session_v2_fields (session_id, title_present, time_busy)
 			VALUES (?, 1, ?) ON CONFLICT(session_id) DO UPDATE SET time_busy = excluded.time_busy`,
