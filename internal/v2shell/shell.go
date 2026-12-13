@@ -488,7 +488,7 @@ func (m *Manager) RemoveSession(ctx context.Context, sessionID string) error {
 }
 
 // Close stops admissions and terminates active shell groups, preserving
-// detached pipes during a prepared handoff. Completed output files stay on
+// bound tool pipes during a prepared handoff. Completed output files stay on
 // disk. A later Close can finish waiting if the first caller's context expires.
 func (m *Manager) Close(ctx context.Context) error {
 	m.mu.Lock()

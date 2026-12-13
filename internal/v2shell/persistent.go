@@ -18,19 +18,28 @@ type PipeHelper interface {
 	Client(context.Context, bool) (*ptyhelper.Client, error)
 }
 
-// ToolShellOwner binds a completion receipt to one session incarnation.
+// ToolShellOwner binds a shell and its original tool call to one session incarnation.
 type ToolShellOwner struct {
 	Slug           string `json:"slug"`
 	Created        int64  `json:"created"`
 	NotificationID string `json:"notificationID"`
+	AssistantID    string `json:"assistantID,omitempty"`
+	CallID         string `json:"callID,omitempty"`
+	RestartID      string `json:"restartID,omitempty"`
+}
+
+func (owner ToolShellOwner) hasToolCall() bool {
+	return owner.AssistantID != "" && owner.CallID != "" && owner.RestartID != ""
 }
 
 // RecoveredToolShell associates an adopted pipe with its session.
 type RecoveredToolShell struct {
-	SessionID string
-	Location  string
-	Owner     ToolShellOwner
-	Process   *Process
+	SessionID  string
+	Location   string
+	Owner      ToolShellOwner
+	Process    *Process
+	Background bool
+	Finished   bool
 }
 
 type storedToolShell struct {
@@ -57,7 +66,7 @@ type retainedPipe struct {
 	stopWait context.CancelFunc
 }
 
-// UsePipeHelper takes back detached tool shells from an adopted helper.
+// UsePipeHelper takes back tool shells from an adopted helper.
 // A fresh listener remains lazy and takes no ownership until a tool needs it.
 func (m *Manager) UsePipeHelper(ctx context.Context, helper PipeHelper) ([]RecoveredToolShell, error) {
 	m.helper = helper
@@ -76,7 +85,7 @@ func (m *Manager) UsePipeHelper(ctx context.Context, helper PipeHelper) ([]Recov
 			continue
 		}
 		state := metadata.Shell
-		if !state.Background || state.Owner.NotificationID == "" || state.SessionID == "" ||
+		if (!state.Background && !state.Owner.hasToolCall()) || state.Owner.NotificationID == "" || state.SessionID == "" ||
 			!filepath.IsAbs(state.Location) || !strings.HasPrefix(state.ID, "sh_") || filepath.Base(state.ID) != state.ID {
 			continue
 		}
@@ -90,7 +99,10 @@ func (m *Manager) UsePipeHelper(ctx context.Context, helper PipeHelper) ([]Recov
 			slog.Warn("skip retained shell", "shell", state.ID, "error", err)
 			continue
 		}
-		recovered = append(recovered, RecoveredToolShell{state.SessionID, state.Location, state.Owner, p})
+		recovered = append(recovered, RecoveredToolShell{
+			SessionID: state.SessionID, Location: state.Location, Owner: state.Owner, Process: p,
+			Background: state.Background, Finished: record.Lifecycle.Status != "running",
+		})
 		go reap()
 	}
 	return recovered, nil
@@ -244,17 +256,33 @@ func (p *Process) setPipeMetadata(ctx context.Context, state storedToolShell) er
 // NotificationID is the inbox receipt reused for a shell's completion.
 func (p *Process) NotificationID() string { return p.notificationID }
 
-// PrepareHandoff preserves detached pipes during shutdown until expires.
+// PrepareHandoff preserves bound tool pipes during shutdown until expires.
 func (m *Manager) PrepareHandoff(expires time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.handoffBy = expires
 }
 
+// HandingOff reports whether a foreground wait can leave its pipe for the
+// replacement listener. A user stop still owns cancellation.
+func (p *Process) HandingOff() bool {
+	p.manager.mu.Lock()
+	prepared := time.Now().Before(p.manager.handoffBy)
+	p.manager.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return prepared && p.retainForHandoff()
+}
+
+// retainForHandoff is called with p.mu held.
+func (p *Process) retainForHandoff() bool {
+	return p.pipe != nil && (p.pipe.state.Background || (p.stop == "" && p.pipe.state.Owner.hasToolCall()))
+}
+
 func (p *Process) detachPipe() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.pipe == nil || !p.pipe.state.Background {
+	if !p.retainForHandoff() {
 		return false
 	}
 	p.pipe.stopWait()
