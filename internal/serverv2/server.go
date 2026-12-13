@@ -361,14 +361,9 @@ func New(opts Options) (*Server, error) {
 	mux.Get("/api/session/{sessionID}/context", sessionContextHandler(opts.Transcript))
 	mux.Get("/api/session/{sessionID}/message", sessionHistoryHandler(opts.Transcript, prompts))
 	mux.Get("/api/session/{sessionID}/message/{messageID}", sessionMessageHandler(opts.Transcript, prompts))
-	unlock := writer.lockMutations()
-	for _, shell := range recoveredShells {
-		owner := session.ReadRow{Info: session.Info{ID: shell.SessionID, Slug: shell.Owner.Slug, Time: session.Time{Created: shell.Owner.Created}}}
-		job := &toolShellJob{owner: owner, directory: shell.Location, process: shell.Process, recovered: true}
-		prompts.shellJobs[shell.Process.Info().ID] = job
-		prompts.watchToolShell(job, job.directory)
+	if err := prompts.recoverShellJobs(recoveredShells); err != nil {
+		return nil, fmt.Errorf("recover shell jobs: %w", err)
 	}
-	unlock()
 	return &Server{
 		Handler: withCORS(withRequestSite(authorize(opts.Auth, locations.middleware(mux)), opts.CORS), opts.CORS),
 		prompts: prompts, shells: shells,

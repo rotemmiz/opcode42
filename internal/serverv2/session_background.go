@@ -24,7 +24,6 @@ type toolShellJob struct {
 	stopWait     context.CancelFunc
 	backgrounded bool
 	cancelledAt  int64
-	recovered    bool
 }
 
 func (runtime *promptRuntime) background(w http.ResponseWriter, r *http.Request) {
@@ -71,10 +70,18 @@ func (runtime *promptRuntime) backgroundShells(ctx context.Context, sessionID st
 		return err
 	}
 	inbox := promptInbox{writer: runtime.writer, wake: runtime.wake}
-	item := session.InboxItem{ID: id.Ascending(id.Message), SessionID: sessionID, Type: "synthetic", Delivery: inboxSteer, Payload: payload}
-	if _, err := inbox.persistSyntheticLocked(ctx, row, item, true); err != nil {
+	item := session.InboxItem{ID: id.Ascending(id.Message), SessionID: sessionID, Type: "synthetic", Delivery: inboxSteer,
+		Time: session.InboxTime{Created: time.Now().UnixMilli()}, Payload: payload}
+	jobs := make([]session.V2ShellJob, 0, len(blocking))
+	for _, shell := range blocking {
+		jobs = append(jobs, shell.job.record(shell.info))
+	}
+	seq, err := runtime.writer.sessions.TrackV2ShellJobs(ctx, jobs, &item)
+	if err != nil {
 		return err
 	}
+	inbox.publishAdmission(inbox.sessionDirectory(row), item, seq)
+	inbox.resumeSynthetic(row)
 	for _, shell := range blocking {
 		runtime.watchToolShell(shell.job, "")
 		shell.job.stopWait()
@@ -82,18 +89,39 @@ func (runtime *promptRuntime) backgroundShells(ctx context.Context, sessionID st
 	return nil
 }
 
-func (runtime *promptRuntime) finishShellObservation(job *toolShellJob, timedOut bool) (backgrounded, cancelled bool) {
+func (runtime *promptRuntime) finishShellObservation(ctx context.Context, job *toolShellJob, timedOut bool) (backgrounded, cancelled bool, err error) {
 	defer runtime.writer.lockMutations()()
 	if job.backgrounded {
-		return true, false
+		return true, false, nil
 	}
 	id := job.process.Info().ID
 	if timedOut && job.cancelledAt == 0 && runtime.shellJobs[id] == job {
-		runtime.watchToolShell(job, job.directory)
-		return true, false
+		if err := runtime.detachToolShell(ctx, job); err != nil {
+			return false, false, err
+		}
+		return true, false, nil
 	}
 	delete(runtime.shellJobs, id)
-	return false, job.cancelledAt != 0
+	return false, job.cancelledAt != 0, nil
+}
+
+func (job *toolShellJob) record(info v2shell.Info) session.V2ShellJob {
+	owner := currentShellJobOwner()
+	return session.V2ShellJob{
+		ShellID: info.ID, SessionID: job.owner.ID, ReceiptID: job.process.NotificationID(),
+		Command: info.Command, Created: info.Time.Started, OwnerPID: owner.pid, OwnerStart: owner.started,
+	}
+}
+
+func (runtime *promptRuntime) detachToolShell(ctx context.Context, job *toolShellJob) error {
+	info := job.process.Info()
+	if _, err := runtime.writer.sessions.TrackV2ShellJobs(ctx, []session.V2ShellJob{job.record(info)}, nil); err != nil {
+		delete(runtime.shellJobs, info.ID)
+		job.process.Stop()
+		return err
+	}
+	runtime.watchToolShell(job, job.directory)
+	return nil
 }
 
 // watchToolShell runs under the session mutation lock.
@@ -157,19 +185,8 @@ func (runtime *promptRuntime) completeToolShell(job *toolShellJob) error {
 		return session.ErrNotFound
 	}
 	inbox := promptInbox{writer: runtime.writer, wake: runtime.wake}
-	notificationID := process.NotificationID()
-	if notificationID == "" {
-		notificationID = id.Ascending(id.Message)
-	}
-	item := session.InboxItem{ID: notificationID, SessionID: row.ID, Type: "synthetic", Delivery: inboxSteer, Payload: payload}
-	var alreadyAdmitted bool
-	if job.recovered {
-		_, _, alreadyAdmitted, err = runtime.writer.sessions.FindInboxReceiptV2(ctx, item)
-		if err != nil {
-			return err
-		}
-	}
-	if job.cancelledAt == 0 && !alreadyAdmitted {
+	item := session.InboxItem{ID: process.NotificationID(), SessionID: row.ID, Type: "synthetic", Delivery: inboxSteer, Payload: payload}
+	if job.cancelledAt == 0 {
 		runtime.publishJob(job.info(), job.directory)
 	}
 	_, err = inbox.persistSyntheticLocked(ctx, row, item, true)

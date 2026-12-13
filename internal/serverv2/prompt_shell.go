@@ -138,7 +138,10 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	info, waitErr := process.Wait(waitCtx)
 	cancel()
 	timedOut := ctx.Err() == nil && errors.Is(waitErr, context.DeadlineExceeded)
-	backgrounded, cancelled := turn.runtime.finishShellObservation(job, timedOut)
+	backgrounded, cancelled, err := turn.runtime.finishShellObservation(ctx, job, timedOut)
+	if err != nil {
+		return nil, nil, err
+	}
 	if cancelled {
 		return nil, nil, errShellJobCancelled
 	}
@@ -223,7 +226,9 @@ func (tools *promptTools) startShell(ctx context.Context, turn promptExecution, 
 	job.process = process
 	turn.runtime.shellJobs[process.Info().ID] = job
 	if background {
-		turn.runtime.watchToolShell(job, job.directory)
+		if err := turn.runtime.detachToolShell(ctx, job); err != nil {
+			return nil, err
+		}
 	}
 	return process, nil
 }

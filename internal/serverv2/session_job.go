@@ -184,6 +184,14 @@ func (runtime *promptRuntime) cancelJob(w http.ResponseWriter, r *http.Request) 
 		if job.stopWait != nil {
 			job.stopWait()
 		}
+		if job.backgrounded {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			if err := runtime.writer.sessions.CancelV2ShellJob(ctx, job.record(job.process.Info())); err != nil {
+				writeUnexpected(w, r, err)
+				return
+			}
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

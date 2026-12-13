@@ -51,15 +51,24 @@ func (inbox promptInbox) persistSynthetic(ctx context.Context, item session.Inbo
 }
 
 func (inbox promptInbox) persistSyntheticLocked(ctx context.Context, row session.ReadRow, item session.InboxItem, resume bool) (session.InboxItem, error) {
-	directory := row.Directory
-	if directory == "" {
-		directory = inbox.writer.cwd
-	}
 	item.Time.Created = time.Now().UnixMilli()
-	receipt, err := inbox.enqueue(ctx, directory, item)
-	stagedRevert := row.Native != nil && len(row.Native.Revert) != 0
-	if err == nil && resume && !stagedRevert && inbox.wake != nil {
-		inbox.wake(item.SessionID)
+	receipt, err := inbox.enqueue(ctx, inbox.sessionDirectory(row), item)
+	if err == nil && resume {
+		inbox.resumeSynthetic(row)
 	}
 	return receipt, err
+}
+
+func (inbox promptInbox) sessionDirectory(row session.ReadRow) string {
+	if row.Directory != "" {
+		return row.Directory
+	}
+	return inbox.writer.cwd
+}
+
+func (inbox promptInbox) resumeSynthetic(row session.ReadRow) {
+	stagedRevert := row.Native != nil && len(row.Native.Revert) != 0
+	if !stagedRevert && inbox.wake != nil {
+		inbox.wake(row.ID)
+	}
 }

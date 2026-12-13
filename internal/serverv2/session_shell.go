@@ -310,7 +310,9 @@ func shellNotification(info v2shell.Info, text string, truncated bool, jobID str
 		if jobID == "" {
 			text += "\n\nCancelled"
 		} else {
-			text = "Cancelled"
+			if empty {
+				text = "Cancelled"
+			}
 			delete(meta, "truncated")
 		}
 	case info.Exit != nil:
