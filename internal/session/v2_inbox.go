@@ -327,9 +327,11 @@ func scanV2Inbox(row interface{ Scan(...any) error }) (InboxItem, error) {
 	return item, err
 }
 
-func currentV2Sequence(ctx context.Context, tx *sql.Tx, sessionID string) (int64, error) {
+func currentV2Sequence(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, sessionID string) (int64, error) {
 	var seq int64
-	err := tx.QueryRowContext(ctx, `
+	err := db.QueryRowContext(ctx, `
 		SELECT `+v2LastSequence+` FROM session
 		LEFT JOIN session_v2_sequence AS sequence ON sequence.session_id = session.id
 		WHERE session.id = ?`, sessionID).Scan(&seq)

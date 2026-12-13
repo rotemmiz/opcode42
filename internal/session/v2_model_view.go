@@ -51,16 +51,20 @@ func selectV2Model(ctx context.Context, tx *sql.Tx, sessionID string, model V2Mo
 		model.ID, model.ProviderID, created, sessionID); err != nil {
 		return nil, fmt.Errorf("project V2 model selection: %w", err)
 	}
+	data := V2MutationData{SessionID: sessionID, Model: &model}
+	if previous != nil {
+		data.Previous = previous
+	}
+	events, err := recordV2Selection(ctx, tx, "session.model.selected", "model-switched", created, data)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO session_v2_fields (session_id, title_present, model_variant) VALUES (?, 1, ?)
 		ON CONFLICT(session_id) DO UPDATE SET model_variant = excluded.model_variant`, sessionID, model.Variant); err != nil {
 		return nil, fmt.Errorf("project V2 model variant: %w", err)
 	}
-	data := V2MutationData{SessionID: sessionID, Model: &model}
-	if previous != nil {
-		data.Previous = previous
-	}
-	return recordV2Selection(ctx, tx, "session.model.selected", "model-switched", created, data)
+	return events, nil
 }
 
 // SelectV2Agent updates the agent, transcript and event sequence together.

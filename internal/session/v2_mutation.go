@@ -57,12 +57,24 @@ type V2MutationData struct {
 	To                 string            `json:"to,omitempty"`
 }
 
-// An older daemon can import into a migrated database during a rollback without
-// recording a counter. Each of its imported transcript records reserves a slot.
-const v2LastSequence = `COALESCE(sequence.last_seq, (
+// Imports from older binaries may have V2 transcript records without a counter.
+// A native creation reserves zero. A session with only V1 state starts at -1.
+const v2LastSequence = `COALESCE(sequence.last_seq, NULLIF((
 	SELECT COUNT(*) FROM session_transcript AS entry
 	WHERE entry.session_id = session.id AND entry.native IS NOT NULL
-))`
+), 0), CASE WHEN EXISTS (
+	SELECT 1 FROM session_v2_fields AS fields WHERE fields.session_id = session.id
+) THEN 0 ELSE -1 END)`
+
+// V2LogWatermark reads the latest committed sequence for a local session log.
+// A V1-only session has no watermark until it gains V2 history or a mutation.
+func (s *Store) V2LogWatermark(ctx context.Context, id string) (*int64, error) {
+	sequence, err := currentV2Sequence(ctx, s.db, id)
+	if err != nil || sequence < 0 {
+		return nil, err
+	}
+	return &sequence, nil
+}
 
 // UpdateV2 applies a native patch and reserves its event sequences in the same transaction.
 func (s *Store) UpdateV2(ctx context.Context, id string, patch V2Patch) ([]V2MutationEvent, error) {

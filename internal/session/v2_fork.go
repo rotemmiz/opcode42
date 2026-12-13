@@ -79,7 +79,12 @@ func (s *Store) ForkV2(ctx context.Context, sourceID string, before *string) (V2
 	var sequence int64
 	for index, entry := range entries {
 		// Older unnumbered rows occupy the next available slot in transcript order.
-		sequence = max(sequence+1, sequences[entry.ID])
+		projected, numbered := sequences[entry.ID]
+		if index == 0 && numbered {
+			sequence = projected
+		} else {
+			sequence = max(sequence+1, projected)
+		}
 		sequences[entry.ID] = sequence
 		messageIDs[entry.ID] = messagePrefix + strconv.FormatInt(sequence, 10)
 		if before != nil && entry.ID == *before {
