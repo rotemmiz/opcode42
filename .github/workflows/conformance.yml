@@ -301,6 +301,23 @@ jobs:
             ${{ runner.temp }}/v2-event-bootstrap-evidence.json
             ${{ runner.temp }}/v2-session-log-evidence.json
           if-no-files-found: ignore
+      - name: Compare interrupted V1 migration through stock and Go V2
+        run: |
+          legacy_archive="$RUNNER_TEMP/opencode-migration-v1.tar.gz"
+          legacy_url=$(jq -er '."v1.15.11".archives["linux-x64"].url' conformance/rewrite/oracles.json)
+          curl --fail --location --silent --show-error --retry 3 --output "$legacy_archive" "$legacy_url"
+          python3 -B conformance/rewrite/v2_migration_fixture.py \
+            --legacy "$legacy_archive" --oracle "$RUNNER_TEMP/opencode-restart-v2.tar.gz" \
+            --candidate "$RUNNER_TEMP/opcoded-v2-bootstrap" \
+            --candidate-config "$RUNNER_TEMP/v2-bootstrap-settings.json" \
+            --output "$RUNNER_TEMP/v2-migration-evidence.json"
+      - name: Upload V2 migration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-migration-evidence
+          path: ${{ runner.temp }}/v2-migration-evidence.json
+          if-no-files-found: ignore
       - name: Compare Go prompt admission and crash recovery with pinned OpenCode V2
         run: |
           python3 -B conformance/rewrite/v2_prompt_admission_fixture.py \

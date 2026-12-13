@@ -63,7 +63,7 @@ v2.4.5	experimental.mcp.add	PUT	/api/experimental/mcp/{server}	Tools	experimenta
 v2.4.5	experimental.mcp.connect	POST	/api/experimental/mcp/{server}/connect	Tools	experimental	204,400,401,404			v2_mcp_lifecycle_fixture.py	v2-native-opt-in
 v2.4.5	experimental.mcp.disconnect	POST	/api/experimental/mcp/{server}/disconnect	Tools	experimental	204,400,401,404			v2_mcp_lifecycle_fixture.py	v2-native-opt-in
 v2.4.5	experimental.media.get	GET	/api/experimental/media/{hash}	Extended services	experimental	200,400,401,404				v2-listener-pending
-v2.4.5	experimental.migration.v1.status	GET	/api/experimental/migration/v1	Storage	experimental	200,400,401				v2-listener-pending
+v2.4.5	experimental.migration.v1.status	GET	/api/experimental/migration/v1	Storage	experimental	200,400,401			v2_migration_fixture.py	v2-native-opt-in
 v2.4.5	experimental.persistentPty.handoff	POST	/api/experimental/persistent-pty/handoff	Terminal	experimental	200,400,401,503		fixtures/v2-persistent-restart-v2.4.5.json	v2_persistent_pty_fixture.py	v2-native-opt-in
 v2.4.5	experimental.persistentPty.shutdown	POST	/api/experimental/persistent-pty/shutdown	Terminal	experimental	204,400,401,503		fixtures/v2-persistent-restart-v2.4.5.json	v2_persistent_pty_fixture.py	v2-native-opt-in
 v2.4.5	experimental.persistentPty.remove	DELETE	/api/experimental/persistent-pty/{ptyID}	Terminal	experimental	204,400,401,404,503		fixtures/v2-persistent-restart-v2.4.5.json	v2_persistent_pty_fixture.py	v2-native-opt-in

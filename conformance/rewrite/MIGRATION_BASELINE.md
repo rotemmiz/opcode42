@@ -19,4 +19,18 @@ go build -o /private/tmp/opcoded-v2 ./cmd/opcoded
 python3 conformance/rewrite/capture_v1_migration_baseline.py /private/tmp/opcode42-v2-migration-example --candidate /private/tmp/opcoded-v2
 ```
 
-The candidate upgrades a separate copy and reads both projects and sessions over V2. The fixture compares metadata, message IDs and text, and the inline PNG with the V1 readback. It restarts V2, reopens the upgraded copy with the historical V1 daemon, creates another project and session there, and verifies all three after re-upgrading. Path remapping, interrupted import batches, and conflicting external imports need separate acceptance cases.
+The candidate upgrades a separate copy and reads both projects and sessions over V2. The fixture compares metadata, message IDs and text, and the inline PNG with the V1 readback. It restarts V2, reopens the upgraded copy with the historical V1 daemon, creates another project and session there, and verifies all three after re-upgrading.
+
+## Bulk migration from stock OpenCode
+
+Open a copy of the stock V1 database with OpenCode 2.4.5 and wait for `GET /api/experimental/migration/v1` to report `completed`. Save the `data` object from each `GET /api/experimental/session/{sessionID}/export` response in a JSON Lines file. Order each parent before its children. Each line contains `info` and `messages`. Add a top-level `location` with the destination's absolute `directory` when moving a session to a different workspace. Otherwise, the session keeps its exported directory.
+
+Start the Go V2 daemon with the export file and a destination database selected with `OPCODE_DB`.
+
+```sh
+OPCODE_DB=/absolute/path/to/destination.sqlite ./opcoded --experimental-v2 --import-v1-exports /absolute/path/to/sessions.jsonl
+```
+
+The authenticated migration status route reports the committed session count, completion, or the failing export number. Restart with the same file to resume from the last committed session. Starting without the file while an import is incomplete reports `required`. Keep the original file until the import is complete. A destination ID conflict leaves the existing session intact and the checkpoint at the last successful export. Resolve the collision on the destination or restore a separate clean destination copy and resume the original file.
+
+`v2_migration_fixture.py` runs this flow from sessions created with upstream 1.15.11. It interrupts both daemons mid-migration and checks identifiers, archive metadata, parentage, the inline attachment, destination paths and the Go journal after restart.
