@@ -34,7 +34,7 @@ make conformance
    git checkout -b <feature>
    ```
 2. **Build the feature.** Commit as the work warrants. No `Co-Authored-By` lines.
-3. **Run the local CI gate** (see below) before pushing. CI minutes are exhausted — do not rely on GitHub Actions.
+3. **Run the local CI gate** (see below) before pushing. If GitHub-hosted runners are unavailable, use the [Colima fallback](docs/colima-ci-runner.md) to run the GitHub checks.
 4. **Push and open a PR.**
    ```sh
    git push -u origin <feature>

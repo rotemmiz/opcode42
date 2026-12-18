@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -66,9 +67,14 @@ jobs:
         run: python3 -B -m unittest discover -s bench -p test_grade_model_bounded_fix.py
 
   codegen-fresh:
-    runs-on: ubuntu-latest
+    runs-on: &ci-runner >-
+      ${{ vars.OPCODE42_CI_RUNNER == 'colima' && github.repository == 'rotemmiz/opcode42' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          'opcode42-colima-x64' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Verify pinned V2 request schemas
         run: python3 -B conformance/rewrite/generate_session_write_schema.py --check
 
@@ -76,15 +82,17 @@ jobs:
     # Validates the release packaging config (plan 13 §Packaging verification #8):
     # Check every archive and pair the native Linux archive with released OpenCode.
     # Docker images are release-only and skipped here.
+    # The packaged full-install comparison requires native Linux x86-64.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26"
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - name: Check goreleaser config
         uses: goreleaser/goreleaser-action@v6
         with:
@@ -187,12 +195,14 @@ jobs:
     # deterministic JVM unit tests — including the SSE wire-parsing tests that
     # pin the Opcode42/opencode {id,type,properties} + payload-envelope contract.
     # Live-daemon / LLM flows are manual-verify (tasks/verify.md), not gated here.
-    runs-on: ubuntu-latest
+    runs-on: *ci-runner
     defaults:
       run:
         working-directory: android
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -202,6 +212,8 @@ jobs:
           packages: platform-tools build-tools;35.0.0
           log-accepted-android-sdk-licenses: false
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: ${{ runner.environment == 'self-hosted' }}
       - name: Build (assembleDebug)
         run: ./gradlew assembleDebug --no-daemon --stacktrace
       - name: Unit tests
