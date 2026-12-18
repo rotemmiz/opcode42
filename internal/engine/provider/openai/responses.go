@@ -9,7 +9,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
 )
 
-// ResponsesClient uses the stateless OpenAI Responses protocol.
+// ResponsesClient encodes requests and decodes model events for OpenAI Responses.
 type ResponsesClient struct {
 	client             *Client
 	providerID         string
@@ -67,8 +67,9 @@ type responsesReasoning struct {
 type responsesRequest struct {
 	responsesConversation
 	ServiceTier string              `json:"service_tier,omitempty"`
+	CacheKey    string              `json:"prompt_cache_key,omitempty"`
 	Reasoning   *responsesReasoning `json:"reasoning,omitempty"`
-	Stream      bool                `json:"stream"`
+	Stream      bool                `json:"stream,omitempty"`
 	Store       bool                `json:"store"`
 	ToolChoice  llm.ToolChoice      `json:"tool_choice,omitempty"`
 	MaxOutput   int                 `json:"max_output_tokens,omitempty"`
@@ -122,13 +123,13 @@ func (c *ResponsesClient) appendMessage(input []map[string]any, msg llm.ModelMes
 		}
 		return append(input, developerMessage(strings.Join(text, "\n\n"))), nil
 	}
-	var parts []map[string]any
+	var parts []any
 	metadata, _ := msg.ProviderMetadata[responsesMetadataKey].(map[string]any)
 	flush := func() {
 		if len(parts) == 0 {
 			return
 		}
-		message := map[string]any{"type": "message", "role": msg.Role, "content": parts}
+		message := map[string]any{"type": "message", "role": string(msg.Role), "content": parts}
 		if id, ok := metadata["itemId"].(string); ok {
 			message["id"] = id
 		}
@@ -189,7 +190,20 @@ func (c *ResponsesClient) appendMessage(input []map[string]any, msg llm.ModelMes
 				"name": part.ToolName, "arguments": string(args)})
 		case llm.ContentToolResult:
 			flush()
-			input = append(input, map[string]any{"type": "function_call_output", "call_id": part.ToolCallID, "output": part.Output})
+			output := any(part.Output)
+			if len(part.ToolFiles) > 0 {
+				content := make([]map[string]any, 0, 1+len(part.ToolFiles))
+				if part.Output != "" {
+					content = append(content, map[string]any{"type": "input_text", "text": part.Output})
+				}
+				for _, file := range part.ToolFiles {
+					if item := responsesMedia(file); item != nil {
+						content = append(content, item)
+					}
+				}
+				output = content
+			}
+			input = append(input, map[string]any{"type": "function_call_output", "call_id": part.ToolCallID, "output": output})
 		case llm.ContentCompaction:
 			flush()
 			checkpoint := part.Checkpoint

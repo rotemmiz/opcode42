@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture the TUI bootstrap contract from a checksum-pinned local OpenCode release."""
+"""Capture the TUI bootstrap contract from pinned OpenCode or a local candidate."""
 
 import argparse
 import json
@@ -7,12 +7,13 @@ from pathlib import Path
 import platform
 import sys
 import tempfile
+import time
 from urllib.parse import quote_plus, urlencode
 
 sys.dont_write_bytecode = True
-from capture import PASSWORD, ROOT, install_binary, probe, sha256
+from capture import PASSWORD, ROOT, probe, sha256
 from released_process_fixture import go_tui_check
-from v2_daemon import ORACLE
+from v2_daemon import ORACLE, select_daemon
 sys.path.insert(0, str(ROOT.parents[1] / "android" / "e2e"))
 from v2_fixture import seed_decisions, server
 from v2_scripted_model import scripted_model
@@ -96,7 +97,7 @@ def normalize(probes, replacements):
     return walk(probes, redact)
 
 
-def capture(port, directory):
+def capture(port, directory, version):
     probes = []
 
     def record(name, path, *, method="GET", body=None, status=200, user="opencode", stream=False):
@@ -130,7 +131,7 @@ def capture(port, directory):
     info = record("discovery", "/api/info")
     record("unauthorized", "/api/info", status=401, user=None)
     event = record("event-connected", "/api/event", stream=True)
-    assert info["version"] == "2.4.5" and event["type"] == "server.connected"
+    assert info["version"] == version and event["type"] == "server.connected"
 
     location_path = query("/api/location", **{"location[directory]": str(directory)})
     location = record("resolve-location", location_path)
@@ -140,10 +141,14 @@ def capture(port, directory):
     seed = seed_transcript(project["id"], str(directory))
     endpoint = "/api/experimental/session/import"
     assert probe(port, "POST", endpoint, "opencode", seed)["status"] == 200
+    # The imports stamp their recency on receipt. Give each operation a
+    # separate clock tick so the pagination probe does not depend on ID ties.
+    time.sleep(0.005)
     recent = dict(seed["info"], id=RECENT, title="Latest eligible root", time={
         "created": BASE_TIME + 8, "updated": BASE_TIME + 9,
     })
     assert probe(port, "POST", endpoint, "opencode", {"info": recent, "messages": []})["status"] == 200
+    time.sleep(0.005)
     child = {"id": CHILD, "title": "Newer child", "parentID": RECENT}
     assert probe(port, "POST", "/api/session", "opencode", child)["status"] == 200
     archived = {"id": ARCHIVED, "title": "Newer archived root", "location": location_ref(location)}
@@ -154,7 +159,7 @@ def capture(port, directory):
     first = record("session-list-first", query("/api/session", **scope))
     session_next = first["cursor"]["next"]
     second = record("session-list-next", query("/api/session", cursor=session_next))
-    assert set(ids(first)) == {CHILD, ARCHIVED}
+    assert set(ids(first)) == {CHILD, ARCHIVED}, [(row["id"], row["time"]["updated"]) for row in first["data"]]
     excluded = {row["id"]: row for row in first["data"]}
     assert excluded[CHILD]["parentID"] == RECENT and excluded[ARCHIVED]["time"]["archived"]
     assert ids(second) == [RECENT, SOURCE]
@@ -222,17 +227,13 @@ def location_ref(location):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("oracle_file", type=Path, help="pinned release archive or executable")
+    parser.add_argument("oracle_file", type=Path, help="pinned release archive or local candidate executable")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--candidate-config", type=Path, help="launch settings for a candidate executable")
     parser.add_argument("--check-tui-sdk", action="store_true", help="also replay startup through the Go TUI adapter")
     args = parser.parse_args()
-    oracle = json.loads((ROOT / "oracles.json").read_bytes())[ORACLE]
     machine = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
     host = f"{platform.system().lower()}-{machine}"
-    metadata = oracle["archives"].get(host)
-    if metadata is None:
-        parser.error(f"no release archive is pinned for {host}")
-    source = args.oracle_file.resolve(strict=True)
 
     def nested_workspace(workspace, _env):
         directory = workspace / "nested scope + λ"
@@ -241,13 +242,16 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="opcode42-tui-bootstrap-") as temp:
         state = Path(temp).resolve()
-        binary = source if sha256(source) == metadata.get("binary_sha256") else install_binary(source, metadata, state)
-        with server(binary, oracle["capture"], state / "daemon", state / "daemon.log",
+        try:
+            daemon = select_daemon(args.oracle_file, args.candidate_config, state)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        with server(daemon.binary, daemon.settings, state / "daemon", state / "daemon.log",
                     "TUI project λ", prepare=nested_workspace) as (port, directory, _env):
             result = {
                 "oracle": ORACLE,
-                "provenance": {"platform": host, "binary_sha256": sha256(binary)},
-                "probes": capture(port, directory),
+                "provenance": {"platform": host, "binary_sha256": sha256(daemon.binary)},
+                "probes": capture(port, directory, daemon.settings["version"]),
             }
             if args.check_tui_sdk:
                 go_tui_check("TestNativeStartupAgainstReleasedServer", port, directory, PASSWORD)
@@ -255,12 +259,12 @@ def main():
         if args.check_tui_sdk:
             decisions = json.loads((ROOT / "fixtures" / "android-interactions-v2.4.5.json").read_bytes())
             records = {row["name"]: row for row in decisions["http"]}
-            with server(binary, oracle["capture"], state / "decisions-daemon", state / "decisions-daemon.log",
+            with server(daemon.binary, daemon.settings, state / "decisions-daemon", state / "decisions-daemon.log",
                         "TUI decisions",) as (port, directory, _env):
                 seed_decisions(port, directory, records, False)
                 go_tui_check("TestNativeDecisionOwnershipAgainstReleasedServer", port, directory, PASSWORD)
             with scripted_model(state / "provider", state / "provider.log", chunk_delays_ms=[30, 40, 50]) as model:
-                with server(binary, oracle["capture"], state / "scripted-daemon", state / "scripted-daemon.log",
+                with server(daemon.binary, daemon.settings, state / "scripted-daemon", state / "scripted-daemon.log",
                             "TUI scripted project", model_config=model) as (port, directory, _env):
                     go_tui_check("TestNativePromptStreamingAgainstReleasedServer", port, directory, PASSWORD)
     args.output.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -10,7 +9,6 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/rotemmiz/opcode42/internal/tui/theme"
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
 // permission.go — Plan 17 §B: the permission footer panel.
@@ -43,14 +41,13 @@ import (
 // (footer.permission.tsx:373-391) using the shared renderUnifiedDiff helper
 // from Workstream C (diffrender.go).
 
-// pendingScopeIDs returns the session IDs whose pending permission/question
+// pendingScopeIDs returns the session IDs whose pending permission or form
 // prompts surface in the current view (plan 08f §PC.3 / G.21).
 //
 // Mirrors opencode routes/session/index.tsx:207-236:
 //   - not on the session screen / no open session → empty
 //   - open session not yet in store.sessions → empty (don't guess parent vs child)
-//   - open session is a child (ParentID != "") → empty (child views do not
-//     aggregate; prompts are answered from the parent)
+//   - open V2 session is a child (ParentID != "") → {open}
 //   - open session is a parent/root → {open} ∪ direct children (flat, one level)
 func (m Model) pendingScopeIDs() map[string]bool {
 	if m.screen != ScreenSession {
@@ -98,26 +95,6 @@ func (m Model) pendingPermission() *Permission {
 		}
 	}
 	return nil
-}
-
-// permissionRepliedMsg is the result of replying to a permission.
-type permissionRepliedMsg struct {
-	id  string
-	err error
-}
-
-// replyPermissionCmd answers a permission request. The message is included
-// when non-empty (the reject stage's textarea content); opencode's wire
-// accepts an optional `message` field (PermissionReplyJSONBody.message).
-func replyPermissionCmd(ctx context.Context, c *opcode42client.Opcode42Client, id, reply, message string) tea.Cmd {
-	return func() tea.Msg {
-		body := map[string]string{"reply": reply}
-		if strings.TrimSpace(message) != "" {
-			body["message"] = strings.TrimSpace(message)
-		}
-		err := c.PostJSON(ctx, "/permission/"+id+"/reply", body, nil)
-		return permissionRepliedMsg{id: id, err: err}
-	}
 }
 
 // handlePermissionKey drives the 3-stage footer panel. The state machine

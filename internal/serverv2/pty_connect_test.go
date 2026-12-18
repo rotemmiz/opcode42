@@ -33,7 +33,9 @@ func TestNativePTYTicketScopeAndLifetime(t *testing.T) {
 		t.Fatalf("ticket = %#v, id = %s, error = %v", issued, id, err)
 	}
 	for _, wrong := range []nativePTYTicketScope{
-		{ptyID: "pty_other", directory: scope.directory}, {ptyID: scope.ptyID, directory: "/other"},
+		{ptyID: "pty_other", directory: scope.directory},
+		{ptyID: scope.ptyID, directory: "/other"},
+		{mcpClient: scope.ptyID, directory: scope.directory},
 	} {
 		if tickets.consume(issued.Ticket, wrong) {
 			t.Fatalf("ticket authorized unrelated scope %#v", wrong)

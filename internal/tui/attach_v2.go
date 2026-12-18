@@ -276,7 +276,7 @@ func (m Model) nativeHistoryResult(msg nativeHistoryMsg) (tea.Model, tea.Cmd) {
 	if msg.requested != "" || m.nativeHistoryCursor == "" {
 		m.nativeHistoryCursor = msg.cursor
 	}
-	m.store = m.store.ingestNativePage(msg.session, msg.items)
+	m.store = m.store.ingestNativePage(msg.session, msg.items, msg.requested != "")
 	m.store.version++
 	if msg.requested == "" {
 		return m.rerenderNativeTranscript(), nil

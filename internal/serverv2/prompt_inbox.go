@@ -55,12 +55,17 @@ func (inbox promptInbox) admit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, directory, ok := inbox.location(w, r, sessionID)
+	row, directory, ok := inbox.location(w, r, sessionID)
 	if !ok {
 		return
 	}
 	item, resume := prepareInboxInput(sessionID, "user", value)
 	if inbox.replay(w, r, item, resume) {
+		return
+	}
+	value, hooked, err := inbox.applyPromptHook(r.Context(), directory, &item, value)
+	if err != nil {
+		writeUnexpected(w, r, err)
 		return
 	}
 	if invalid := inbox.preparePayload(r.Context(), directory, value); invalid != nil {
@@ -76,7 +81,7 @@ func (inbox promptInbox) admit(w http.ResponseWriter, r *http.Request) {
 	}
 	item.Payload = payload
 	item.Time.Created = time.Now().UnixMilli()
-	receipt, err := inbox.persistAdmission(r.Context(), directory, item)
+	receipt, err := inbox.persistAdmission(r.Context(), directory, item, row, hooked)
 	if err != nil {
 		writeInboxError(w, r, sessionID, item.ID, err)
 		return
@@ -143,14 +148,25 @@ func (inbox promptInbox) replay(w http.ResponseWriter, r *http.Request, item ses
 	return true
 }
 
-func (inbox promptInbox) persistAdmission(ctx context.Context, directory string, item session.InboxItem) (session.InboxItem, error) {
+func (inbox promptInbox) persistAdmission(ctx context.Context, directory string, item session.InboxItem, initial session.ReadRow, hooked bool) (session.InboxItem, error) {
 	defer inbox.writer.lockMutations()()
+	if hooked {
+		// Hooks run outside the mutation lock so a callback may update its
+		// session. Do not admit into a moved or replaced session afterward.
+		row, err := inbox.writer.sessions.GetV2(ctx, item.SessionID)
+		if err != nil {
+			return session.InboxItem{}, err
+		}
+		if row.Slug != initial.Slug || row.Directory != initial.Directory || row.Time.Created != initial.Time.Created {
+			return session.InboxItem{}, session.ErrNotFound
+		}
+	}
 	return inbox.enqueue(ctx, directory, item)
 }
 
 // enqueue publishes the admission under the session mutation lock.
 func (inbox promptInbox) enqueue(ctx context.Context, directory string, item session.InboxItem) (session.InboxItem, error) {
-	receipt, changed, seq, err := inbox.writer.sessions.EnqueueV2(ctx, item)
+	receipt, changed, seq, err := inbox.writer.sessions.EnqueueV2(inbox.writer.mediaContext(ctx, directory), item)
 	if err == nil && changed {
 		inbox.publishAdmission(directory, receipt, seq)
 	}
@@ -168,7 +184,7 @@ func (inbox promptInbox) list(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	items, err := inbox.writer.sessions.ListInboxV2(r.Context(), sessionID)
+	items, err := inbox.writer.sessions.ListInboxMediaV2(r.Context(), sessionID, inbox.writer.mediaRefs(r, sessionID))
 	if err != nil {
 		writeInboxError(w, r, sessionID, "", err)
 		return

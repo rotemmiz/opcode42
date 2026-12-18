@@ -157,28 +157,16 @@ func TestSidebar_PercentUsesDefaultLimitWhenModelMissing(t *testing.T) {
 	}
 }
 
-// TestProvidersCache_PersistsAcrossSessionSwitch (plan 08e §E5) asserts that
-// the providers catalog (m.choices) is NOT re-fetched on session switch.
-// loadProvidersCmd fires only on connectedMsg (once per connection); the
-// cache survives a session switch with no re-fetch, so the context gauge can
-// resolve the limit synchronously. The test simulates a switch by issuing a
-// messagesLoadedMsg (the post-switch event) and asserting m.choices is
-// unchanged. (messagesLoadedMsg does emit loadChildrenCmd — that's a different
-// concern; the test only checks the providers cache is preserved.)
-func TestProvidersCache_PersistsAcrossSessionSwitch(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_1", Provider: "anthropic", Model: "claude-sonnet-4"})
+func TestProvidersCache_PersistsWhileSessionHistoryLoads(t *testing.T) {
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_1", Provider: "anthropic", Model: "claude-sonnet-4"})
 	m.width, m.height = 120, 24
 	m.choices = []modelChoice{
 		{Provider: "anthropic", Model: "claude-sonnet-4", ContextLimit: 200000},
 	}
-	m.store.sessions = []Session{{ID: "ses_1", Title: "S1"}, {ID: "ses_2", Title: "S2"}}
-
-	// Simulate the post-switch event: messagesLoadedMsg for the new session.
-	// The handler may emit a loadChildrenCmd (it does); the assertion is only
-	// that m.choices is unchanged — i.e. no loadProvidersCmd was fired.
-	m2, _ := step(t, m, messagesLoadedMsg{sessionID: "ses_2", items: nil})
-	if len(m2.choices) != 1 || m2.choices[0].ContextLimit != 200000 {
-		t.Fatalf("providers cache changed across session switch: %+v", m2.choices)
+	m, _ = m.openSession("ses_2")
+	m, _ = step(t, m, nativeHistoryMsg{client: m.native, session: "ses_2", epoch: m.nativeHistoryEpoch})
+	if len(m.choices) != 1 || m.choices[0].ContextLimit != 200000 {
+		t.Fatalf("providers cache changed across session switch: %+v", m.choices)
 	}
 }
 

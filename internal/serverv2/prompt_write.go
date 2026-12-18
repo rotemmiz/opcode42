@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
 	"github.com/rotemmiz/opcode42/internal/id"
@@ -46,77 +47,188 @@ func (tools *promptTools) writeFile(ctx context.Context, turn promptExecution, m
 	if err := json.Unmarshal(span.State.Input, &input); err != nil || input.Path == "" || input.Content == nil {
 		return nil, nil, shellToolFault("A write path and file content are required")
 	}
+	permission := permissionInput{Agent: &agent, Source: &permissionSource{Type: "tool", MessageID: messageID, ID: span.ID}}
+	change, err := tools.putToolFile(ctx, turn, input.Path, *input.Content, toolWriteOptions{parents: true}, permission)
+	if err != nil {
+		return nil, nil, err
+	}
+	if turn.codeModeFileChanged != nil {
+		turn.codeModeFileChanged(change)
+	}
+	result := "Wrote file successfully: "
+	if change.Status == "added" {
+		result = "Created file successfully: "
+	}
+	content, err := shellTextContent([]string{result + change.File})
+	return content, map[string]any{"truncated": false}, err
+}
+
+func (turn promptExecution) fileWorkspace() (string, string) {
 	directory := worktree.Resolve(resolveLocationPath(turn.runtime.writer.cwd, turn.directory()))
 	projectRoot := worktree.Root(directory)
 	if projectRoot == string(filepath.Separator) {
 		projectRoot = directory
 	}
-	requested := resolveLocationPath(directory, input.Path)
-	target, err := shellPermissionPath("", requested)
-	if err != nil {
-		return nil, nil, err
-	}
-	resource, external := writePermissionPaths(projectRoot, requested)
-	resolvedResource, resolvedExternal := writePermissionPaths(projectRoot, target)
-	scope := []string{}
-	for _, candidate := range []string{external, resolvedExternal} {
-		if candidate != "" && !slices.Contains(scope, candidate) {
-			scope = append(scope, candidate)
-		}
-	}
-	source := &permissionSource{Type: "tool", MessageID: messageID, ID: span.ID}
-	if len(scope) != 0 {
-		if err := tools.authorizeWrite(ctx, turn.row.ID, permissionInput{
-			Action: "external_directory", Resources: scope, Save: &scope, Source: source, Agent: &agent,
-		}); err != nil {
-			return nil, nil, err
-		}
-	}
-	root, name, err := openWriteParent(target)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { _ = root.Close() }()
-	before, err := readWritePreimage(root, name)
-	if err != nil {
-		return nil, nil, err
-	}
-	change, err := previewWrite(ctx, resource, before, *input.Content)
-	if err != nil {
-		return nil, nil, err
-	}
-	save := []string{"*"}
-	resources := []string{resource}
-	if resolvedResource != resource {
-		resources = append(resources, resolvedResource)
-	}
-	if err := tools.authorizeWrite(ctx, turn.row.ID, permissionInput{
-		Action: "edit", Resources: resources, Save: &save, Source: source, Agent: &agent,
-		Metadata: map[string]any{"files": []vcsFileDiff{change}},
-	}); err != nil {
-		return nil, nil, err
-	}
+	return directory, projectRoot
+}
 
+// workspaceFilePath keeps lexical paths for display while locating them under
+// the canonical workspace for permission checks.
+func workspaceFilePath(directory, workspace, requested string) string {
+	if relative, inside := containedWorkspacePath(directory, requested); inside {
+		return resolveLocationPath(workspace, relative)
+	}
+	return requested
+}
+
+type toolWriteOptions struct {
+	parents bool
+	append  bool
+}
+
+func (tools *promptTools) putToolFile(ctx context.Context, turn promptExecution, path, content string, options toolWriteOptions,
+	permission permissionInput,
+) (vcsFileDiff, error) {
+	file, err := openToolFile(turn, path, func(scopes []string) error {
+		return tools.authorizeExternalFiles(ctx, turn.row.ID, scopes, permission.Source, permission.Agent)
+	})
+	if err != nil {
+		return vcsFileDiff{}, err
+	}
+	defer func() { _ = file.root.Close() }()
+	var before writePreimage
+	if options.append {
+		before.info, err = statAppendTarget(file.root, file.name)
+	} else {
+		before, err = readWritePreimage(file.root, file.name)
+	}
+	if err != nil {
+		return vcsFileDiff{}, err
+	}
+	change, err := previewWrite(ctx, file.resources[0], before, content)
+	if err != nil {
+		return vcsFileDiff{}, err
+	}
+	if err := tools.authorizeWrite(ctx, turn.row.ID, file.editPermission(permission, &change)); err != nil {
+		return vcsFileDiff{}, err
+	}
+	return change, file.install(ctx, turn, content, before, options)
+}
+
+type openedToolFile struct {
+	toolFileTarget
+	requested string
+	root      *os.Root
+	name      string
+}
+
+func openToolFile(turn promptExecution, path string, authorizeExternal func([]string) error) (openedToolFile, error) {
+	directory, project := turn.fileWorkspace()
+	requested := resolveLocationPath(directory, path)
+	target, err := resolveToolFile(project, requested)
+	if err != nil {
+		return openedToolFile{}, err
+	}
+	if len(target.external) != 0 {
+		if err := authorizeExternal(target.external); err != nil {
+			return openedToolFile{}, err
+		}
+	}
+	root, name, err := openWriteParent(target.resolved)
+	if err != nil {
+		return openedToolFile{}, err
+	}
+	return openedToolFile{toolFileTarget: target, requested: requested, root: root, name: name}, nil
+}
+
+func (file openedToolFile) editPermission(permission permissionInput, change *vcsFileDiff) permissionInput {
+	permission.Action, permission.Resources, permission.Save = "edit", file.resources, new([]string{"*"})
+	if change != nil {
+		permission.Metadata = map[string]any{"files": []vcsFileDiff{*change}}
+	}
+	return permission
+}
+
+func (file openedToolFile) install(ctx context.Context, turn promptExecution, content string, before writePreimage, options toolWriteOptions) error {
 	defer turn.runtime.writer.lockMutations()()
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return err
 	}
 	if !turn.current() {
-		return nil, nil, shellToolFault("The session ended before the write")
+		return shellToolFault("The session ended before the write")
 	}
+	resolved, err := shellPermissionPath("", file.requested)
+	if err != nil || resolved != file.resolved || !writeRootUnchanged(file.root) {
+		return shellToolFault("The write path changed before approval")
+	}
+	if options.append && before.info != nil {
+		return appendToolFile(file.root, file.name, content, before.info)
+	}
+	return installFile(file.root, file.name, strings.NewReader(content), before, options.parents, nil)
+}
+
+func statAppendTarget(root *os.Root, name string) (os.FileInfo, error) {
+	info, err := root.Lstat(name)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case info.IsDir():
+		return nil, syscall.EISDIR
+	case !info.Mode().IsRegular():
+		return nil, shellToolFault("The append target is not a regular file")
+	default:
+		return info, nil
+	}
+}
+
+func appendToolFile(root *os.Root, name, content string, before os.FileInfo) error {
+	file, err := openWorkspaceWriteAccess(root, name, os.O_WRONLY|os.O_APPEND)
+	if err != nil {
+		return err
+	}
+	info, err := file.Stat()
+	if err == nil && !os.SameFile(before, info) {
+		err = shellToolFault("The file changed before approval")
+	}
+	if err == nil {
+		_, err = io.WriteString(file, content)
+	}
+	return errors.Join(err, file.Close())
+}
+
+type toolFileTarget struct {
+	resolved  string
+	resources []string
+	external  []string
+}
+
+func resolveToolFile(project, requested string) (toolFileTarget, error) {
 	resolved, err := shellPermissionPath("", requested)
-	if err != nil || resolved != target || !writeRootUnchanged(root) {
-		return nil, nil, shellToolFault("The write path changed before approval")
+	if err != nil {
+		return toolFileTarget{}, err
 	}
-	if err := installWrite(root, name, *input.Content, before); err != nil {
-		return nil, nil, err
+	target := toolFileTarget{resolved: resolved}
+	for _, path := range []string{requested, resolved} {
+		resource, external := writePermissionPaths(project, path)
+		if !slices.Contains(target.resources, resource) {
+			target.resources = append(target.resources, resource)
+		}
+		if external != "" && !slices.Contains(target.external, external) {
+			target.external = append(target.external, external)
+		}
 	}
-	result := "Wrote file successfully: "
-	if before.info == nil {
-		result = "Created file successfully: "
+	return target, nil
+}
+
+func (tools *promptTools) authorizeExternalFiles(ctx context.Context, sessionID string, scopes []string, source *permissionSource, agent *string) error {
+	if len(scopes) == 0 {
+		return nil
 	}
-	content, err := shellTextContent([]string{result + resource})
-	return content, map[string]any{"truncated": false}, err
+	return tools.authorizeWrite(ctx, sessionID, permissionInput{
+		Action: "external_directory", Resources: scopes, Save: &scopes, Source: source, Agent: agent,
+	})
 }
 
 func writePermissionPaths(root, target string) (resource, external string) {
@@ -165,6 +277,10 @@ func writeRootUnchanged(root *os.Root) bool {
 }
 
 func readWritePreimage(root *os.Root, name string) (writePreimage, error) {
+	return readFilePreimage(root, name, true)
+}
+
+func readFilePreimage(root *os.Root, name string, allowLarge bool) (writePreimage, error) {
 	file, err := openWorkspaceFile(root, name)
 	if errors.Is(err, os.ErrNotExist) {
 		return writePreimage{}, nil
@@ -178,7 +294,10 @@ func readWritePreimage(root *os.Root, name string) (writePreimage, error) {
 		return writePreimage{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return writePreimage{}, shellToolFault("The write target is not a regular file")
+		return writePreimage{info: info}, shellToolFault("The write target is not a regular file")
+	}
+	if !allowLarge && info.Size() > vcsPatchBudget {
+		return writePreimage{info: info, capped: true}, nil
 	}
 	hash := sha256.New()
 	preview, err := io.ReadAll(io.LimitReader(io.TeeReader(file, hash), vcsPatchBudget+1))
@@ -188,6 +307,9 @@ func readWritePreimage(root *os.Root, name string) (writePreimage, error) {
 	before := writePreimage{info: info, preview: preview, capped: len(preview) > vcsPatchBudget}
 	if before.capped {
 		before.preview = nil
+		if !allowLarge {
+			return before, nil
+		}
 		if _, err := io.Copy(hash, file); err != nil {
 			return writePreimage{}, err
 		}
@@ -248,10 +370,12 @@ func previewWrite(ctx context.Context, name string, before writePreimage, conten
 	return change, nil
 }
 
-func installWrite(root *os.Root, name, content string, before writePreimage) error {
+func installFile(root *os.Root, name string, content io.Reader, before writePreimage, createParents bool, beforeCommit func() error) error {
 	parent := filepath.Dir(name)
-	if err := root.MkdirAll(parent, 0o755); err != nil {
-		return err
+	if createParents {
+		if err := root.MkdirAll(parent, 0o755); err != nil {
+			return err
+		}
 	}
 	directory, err := root.OpenRoot(parent)
 	if err != nil {
@@ -273,7 +397,7 @@ func installWrite(root *os.Root, name, content string, before writePreimage) err
 			return errors.Join(err, file.Close())
 		}
 	}
-	_, err = io.WriteString(file, content)
+	_, err = io.Copy(file, content)
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
@@ -286,10 +410,15 @@ func installWrite(root *os.Root, name, content string, before writePreimage) err
 		before.info != nil && (!os.SameFile(before.info, current.info) || before.info.Mode() != current.info.Mode()) {
 		return shellToolFault("The file changed before approval")
 	}
+	if beforeCommit != nil {
+		if err := beforeCommit(); err != nil {
+			return err
+		}
+	}
 	if before.info == nil {
 		return directory.Link(staged, base)
 	}
-	writable, err := openWorkspaceWriteAccess(directory, base)
+	writable, err := openWorkspaceWriteAccess(directory, base, os.O_WRONLY)
 	if err != nil {
 		return err
 	}

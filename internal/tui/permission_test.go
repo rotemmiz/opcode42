@@ -2,40 +2,63 @@ package tui
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
-func permEvent(t *testing.T, id, perm string, meta map[string]any) opcode42client.SSEEvent {
+func askPermission(t *testing.T, m Model, action string, metadata map[string]any) Model {
 	t.Helper()
-	m, _ := json.Marshal(meta)
-	props, _ := json.Marshal(map[string]any{
-		"id": id, "sessionID": "ses_1", "permission": perm, "metadata": json.RawMessage(m),
-	})
-	return opcode42client.SSEEvent{Type: "permission.asked", Properties: props}
+	event := openv2.Event{Type: "permission.asked", Data: rawState(t, openv2.PermissionRequest{
+		ID: "perm_1", SessionID: "ses_1", Action: action, Metadata: rawState(t, metadata),
+	})}
+	m, _ = m.nativePermissionFrame(event)
+	return m
 }
 
 func TestPermission_AskedThenRepliedReduces(t *testing.T) {
-	s := newStore()
-	s = s.Reduce(permEvent(t, "perm_1", "bash", map[string]any{"command": "rm -rf x"}))
-	if len(s.permissions) != 1 || s.permissions[0].ID != "perm_1" {
-		t.Fatalf("permission.asked should add a pending permission: %+v", s.permissions)
+	m := openSes(NewV2(Config{URL: "http://x"}), "ses_1")
+	t.Cleanup(m.Close)
+	m = askPermission(t, m, "bash", map[string]any{"command": "ls"})
+	if len(m.store.permissions) != 1 || m.store.permissions[0].ID != "perm_1" {
+		t.Fatalf("permission.asked should add a pending permission: %+v", m.store.permissions)
 	}
-	props, _ := json.Marshal(map[string]any{"requestID": "perm_1", "reply": "once"})
-	s = s.Reduce(opcode42client.SSEEvent{Type: "permission.replied", Properties: props})
-	if len(s.permissions) != 0 {
-		t.Fatalf("permission.replied should clear it, got %+v", s.permissions)
+	reply := openv2.Event{Type: "permission.replied", Data: []byte(`{"sessionID":"ses_1","requestID":"perm_1"}`)}
+	m, _ = m.nativePermissionFrame(reply)
+	if len(m.store.permissions) != 0 {
+		t.Fatalf("permission.replied should clear it, got %+v", m.store.permissions)
 	}
 }
 
 func TestPermission_OverlayBlocksAndReplies(t *testing.T) {
-	m := openSes(New(Config{URL: "http://x"}), "ses_1")
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/session/ses_1/permission/perm_1/reply" {
+			t.Errorf("unexpected permission reply: %s %s", r.Method, r.URL.Path)
+		}
+		var body struct {
+			Decision openv2.PermissionDecision `json:"decision"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Decision != openv2.AllowOnce {
+			t.Errorf("permission decision = %q, err = %v", body.Decision, err)
+		}
+		if attempts.Add(1) == 1 {
+			http.Error(w, "temporary failure", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	m := openSes(NewV2(Config{URL: server.URL}), "ses_1")
+	t.Cleanup(m.Close)
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.store = m.store.Reduce(permEvent(t, "perm_1", "bash", map[string]any{"command": "ls"}))
+	m = askPermission(t, m, "bash", map[string]any{"command": "ls"})
 
 	if m.pendingPermission() == nil {
 		t.Fatal("a pending permission should be present")
@@ -63,30 +86,28 @@ func TestPermission_OverlayBlocksAndReplies(t *testing.T) {
 		t.Fatal("overlay should stay up (replying) until the reply resolves")
 	}
 	// failure keeps the request so the user can retry
-	mFail, _ := step(t, m, permissionRepliedMsg{id: "perm_1", err: errTest})
+	mFail, _ := step(t, m, cmd())
 	if mFail.pendingPermission() == nil || mFail.permState.replying {
 		t.Fatal("a failed reply should keep the request and clear the replying flag")
 	}
 	// success clears it
-	mOK, _ := step(t, m, permissionRepliedMsg{id: "perm_1"})
+	mRetry, retry := step(t, mFail, key("enter"))
+	if retry == nil {
+		t.Fatal("enter should retry the failed reply")
+	}
+	mOK, _ := step(t, mRetry, retry())
 	if mOK.pendingPermission() != nil {
 		t.Fatal("a successful reply should clear the permission")
 	}
 }
-
-var errTest = errTestType("boom")
-
-type errTestType string
-
-func (e errTestType) Error() string { return string(e) }
 
 // TestPermission_ShortcutKeys verifies the opencode-matching shortcuts
 // (plan 17 §B2): tab/left/h/right/l shift selection, enter confirms, esc
 // escapes. The old a/s/r shortcuts no longer work.
 func TestPermission_ShortcutKeys(t *testing.T) {
 	mk := func() Model {
-		m := openSes(New(Config{URL: "http://x"}), "ses_1")
-		m.store = m.store.Reduce(permEvent(t, "perm_1", "edit", nil))
+		m := openSes(NewV2(Config{URL: "http://x"}), "ses_1")
+		m = askPermission(t, m, "edit", nil)
 		return m
 	}
 	// The legacy a/s/r shortcuts are NOT dispatch replies anymore (they're
@@ -144,9 +165,9 @@ func TestPermission_ShortcutKeys(t *testing.T) {
 // TestPermission_ThreeStageFlow verifies the 3-stage state machine
 // (plan 17 §B3): permission → always confirm → reject message.
 func TestPermission_ThreeStageFlow(t *testing.T) {
-	m := openSes(New(Config{URL: "http://x"}), "ses_1")
+	m := openSes(NewV2(Config{URL: "http://x"}), "ses_1")
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.store = m.store.Reduce(permEvent(t, "perm_1", "bash", map[string]any{"command": "ls"}))
+	m = askPermission(t, m, "bash", map[string]any{"command": "ls"})
 
 	// Stage 1: permission. Select "always" (tab) and confirm (enter) →
 	// transition to the always stage.
@@ -209,9 +230,9 @@ func TestPermission_ThreeStageFlow(t *testing.T) {
 //   - from the permission stage → transition to the reject stage
 //   - from the reject stage → back to the permission stage (cancel)
 func TestPermission_EscapeTransitions(t *testing.T) {
-	m := openSes(New(Config{URL: "http://x"}), "ses_1")
+	m := openSes(NewV2(Config{URL: "http://x"}), "ses_1")
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.store = m.store.Reduce(permEvent(t, "perm_1", "edit", nil))
+	m = askPermission(t, m, "edit", nil)
 
 	// permission → reject (esc)
 	m, _ = step(t, m, key("esc"))

@@ -76,6 +76,12 @@ func (m Model) nativeChildrenResult(msg nativeChildrenMsg) (tea.Model, tea.Cmd) 
 	return m.rerenderFull(), tea.Batch(m.requestNativeForms(), m.requestNativePermissions())
 }
 
+type childMessagesLoadedMsg struct {
+	childID string
+	items   []wireWithParts
+	err     error
+}
+
 func (m Model) readNativeChildHistory(child string) tea.Cmd {
 	parent := m.cfg.SessionID
 	return func() tea.Msg {
@@ -89,8 +95,12 @@ func (m Model) readNativeChildHistory(child string) tea.Cmd {
 	}
 }
 
-func (m Model) backgroundNativeSubagents() tea.Cmd {
-	if m.native == nil {
+type backgroundSubagentsMsg struct {
+	err error
+}
+
+func (m Model) backgroundChildren() tea.Cmd {
+	if m.native == nil || m.cfg.SessionID == "" {
 		return nil
 	}
 	return func() tea.Msg {

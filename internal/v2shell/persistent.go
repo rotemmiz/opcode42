@@ -26,6 +26,7 @@ type ToolShellOwner struct {
 	AssistantID    string `json:"assistantID,omitempty"`
 	CallID         string `json:"callID,omitempty"`
 	RestartID      string `json:"restartID,omitempty"`
+	Automation     bool   `json:"automation,omitempty"`
 }
 
 func (owner ToolShellOwner) hasToolCall() bool {
@@ -85,7 +86,7 @@ func (m *Manager) UsePipeHelper(ctx context.Context, helper PipeHelper) ([]Recov
 			continue
 		}
 		state := metadata.Shell
-		if (!state.Background && !state.Owner.hasToolCall()) || state.Owner.NotificationID == "" || state.SessionID == "" ||
+		if (!state.Background && !state.Owner.Automation && !state.Owner.hasToolCall()) || state.Owner.NotificationID == "" || state.SessionID == "" ||
 			!filepath.IsAbs(state.Location) || !strings.HasPrefix(state.ID, "sh_") || filepath.Base(state.ID) != state.ID {
 			continue
 		}

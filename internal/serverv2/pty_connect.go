@@ -30,6 +30,7 @@ const (
 
 type nativePTYTicketScope struct {
 	ptyID     string
+	mcpClient string
 	directory string
 }
 
@@ -44,7 +45,7 @@ type nativePTYTicket struct {
 	expires time.Time
 }
 
-// A ticket authorizes one upgrade to one PTY and one lexical location. The
+// A ticket authorizes one upgrade to one target and one lexical location. The
 // store is local to one V2 listener and discards stale or capacity-evicted tickets.
 type nativePTYTickets struct {
 	mu      sync.Mutex

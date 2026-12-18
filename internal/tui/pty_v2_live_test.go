@@ -54,9 +54,6 @@ func TestNativePTYAgainstReleasedServer(t *testing.T) {
 			break
 		}
 	}
-	if _, err := client.ResizePTY(ctx, directory, pty.ID, openv2.PTYSize{Rows: 27, Cols: 103}); err != nil {
-		t.Fatal(err)
-	}
 	write := func(conn *openv2.PTYConn, command string) {
 		t.Helper()
 		if err := conn.Write(ctx, []byte(command+"\n")); err != nil {
@@ -81,6 +78,11 @@ func TestNativePTYAgainstReleasedServer(t *testing.T) {
 				return output.String()
 			}
 		}
+	}
+	write(conn, `printf 'PTY %s\n' READY`)
+	readUntil(conn, "PTY READY")
+	if _, err := client.ResizePTY(ctx, directory, pty.ID, openv2.PTYSize{Rows: 27, Cols: 103}); err != nil {
+		t.Fatal(err)
 	}
 	write(conn, `printf 'SIZE=%s\n' "$(stty size)"`)
 	readUntil(conn, "SIZE=27 103")

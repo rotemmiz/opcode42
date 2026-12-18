@@ -53,7 +53,7 @@ func helpRows() []string {
 		"",
 		"Display",
 		"  ctrl+x b     toggle sidebar",
-		"  ctrl+x t     toggle tasks dock",
+		"  ctrl+x t     session inbox",
 		"  ctrl+x g     timeline (revert to a turn)",
 		"  ctrl+x s     status modal",
 		"  ctrl+x c     compact / summarize context",

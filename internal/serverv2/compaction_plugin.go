@@ -52,7 +52,7 @@ func (turn promptExecution) compactionTools(ctx context.Context, selected v2prov
 			return nil, err
 		}
 	}
-	return tools.definitions(ctx, scope), nil
+	return tools.definitions(ctx, scope, resolveLocationPath(turn.runtime.writer.cwd, turn.directory())), nil
 }
 
 func (turn promptExecution) applyCompactionHooks(ctx context.Context, hooks sessionHooks, selected v2provider.Selection,

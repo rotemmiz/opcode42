@@ -28,8 +28,8 @@ func TestNativeShellHistoryKeepsCompletedOutput(t *testing.T) {
 	finished := nativeMessage("ses_shell", row)
 	row.Status, row.Time.Completed, row.Output = "running", nil, nil
 	earlier := nativeMessage("ses_shell", row)
-	history := newStore().ingestNativePage("ses_shell", []wireWithParts{finished})
-	history = history.ingestNativePage("ses_shell", []wireWithParts{earlier})
+	history := newStore().ingestNativePage("ses_shell", []wireWithParts{finished}, false)
+	history = history.ingestNativePage("ses_shell", []wireWithParts{earlier}, false)
 	parts := history.parts["msg_shell"]
 	if len(parts) != 1 || parts[0].Tool != "shell" || !parts[0].Time.Done() {
 		t.Fatalf("stale running shell replaced completed result: %+v", parts)
@@ -37,6 +37,27 @@ func TestNativeShellHistoryKeepsCompletedOutput(t *testing.T) {
 	state, input := parseToolState(parts[0].State)
 	if state.Output != "shell output\n" || state.Error != "Shell exited with status 7" || input.Command != "echo output" {
 		t.Fatalf("durable shell details lost: %+v %+v", state, input)
+	}
+}
+
+func TestNativeHistoryKeepsTranscriptOrderAcrossPagesAndLiveOutput(t *testing.T) {
+	const session = "ses_order"
+	user := wireWithParts{Info: Message{ID: "msg_z_user", Role: "user", Created: 20}}
+	reply := wireWithParts{Info: Message{ID: "msg_a_reply", Role: "assistant", Created: 20}}
+	older := wireWithParts{Info: Message{ID: "msg_older", Role: "assistant", Created: 30}}
+	live := Message{ID: "msg_live", Role: "assistant", Created: 40}
+	mirror := newStore()
+	mirror.messages[session] = []Message{live}
+	mirror = mirror.ingestNativePage(session, []wireWithParts{reply, user}, false)
+	mirror = mirror.ingestNativePage(session, []wireWithParts{older}, true)
+	mirror = mirror.ingestNativePage(session, []wireWithParts{reply, user, older}, false)
+	want := []string{older.Info.ID, user.Info.ID, reply.Info.ID, live.ID}
+	var got []string
+	for _, message := range mirror.messages[session] {
+		got = append(got, message.ID)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("transcript = %q, want %q", got, want)
 	}
 }
 
@@ -78,11 +99,11 @@ func TestNativeHistoryShrinksPageAtSameCursor(t *testing.T) {
 }
 
 // Run with conformance/rewrite/capture_tui_bootstrap.py --check-tui-sdk to use
-// the same digest-verified release and seeded workspace as wire capture.
+// the selected daemon and seeded workspace as wire capture.
 func TestNativeStartupAgainstReleasedServer(t *testing.T) {
 	endpoint := os.Getenv("OPCODE42_TUI_FIXTURE_URL")
 	if endpoint == "" {
-		t.Skip("pinned release server is launched by capture_tui_bootstrap.py --check-tui-sdk")
+		t.Skip("fixture server is launched by capture_tui_bootstrap.py --check-tui-sdk")
 	}
 	directory := os.Getenv("OPCODE42_TUI_FIXTURE_DIRECTORY")
 	password := os.Getenv("OPCODE42_TUI_FIXTURE_PASSWORD")
@@ -109,7 +130,7 @@ func TestNativeStartupAgainstReleasedServer(t *testing.T) {
 	}
 	const source = "ses_tui_source"
 	selected, err := readNativeStartup(ctx, client, Config{Directory: directory, SessionID: source})
-	if err != nil || selected.server.Version != "2.4.5" || selected.location.Directory != directory ||
+	if err != nil || selected.server.Version == "" || selected.location.Directory != directory ||
 		selected.selected == nil || selected.selected.ID != source || selected.selected.Directory != directory {
 		t.Fatalf("explicit startup = %+v, %v", selected, err)
 	}
@@ -152,6 +173,15 @@ func TestNativeStartupAgainstReleasedServer(t *testing.T) {
 	if err != nil || len(branch) != len(transcript) || branch[0].Info.ID == transcript[0].Info.ID ||
 		branch[0].Parts[len(branch[0].Parts)-1].Text != "Second fixture reply" {
 		t.Fatalf("fork transcript = %+v, %v", branch, err)
+	}
+	continuedFork, err := readNativeStartup(ctx, client, Config{Directory: directory, Continue: true, Fork: true})
+	if err != nil || continuedFork.selected == nil || len(continuedFork.sessions) == 0 ||
+		continuedFork.selected.ID == continuedFork.sessions[0].ID {
+		t.Fatalf("continue and fork = %+v, %v", continuedFork, err)
+	}
+	durableFork, err := client.Session(ctx, continuedFork.selected.ID)
+	if err != nil || durableFork.Fork == nil || durableFork.Fork.SessionID != continuedFork.sessions[0].ID {
+		t.Fatalf("continue and fork origin = %+v, %v", durableFork.Fork, err)
 	}
 	t.Logf("Verified native %s credentials, workspace resolve, explicit attach, continue, rendered history and durable fork", selected.server.Version)
 	verifyNativePromptAdmission(ctx, t, client, directory)
@@ -314,7 +344,7 @@ func TestNativePromptStreamingAgainstReleasedServer(t *testing.T) {
 	if storedAssistant.Info.ID >= promptID {
 		t.Fatalf("fixture user ID %q should sort after assistant ID %q", promptID, storedAssistant.Info.ID)
 	}
-	stored := newStore().replaceHistory(sessionID, items)
+	stored := newStore().ingestNativePage(sessionID, items, false)
 	if messages := stored.messages[sessionID]; messages[0].ID != promptID || messages[1].ID != storedAssistant.Info.ID {
 		t.Fatalf("user and assistant display order = %+v", messages)
 	}

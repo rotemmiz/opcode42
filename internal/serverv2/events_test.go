@@ -2,6 +2,7 @@ package serverv2
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -63,6 +64,38 @@ func TestEventFeedClosesWhenQueuedBytesExhausted(t *testing.T) {
 	case <-sub.done:
 	default:
 		t.Fatal("a second large frame exceeded the queue budget without closing the stream")
+	}
+}
+
+func TestPluginLifecycleOverflowIsReported(t *testing.T) {
+	feed := newEventFeed(nil)
+	stream, err := feed.subscribePlugin([]string{"session.deleted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+
+	for seq := range eventBufferSize + 1 {
+		feed.publishSessionID("", "session.deleted", int64(seq), 2, "", struct{}{}, "ses1", 1)
+	}
+	select {
+	case <-stream.Done:
+		if !stream.Overflowed() {
+			t.Fatal("overflow was not reported")
+		}
+	default:
+		t.Fatal("overflow did not close the subscription")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	other, err := feed.subscribePlugin([]string{"session.deleted"})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	defer other.Close()
+	cancel()
+	if _, err := other.Next(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("unrelated subscription returned %v", err)
 	}
 }
 

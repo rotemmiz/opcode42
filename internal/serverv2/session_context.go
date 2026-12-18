@@ -91,7 +91,7 @@ func decodeContextMessage(entry transcript.Entry) (map[string]any, json.RawMessa
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	if err == nil {
 		normalizeImportedMessage(value)
-		value, err = decodeSessionWriteValue(sessionWriteSchemas()["sessionMessage"], value, "")
+		value, err = decodeSessionWriteValue(sessionWriteSchema("Session.Message.Info"), value, "")
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("decode context record %q: %w", entry.ID, err)

@@ -54,6 +54,13 @@ type sessionModel struct {
 	Variant    string `json:"variant"`
 }
 
+func nativeSessionVariant(row session.ReadRow) string {
+	if row.Native != nil && row.Native.Variant != nil {
+		return *row.Native.Variant
+	}
+	return "default"
+}
+
 func nativeSession(row session.ReadRow) sessionReadInfo {
 	info := sessionReadInfo{
 		ID: row.ID, ParentID: row.ParentID, ProjectID: row.ProjectID,
@@ -65,7 +72,7 @@ func nativeSession(row session.ReadRow) sessionReadInfo {
 		info.Agent = &row.Agent
 	}
 	if row.HasModel {
-		info.Model = &sessionModel{ID: row.ModelID, ProviderID: row.ProviderID, Variant: "default"}
+		info.Model = &sessionModel{ID: row.ModelID, ProviderID: row.ProviderID, Variant: nativeSessionVariant(row)}
 	}
 	if row.Time.Archived != nil {
 		archived := json.Number(strconv.FormatInt(*row.Time.Archived, 10))
@@ -74,9 +81,6 @@ func nativeSession(row session.ReadRow) sessionReadInfo {
 	if fields := row.Native; fields != nil {
 		if !fields.TitlePresent && row.Title == "" {
 			info.Title = nil
-		}
-		if info.Model != nil && fields.Variant != nil {
-			info.Model.Variant = *fields.Variant
 		}
 		info.Metadata, info.Permissions, info.Outcome = fields.Metadata, fields.Permissions, fields.Outcome
 		info.Fork, info.Revert = fields.Fork, fields.Revert

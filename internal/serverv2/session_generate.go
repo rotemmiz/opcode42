@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
@@ -61,7 +63,7 @@ func (runtime *promptRuntime) generateText(ctx context.Context, row session.Read
 	if err != nil {
 		return generatedSessionText{}, err
 	}
-	messages, err := modelMessages(preview.Window, 1, true)
+	messages, err := modelMessages(preview.Window, selected, 1, true)
 	if err != nil {
 		return generatedSessionText{}, err
 	}
@@ -83,7 +85,7 @@ func (runtime *promptRuntime) generateText(ctx context.Context, row session.Read
 				return generatedSessionText{}, err
 			}
 		}
-		request.Tools = tools.definitions(ctx, scope)
+		request.Tools = tools.definitions(ctx, scope, resolveLocationPath(runtime.writer.cwd, directory))
 	}
 	if err := runtime.prepareModelRequest(ctx, row, directory, "generate", selected, request); err != nil {
 		return generatedSessionText{}, err
@@ -131,22 +133,43 @@ func (runtime *promptRuntime) recordGenerationUsage(ctx context.Context, origina
 }
 
 func generateWithRetry(ctx context.Context, provider llm.Provider, request *llm.Request, onDelta func(string) error) (llm.Completion, error) {
-	return retryProvider(ctx, func() (llm.Completion, error) {
+	return retryProvider(ctx, retrySession, func() (llm.Completion, error) {
 		return llm.CollectCompletion(ctx, provider, request, onDelta)
 	})
 }
 
-func retryProvider[T any](ctx context.Context, call func() (T, error)) (T, error) {
+type providerRetryMode bool
+
+const (
+	retrySession   providerRetryMode = false
+	retryStateless providerRetryMode = true
+)
+
+func retryProvider[T any](ctx context.Context, mode providerRetryMode, call func() (T, error)) (T, error) {
 	timeouts := 0
+	retries := 10
+	if mode == retryStateless {
+		retries = 3
+	}
 	for attempt := 0; ; attempt++ {
 		result, err := call()
-		if err == nil || attempt == 10 {
+		if err == nil || attempt == retries {
 			return result, err
 		}
 		var failure llm.ProviderHTTPError
 		var network *net.OpError
-		retry := errors.As(err, &failure) && !failure.NoRetry && (failure.Status == http.StatusTooManyRequests || failure.Status >= 500)
-		if !retry && !errors.As(err, &network) {
+		retry := errors.As(err, &failure) && !failure.NoRetry
+		if mode == retryStateless {
+			retry = retry && !providerQuotaExceeded(failure.Code) && (failure.Status == http.StatusTooManyRequests ||
+				failure.Status == http.StatusServiceUnavailable || failure.Status == 529)
+			var dns *net.DNSError
+			retry = retry || errors.Is(err, syscall.ECONNREFUSED) || errors.As(err, &dns)
+			failure.RetryAfter = min(failure.RetryAfter, 15*time.Minute)
+		} else {
+			retry = retry && (failure.Status == http.StatusTooManyRequests || failure.Status >= 500)
+			retry = retry || errors.As(err, &network)
+		}
+		if !retry {
 			return result, err
 		}
 		if network != nil && network.Timeout() {
@@ -162,5 +185,15 @@ func retryProvider[T any](ctx context.Context, call func() (T, error)) (T, error
 			return zero, ctx.Err()
 		case <-time.After(delay):
 		}
+	}
+}
+
+func providerQuotaExceeded(code string) bool {
+	switch strings.ToLower(code) {
+	case "insufficient_quota", "usage_not_included", "billing_error", "gousagelimiterror",
+		"budgetlimiterror", "freeusagelimiterror", "creditlimitexceeded":
+		return true
+	default:
+		return false
 	}
 }

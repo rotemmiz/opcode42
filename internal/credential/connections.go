@@ -17,7 +17,7 @@ type Connection struct {
 func (s *Store) Connections(ctx context.Context) (map[string][]Connection, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT integration_id, id, label, json_extract(value, '$.type')
-		FROM v2_credential ORDER BY active DESC, time_created DESC, id DESC`)
+		FROM v2_credential ORDER BY COALESCE(active, 1) DESC, time_created DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}

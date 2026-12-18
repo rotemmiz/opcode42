@@ -81,6 +81,19 @@ func (s *Store) GetV2(ctx context.Context, id string) (ReadRow, error) {
 	return row, err
 }
 
+// LatestRootV2Model returns the last model selected in an unarchived root session.
+func (s *Store) LatestRootV2Model(ctx context.Context) (*V2ModelRef, error) {
+	var model V2ModelRef
+	err := s.db.QueryRowContext(ctx, `
+		SELECT provider_id, model_id FROM session
+		WHERE parent_id IS NULL AND time_archived IS NULL AND provider_id IS NOT NULL AND model_id IS NOT NULL
+		ORDER BY time_updated DESC, id DESC LIMIT 1`).Scan(&model.ProviderID, &model.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &model, err
+}
+
 // ListV2 reads a keyset page in the requested order.
 func (s *Store) ListV2(ctx context.Context, filter ReadFilter) ([]ReadRow, error) {
 	var conditions []string

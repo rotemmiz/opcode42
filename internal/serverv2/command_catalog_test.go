@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/rotemmiz/opcode42/internal/config"
 )
 
 func TestV2CommandCatalog(t *testing.T) {
@@ -33,7 +35,7 @@ func TestV2CommandCatalog(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(commandsDir, "markdown.md"), []byte("---\ndescription: Markdown description\n---\nMarkdown template"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	commands, err := loadV2Commands(directory)
+	commands, err := loadV2Commands(directory, config.V2Loader{})
 	if err != nil {
 		t.Fatal(err)
 	}

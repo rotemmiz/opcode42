@@ -142,6 +142,9 @@ func sessionHistoryHandler(store *transcript.Store, prompts *promptRuntime) http
 			filter.Order = cursor.Order
 			filter.Anchor = &transcript.Anchor{ID: cursor.ID, Direction: cursor.Direction}
 		}
+		if prompts.writer.mediaRefs(r, id) {
+			filter.Media = transcript.MediaRefs
+		}
 		live := prompts.liveText(id)
 		entries, err := store.List(r.Context(), id, filter)
 		if errors.Is(err, transcript.ErrSessionNotFound) {
@@ -185,7 +188,11 @@ func sessionMessageHandler(store *transcript.Store, prompts *promptRuntime) http
 			return
 		}
 		live := prompts.liveText(sessionID)
-		entries, err := store.List(r.Context(), sessionID, transcript.Filter{MessageID: messageID, Limit: 1})
+		filter := transcript.Filter{MessageID: messageID, Limit: 1}
+		if prompts.writer.mediaRefs(r, sessionID) {
+			filter.Media = transcript.MediaRefs
+		}
+		entries, err := store.List(r.Context(), sessionID, filter)
 		switch {
 		case errors.Is(err, transcript.ErrSessionNotFound):
 			writeSessionNotFound(w, sessionID)
@@ -232,20 +239,26 @@ func writeInvalidHistoryCursor(w http.ResponseWriter, message string) {
 }
 
 // JavaScript emits line separators literally. Match escaped backslash pairs
-// first so textual escape sequences in IDs remain intact.
-var historyCursorLineSeparators = strings.NewReplacer(
+// first so textual escape sequences in strings remain intact.
+var jsonLineSeparators = strings.NewReplacer(
 	"\\\\", "\\\\",
 	"\\u2028", "\u2028",
 	"\\u2029", "\u2029",
 )
 
-func encodeHistoryCursor(id, order, direction string) *string {
+func compactJavaScriptJSON(value any) ([]byte, error) {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
-	_ = encoder.Encode(historyCursor{ID: id, Order: order, Direction: direction})
-	canonical := historyCursorLineSeparators.Replace(strings.TrimSuffix(encoded.String(), "\n"))
-	token := base64.RawURLEncoding.EncodeToString([]byte(canonical))
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return []byte(jsonLineSeparators.Replace(strings.TrimSuffix(encoded.String(), "\n"))), nil
+}
+
+func encodeHistoryCursor(id, order, direction string) *string {
+	encoded, _ := compactJavaScriptJSON(historyCursor{ID: id, Order: order, Direction: direction})
+	token := base64.RawURLEncoding.EncodeToString(encoded)
 	return &token
 }
 

@@ -10,7 +10,7 @@ import (
 
 func TestPaletteBordersStayAtFixedCellsOverWideGlyphs(t *testing.T) {
 	for _, width := range []int{80, 140} {
-		t.Run(itoa(width), func(t *testing.T) {
+		t.Run(humanInt(width), func(t *testing.T) {
 			m := NewV2(Config{SessionID: "ses_fixture"})
 			m.screen, m.modal = ScreenSession, modalPalette
 			m.width, m.height = width, 32
@@ -47,7 +47,7 @@ func TestPaletteBordersStayAtFixedCellsOverWideGlyphs(t *testing.T) {
 
 func TestSessionModalLongLabelsFitAndKeepHitTargets(t *testing.T) {
 	for _, width := range []int{42, 140} {
-		t.Run(itoa(width), func(t *testing.T) {
+		t.Run(humanInt(width), func(t *testing.T) {
 			m := NewV2(Config{})
 			m.width, m.height = width, 24
 			m.modal = modalSessions
@@ -102,7 +102,7 @@ func TestSplitPatchRowsKeepSeparatorAtTheSameCell(t *testing.T) {
 	p := NewV2(Config{}).styles.P
 
 	for _, width := range []int{23, 100, 101, 140} {
-		t.Run(itoa(width), func(t *testing.T) {
+		t.Run(humanInt(width), func(t *testing.T) {
 			got := strings.Split(renderSplitRows(rows, "src/auth.ts", p, width), "\n")
 			if len(got) != len(rows) {
 				t.Errorf("rendered %d lines for %d patch rows", len(got), len(rows))

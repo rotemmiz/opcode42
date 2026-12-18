@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -16,20 +17,25 @@ import (
 	"github.com/rotemmiz/opcode42/internal/v2shell"
 )
 
-type shellJobInfo struct {
-	Kind      string        `json:"kind"`
-	ID        string        `json:"id"`
-	SessionID string        `json:"sessionID"`
-	Status    string        `json:"status"`
-	Title     string        `json:"title"`
-	Time      v2shell.Times `json:"time"`
-	ShellID   string        `json:"shellID"`
-	Command   string        `json:"command"`
+type jobInfo struct {
+	Kind           string        `json:"kind"`
+	ID             string        `json:"id"`
+	SessionID      string        `json:"sessionID"`
+	Status         string        `json:"status"`
+	Title          string        `json:"title"`
+	Time           v2shell.Times `json:"time"`
+	ShellID        string        `json:"shellID,omitempty"`
+	Command        string        `json:"command,omitempty"`
+	Path           string        `json:"path,omitempty"`
+	Model          string        `json:"model,omitempty"`
+	ChildSessionID string        `json:"childSessionID,omitempty"`
+	Agent          *string       `json:"agent,omitempty"`
+	Description    *string       `json:"description,omitempty"`
 }
 
-func (job *toolShellJob) info() shellJobInfo {
+func (job *toolShellJob) info() jobInfo {
 	shell := job.process.Info()
-	info := shellJobInfo{
+	info := jobInfo{
 		Kind: "shell", ID: shell.ID, SessionID: job.owner.ID, Status: "running",
 		Title: shell.Command, Time: shell.Time, ShellID: shell.ID, Command: shell.Command,
 	}
@@ -46,9 +52,9 @@ func (job *toolShellJob) info() shellJobInfo {
 	return info
 }
 
-func (runtime *promptRuntime) publishJob(info shellJobInfo, directory string) {
+func (runtime *promptRuntime) publishJob(info jobInfo, directory string) {
 	runtime.writer.events.publishVolatile("experimental.job.updated", directory, struct {
-		Info shellJobInfo `json:"info"`
+		Info jobInfo `json:"info"`
 	}{info})
 }
 
@@ -96,52 +102,112 @@ func (runtime *promptRuntime) listJobs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, invalid)
 		return
 	}
-	items, err := runtime.listShellJobs(r.Context(), filter)
+	items, err := runtime.sessionJobs(r.Context(), filter)
 	switch {
 	case errors.Is(err, session.ErrNotFound):
 		writeSessionNotFound(w, filter.sessionID)
 	case err != nil:
 		writeUnexpected(w, r, err)
 	default:
-		writeJSON(w, http.StatusOK, dataResponse[[]shellJobInfo]{items})
+		writeJSON(w, http.StatusOK, dataResponse[[]jobInfo]{items})
 	}
 }
 
-func (runtime *promptRuntime) listShellJobs(ctx context.Context, filter jobFilter) ([]shellJobInfo, error) {
+func subagentJobInfo(job session.V2SubagentJob) jobInfo {
+	info := jobInfo{
+		Kind: "subagent", ID: job.ChildID, SessionID: job.ParentID, ChildSessionID: job.ChildID,
+		Title: job.Description, Agent: &job.Agent, Description: &job.Description, Status: "running",
+		Time: v2shell.Times{Started: job.Started},
+	}
+	if job.CancelledAt != nil {
+		info.Status, info.Time.Completed = "cancelled", job.CancelledAt
+	}
+	return info
+}
+
+func (runtime *promptRuntime) sessionJobs(ctx context.Context, filter jobFilter) ([]jobInfo, error) {
 	defer runtime.writer.lockMutations()()
+	return runtime.sessionJobsLocked(ctx, filter)
+}
+
+func (runtime *promptRuntime) sessionJobsLocked(ctx context.Context, filter jobFilter) ([]jobInfo, error) {
 	if filter.sessionID != "" {
 		if _, err := runtime.writer.sessions.GetV2(ctx, filter.sessionID); err != nil {
 			return nil, err
 		}
 	}
-	items := []shellJobInfo{}
-	if filter.kind != "" && filter.kind != "shell" {
-		return items, nil
-	}
+	items := []jobInfo{}
 	parents := make(map[string]string)
-	for _, job := range runtime.shellJobs {
-		if !job.backgrounded {
-			continue
-		}
-		info := job.info()
+	collect := func(info jobInfo) error {
 		if filter.status != "" && info.Status != filter.status {
-			continue
+			return nil
 		}
 		if filter.sessionID != "" && filter.sessionID != info.SessionID {
 			if !filter.descendants {
-				continue
+				return nil
 			}
 			within, err := runtime.jobSessionDescends(ctx, info.SessionID, filter.sessionID, parents)
-			if err != nil {
-				return nil, err
-			}
-			if !within {
-				continue
+			if err != nil || !within {
+				return err
 			}
 		}
 		items = append(items, info)
+		return nil
 	}
-	slices.SortFunc(items, func(a, b shellJobInfo) int {
+	if filter.kind == "" || filter.kind == "shell" {
+		for _, job := range runtime.shellJobs {
+			if job.backgrounded {
+				if err := collect(job.info()); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	if filter.kind == "" || filter.kind == "subagent" {
+		jobs, err := runtime.writer.sessions.ListV2SubagentJobs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, job := range jobs {
+			if err := collect(subagentJobInfo(job)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if tools := runtime.tools; tools != nil && tools.videos != nil && (filter.kind == "" || filter.kind == "video") {
+		jobs, err := tools.videos.sessionJobs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, job := range jobs {
+			if err := collect(job); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if tools := runtime.tools; tools != nil && tools.images != nil && (filter.kind == "" || filter.kind == "image") {
+		jobs, err := tools.images.jobs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, job := range jobs {
+			if err := collect(job.info); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if runtime.codeModeJobs != nil && (filter.kind == "" || filter.kind == "codemode") {
+		jobs, err := runtime.codeModeJobs.list(ctx, "backgrounded = 1")
+		if err != nil {
+			return nil, err
+		}
+		for _, job := range jobs {
+			if err := collect(job.info); err != nil {
+				return nil, err
+			}
+		}
+	}
+	slices.SortStableFunc(items, func(a, b jobInfo) int {
 		return cmp.Or(cmp.Compare(a.Time.Started, b.Time.Started), cmp.Compare(a.ID, b.ID))
 	})
 	return items, nil
@@ -193,5 +259,45 @@ func (runtime *promptRuntime) cancelJob(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
+	if validSessionID(id) {
+		tracked, err := runtime.markSubagentCancelled(r.Context(), id)
+		if err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+		if tracked && !runtime.stopPrompt(id, false, true) {
+			runtime.wake(id)
+		}
+	}
+
+	if runtime.tools != nil && runtime.tools.videos != nil && videoID.MatchString(id) {
+		if err := runtime.tools.videos.cancelSessionVideo(r.Context(), id); err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+	}
+	if runtime.tools != nil && runtime.tools.images != nil && strings.HasPrefix(id, "image_") {
+		if err := runtime.tools.images.cancel(r.Context(), id); err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+	}
+	if runtime.codeModeJobs != nil && strings.HasPrefix(id, "cm_") {
+		if err := runtime.codeModeJobs.cancel(r.Context(), id); err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+	}
+
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// markSubagentCancelled persists the stop before publishing it or interrupting the worker.
+func (runtime *promptRuntime) markSubagentCancelled(ctx context.Context, childID string) (bool, error) {
+	job, err := runtime.writer.sessions.CancelV2SubagentJob(ctx, childID, time.Now().UnixMilli())
+	if err != nil || job == nil {
+		return false, err
+	}
+	runtime.publishJob(subagentJobInfo(*job), "")
+	return true, nil
 }

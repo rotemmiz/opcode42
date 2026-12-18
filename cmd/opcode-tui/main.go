@@ -64,14 +64,13 @@ func main() {
 		URL: urlVal, Directory: *dir, SessionID: *session,
 		Continue: *cont, Fork: *fork, Prompt: *prompt, Agent: *agent,
 		AutoPermissions: *auto || *yolo || *skipPerms,
-		Username:        *username, Password: *password,
-		Provider: *provider, Model: *modelID,
-		Theme:         *themeFlag,
-		NoDiscover:    *noDiscover,
-		NoAnim:        *noAnim,
-		Sixel:         *sixel,
-		NoOSC52:       *noOSC52,
-		TUIConfigPath: os.Getenv("OPENCODE_TUI_CONFIG"),
+		Password:        *password,
+		Provider:        *provider, Model: *modelID,
+		Theme:      *themeFlag,
+		NoDiscover: *noDiscover,
+		NoAnim:     *noAnim,
+		Sixel:      *sixel,
+		NoOSC52:    *noOSC52,
 	}).Restore()
 
 	final, err := tea.NewProgram(model).Run()

@@ -26,7 +26,7 @@ func (routes catalogRoutes) commands(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	commands, err := loadV2Commands(directory)
+	commands, err := loadV2Commands(directory, routes.config.v2Loader())
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return
@@ -67,8 +67,8 @@ func (routes catalogRoutes) commands(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, scopedCatalog{location, items})
 }
 
-func loadV2Commands(directory string) ([]v2Command, error) {
-	documents, err := config.LoadV2Documents(directory)
+func loadV2Commands(directory string, loader config.V2Loader) ([]v2Command, error) {
+	documents, err := loader.Documents(directory)
 	if err != nil {
 		return nil, err
 	}

@@ -4,11 +4,29 @@ package ptyhelper
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestRegistrationChecksDirectoryAfterPublication(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.Chmod(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRegistration(directory); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unpublished registration should still be pending: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "service.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readRegistration(directory); err == nil || !strings.Contains(err.Error(), "not private") {
+		t.Fatalf("published registration in a non-private directory was not rejected: %v", err)
+	}
+}
 
 func TestPinnedHelperOwnership(t *testing.T) {
 	binary := os.Getenv("OPCODE42_TEST_PTY_HELPER")

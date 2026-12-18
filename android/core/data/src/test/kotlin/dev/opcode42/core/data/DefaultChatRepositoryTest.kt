@@ -16,10 +16,13 @@ import dev.opcode42.core.sdk.BaseUrlProvider
 import dev.opcode42.core.sdk.HttpTransport
 import dev.opcode42.core.sdk.Opcode42Client
 import dev.opcode42.core.store.AppStore
+import dev.opcode42.core.store.ConnectionState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -59,6 +62,22 @@ class DefaultChatRepositoryTest {
     }
 
     @After fun tearDown() { server.shutdown() }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun observesReconnectWhenTheConnectingStateIsConflated() = runTest {
+        store.dispatch(AppEvent.ServerConnected)
+        val states = mutableListOf<ConnectionState>()
+        backgroundScope.launch { repo.connectionState.collect { states += it } }
+        runCurrent()
+        assertEquals(1, states.size)
+
+        store.dispatch(AppEvent.ServerConnecting)
+        store.dispatch(AppEvent.ServerConnected)
+        runCurrent()
+
+        assertEquals(2, states.size)
+        assertTrue(states.all { it is ConnectionState.Connected })
+    }
 
     @Test fun send_keepsOptimisticBubbleUntilTheAdmittedItemAppearsInHistory() = runBlocking {
         server.enqueue(json("""{"data":{"id":"msg_1","sessionID":"ses1","time":{"created":1},"type":"user","payload":{"text":"hello"},"delivery":"steer"}}"""))

@@ -3,6 +3,7 @@ package serverv2
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"image"
@@ -16,6 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/rotemmiz/opcode42/internal/media"
 )
 
 const maxPromptFileBytes = 20 << 20
@@ -34,7 +37,7 @@ func invalidPromptField(field, message string) *promptFieldError {
 func (inbox promptInbox) preparePayload(ctx context.Context, directory string, payload map[string]any) *promptFieldError {
 	if files, ok := payload["files"].([]any); ok {
 		for index, file := range files {
-			prepared, invalid := preparePromptFile(file.(map[string]any))
+			prepared, invalid := inbox.preparePromptFile(ctx, file.(map[string]any))
 			if invalid != nil {
 				return invalid
 			}
@@ -51,7 +54,7 @@ func (inbox promptInbox) preparePayload(ctx context.Context, directory string, p
 	return nil
 }
 
-func preparePromptFile(file map[string]any) (map[string]any, *promptFieldError) {
+func (inbox promptInbox) preparePromptFile(ctx context.Context, file map[string]any) (map[string]any, *promptFieldError) {
 	raw := file["uri"].(string)
 	uri, err := url.Parse(raw)
 	if err != nil {
@@ -73,20 +76,26 @@ func preparePromptFile(file map[string]any) (map[string]any, *promptFieldError) 
 			return nil, invalidPromptField("files", "Unable to read attachment: "+raw)
 		}
 		source = map[string]string{"type": "uri", "uri": raw}
+	case "media":
+		hash := strings.TrimPrefix(raw, media.SessionURI)
+		if !media.ValidSessionHash(hash) {
+			return nil, invalidPromptField("files", "Unsupported attachment URI: "+raw)
+		}
+		blob, err := inbox.writer.sessions.ReadMediaV2(ctx, hash, true)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, invalidPromptField("files", "Attachment is no longer stored: "+raw)
+		}
+		if err != nil {
+			return nil, invalidPromptField("files", "Unable to read attachment: "+raw)
+		}
+		data, mediaType = blob.Data, blob.MIME
+		source = map[string]string{"type": "inline"}
 	default:
 		return nil, invalidPromptField("files", "Unsupported attachment URI: "+raw)
 	}
-	if len(data) > maxPromptFileBytes {
-		return nil, invalidPromptField("files", "Unable to read attachment: "+raw)
-	}
-	switch mediaType {
-	case "image/gif", "image/jpeg", "image/png":
-		if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
-			name, _ := file["name"].(string)
-			if name == "" {
-				name = "image"
-			}
-			return nil, invalidPromptField("files", "Image could not be decoded: "+name)
+	if uri.Scheme != "media" {
+		if invalid := validatePromptFile(file, raw, mediaType, data); invalid != nil {
+			return nil, invalid
 		}
 	}
 	attachment := map[string]any{"data": base64.StdEncoding.EncodeToString(data), "mime": mediaType, "source": source}
@@ -99,6 +108,23 @@ func preparePromptFile(file map[string]any) (map[string]any, *promptFieldError) 
 		}
 	}
 	return attachment, nil
+}
+
+func validatePromptFile(file map[string]any, raw, mediaType string, data []byte) *promptFieldError {
+	if len(data) > maxPromptFileBytes {
+		return invalidPromptField("files", "Unable to read attachment: "+raw)
+	}
+	switch mediaType {
+	case "image/gif", "image/jpeg", "image/png":
+		if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
+			name, _ := file["name"].(string)
+			if name == "" {
+				name = "image"
+			}
+			return invalidPromptField("files", "Image could not be decoded: "+name)
+		}
+	}
+	return nil
 }
 
 func decodePromptDataURI(raw string) ([]byte, string, error) {

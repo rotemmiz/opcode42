@@ -13,6 +13,8 @@ type Prefix string
 
 // Prefixes for each entity. Keep in sync with opencode id/id.ts:3-14.
 const (
+	Blob       Prefix = "blob"
+	Video      Prefix = "video"
 	Job        Prefix = "job"
 	Event      Prefix = "evt"
 	Session    Prefix = "ses"

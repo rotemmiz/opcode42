@@ -24,13 +24,13 @@ func TestBuildRequestEncodesPDFAndImage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := New(Options{EncodePDF: tc.encodePDF})
-			wire, err := json.Marshal(client.buildRequest(req).Messages[0].Content)
+			wire, err := json.Marshal(client.buildRequest(req).Messages[0])
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := `[` + tc.wantPDF + `,{"type":"image_url","image_url":{"url":"` + image + `"}}]`
+			want := `{"role":"user","content":[` + tc.wantPDF + `,{"type":"image_url","image_url":{"url":"` + image + `"}}]}`
 			if string(wire) != want {
-				t.Fatalf("content = %s, want %s", wire, want)
+				t.Fatalf("message = %s, want %s", wire, want)
 			}
 		})
 	}

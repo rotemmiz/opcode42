@@ -91,7 +91,7 @@ func (runtime *nativeMCP) scope(directory string) (*mcpLocation, error) {
 	if location != nil {
 		documents = config.EntryDocuments(*location.entries.Load())
 	} else {
-		documents, err = config.LoadV2Documents(directory)
+		documents, err = runtime.config.v2Loader().Documents(directory)
 		if err != nil {
 			return nil, err
 		}
@@ -194,6 +194,9 @@ func mcpSkillFlag(documents []map[string]any) bool {
 func scopedMCPServer(server mcp.Server, entry, defaults map[string]any, directory string) mcp.Server {
 	server.NativeV2 = true
 	server.Protocol, _ = entry["protocol"].(string)
+	if enabled, ok := entry["codemode"].(bool); ok {
+		server.CodeModeDisabled = !enabled
+	}
 	if disabled, ok := entry["disabled"].(bool); ok {
 		server.Enabled = new(!disabled)
 	}
@@ -209,6 +212,7 @@ func scopedMCPServer(server mcp.Server, entry, defaults map[string]any, director
 		maps.Copy(timeout, overrides)
 	}
 	server.Timeout = mcpConfigTimeout(timeout["startup"])
+	server.CatalogTimeout = mcpConfigTimeout(timeout["catalog"])
 	server.ExecutionTimeout = mcpConfigTimeout(timeout["execution"])
 	return server
 }
@@ -326,6 +330,17 @@ func (runtime *nativeMCP) detach(directory string) *mcpLocation {
 	}
 	runtime.mu.Unlock()
 	return scope
+}
+
+// trackWork admits work before location eviction or daemon shutdown starts waiting.
+func (runtime *nativeMCP) trackWork(directory string, scope *mcpLocation) bool {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if runtime.closed || runtime.scopes[directory] != scope {
+		return false
+	}
+	scope.work.Add(1)
+	return true
 }
 
 func (scope *mcpLocation) close() {

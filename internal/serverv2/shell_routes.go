@@ -18,7 +18,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/pty"
 	"github.com/rotemmiz/opcode42/internal/v2shell"
 )
@@ -28,6 +27,7 @@ const defaultShellOutputLimit = 65536
 var shellDecimal = regexp.MustCompile(`^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[Ee][+-]?\d+)?$`)
 
 type shellRoutes struct {
+	config  *configRoutes
 	manager *v2shell.Manager
 	events  *eventFeed
 	cwd     string
@@ -62,7 +62,7 @@ func (routes shellRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	directory := location.Directory
-	cfg, err := config.LoadV2(resolveLocationPath(routes.cwd, directory))
+	cfg, err := routes.config.v2Loader().Load(resolveLocationPath(routes.cwd, directory))
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return

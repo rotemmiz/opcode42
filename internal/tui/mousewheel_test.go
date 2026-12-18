@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 // wheelUp / wheelDown build a MouseWheelMsg with the given button, matching the
@@ -56,7 +58,7 @@ func TestMouseWheel_ScrollsStream(t *testing.T) {
 
 // TestMouseWheel_IgnoredUnderModal pins Plan 18 §A2's overlay guard: when an
 // overlay owns the view, the wheel must NOT touch m.scroll. The guard has 5
-// disjuncts (PTY, diff, modal, pending permission, pending question); each
+// cases (PTY, diff, modal, pending permission, pending form); each
 // is covered by a case. Same guard expression as the key handlers.
 func TestMouseWheel_IgnoredUnderModal(t *testing.T) {
 	cases := []struct {
@@ -69,8 +71,8 @@ func TestMouseWheel_IgnoredUnderModal(t *testing.T) {
 		{"pending permission", func(m *Model) {
 			m.store.permissions = []Permission{{ID: "p1", SessionID: "ses_1", Permission: "bash"}}
 		}},
-		{"pending question", func(m *Model) {
-			m.store.questions = []Question{{ID: "q1", SessionID: "ses_1"}}
+		{"pending form", func(m *Model) {
+			m.nativeForms = []openv2.Form{{ID: "form_1", SessionID: "ses_1"}}
 		}},
 	}
 	for _, tc := range cases {
@@ -81,8 +83,8 @@ func TestMouseWheel_IgnoredUnderModal(t *testing.T) {
 			if tc.name == "pending permission" && m.pendingPermission() == nil {
 				t.Fatalf("setup failed: pendingPermission() nil")
 			}
-			if tc.name == "pending question" && m.pendingQuestion() == nil {
-				t.Fatalf("setup failed: pendingQuestion() nil")
+			if tc.name == "pending form" && m.pendingNativeForm() == nil {
+				t.Fatalf("setup failed: pendingNativeForm() nil")
 			}
 			next, _ := m.Update(wheelUp())
 			m = next.(Model)

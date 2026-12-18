@@ -11,6 +11,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+// New builds an unbound model for local UI fixtures.
+func New(cfg Config) Model {
+	return newModel(cfg, false)
+}
+
 func step(t *testing.T, m Model, msg tea.Msg) (Model, tea.Cmd) {
 	t.Helper()
 	next, cmd := m.Update(msg)
@@ -25,9 +30,7 @@ func step(t *testing.T, m Model, msg tea.Msg) (Model, tea.Cmd) {
 	return m2, cmd
 }
 
-// openSes binds the model to a root session id so pendingPermission /
-// pendingQuestion scope matches (plan 08f H18). Most unit tests use
-// ses_1 — the default sessionID in permEvent/questionEvent helpers.
+// openSes binds the model to a root session so the decision scope matches.
 func openSes(m Model, id string) Model {
 	m.cfg.SessionID = id
 	m.screen = ScreenSession

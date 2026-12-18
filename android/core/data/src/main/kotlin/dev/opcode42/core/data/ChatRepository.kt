@@ -312,7 +312,7 @@ class DefaultChatRepository @Inject constructor(
                     client.v2.sessionStatus(target, sessionId).also { idle = it.status == "idle" }
                 }
             }
-            if (idle && store.state.value.connectionState != ConnectionState.Connected) {
+            if (idle && store.state.value.connectionState !is ConnectionState.Connected) {
                 resultOf { readHistory(target, sessionId, older = false) }
             }
         }

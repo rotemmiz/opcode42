@@ -32,7 +32,11 @@ func triggerSessionHook[T any](ctx context.Context, hooks sessionHooks, method s
 		if _, ok := plugin.Methods()[method]; !ok {
 			continue
 		}
-		wire, err = plugin.Call(ctx, method, wire)
+		if method == pluginbridge.V2PromptHook {
+			wire, err = plugin.CallPromptHook(ctx, wire)
+		} else {
+			wire, err = plugin.Call(ctx, method, wire)
+		}
 		if err != nil {
 			return event, fmt.Errorf("%s: %w", method, err)
 		}

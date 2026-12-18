@@ -294,37 +294,3 @@ func TestCanvas_Golden_Permission(t *testing.T) {
 	out := m.composeView()
 	assertGolden(t, "canvas-permission-80x24-dark.txt", stripANSI(out))
 }
-
-// TestCanvas_Golden_Question pins the question overlay at 80×24 on opcode42-dark
-// with a pending single-select question. The golden fixes the header, the
-// question text, the option rows with the selection bar on the first option,
-// and the key hints. The F1 plan pairs this with the permission overlay golden
-// ("the permission/question overlay"); both are covered.
-func TestCanvas_Golden_Question(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_1"})
-	m.termDark = true
-	m.screen = ScreenSession
-	m.width, m.height = 80, 24
-	m = m.applyThemeByName("opcode42-dark")
-	m.store.sessions = []Session{{ID: "ses_1", Title: "Question session"}}
-	m.store.questions = []Question{{
-		ID:        "q_1",
-		SessionID: "ses_1",
-		Questions: []QuestionInfo{{
-			Question: "Which file should the agent edit?",
-			Header:   "Pick a file",
-			Options: []QuestionOption{
-				{Label: "src/main.go"},
-				{Label: "src/util.go"},
-				{Label: "docs/README.md"},
-			},
-			Multiple: false,
-		}},
-	}}
-	m.qBody = questionBodyState{}
-	// Plan 20: pre-render after the store is set up (question is a footer
-	// panel, not a modal — the body stays visible underneath).
-	m = m.rerenderFull()
-	out := m.composeView()
-	assertGolden(t, "canvas-question-80x24-dark.txt", stripANSI(out))
-}

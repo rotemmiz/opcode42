@@ -16,7 +16,7 @@ from capture_v2_persistent_restart import process, require, until, vanished
 from released_process_fixture import isolated_environment
 from v2_bootstrap_fixture import PASSWORD, USER, initialize_repository, server
 from v2_daemon import select_daemon
-from v2_codex_fixture import exercise_codex
+from v2_codex_fixture import exercise_codex, exercise_codex_browser
 from v2_instruction_fixture import provider
 from v2_integration_oauth_fixture import exercise_oauth
 from v2_integration_refresh_fixture import exercise_refresh
@@ -345,6 +345,9 @@ def main():
             codex_state = state / "codex"
             codex_state.mkdir()
             checks.update(exercise_codex(daemon, codex_state, request))
+            browser_state = state / "codex-browser"
+            browser_state.mkdir()
+            checks.update(exercise_codex_browser(daemon, browser_state, request, ready))
             if args.plugin_host:
                 command_state = state / "command"
                 command_state.mkdir()

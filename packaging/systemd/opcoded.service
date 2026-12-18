@@ -1,15 +1,19 @@
 # Opcode42 daemon systemd unit (plan 13 §"systemd unit (Linux)").
 #
-# Install opcoded and opencode-pty from the unpacked release into /usr/local/bin.
+# Extract the release into its own directory. Set ExecStart to the full path
+# to opcoded in that directory, with the bundled runtime files beside it.
 # Then install the service:
 #   sudo cp packaging/systemd/opcoded.service /etc/systemd/system/opcoded.service
 #   sudo useradd --system --no-create-home --shell /usr/sbin/nologin opcode42
 #   sudo install -d -o opcode42 -g opcode42 /var/lib/opcode42
 #   sudo install -d /etc/opcode42
-#   # Write a strong password (0600); the daemon reads OPENCODE_SERVER_PASSWORD.
-#   sudo sh -c 'umask 077; printf "OPENCODE_SERVER_PASSWORD=%s\n" "$(openssl rand -base64 24)" > /etc/opcode42/env'
+#   # Write a strong password (0600); the daemon reads OPENCODE_PASSWORD.
+#   sudo sh -c 'umask 077; printf "OPENCODE_PASSWORD=%s\n" "$(openssl rand -base64 24)" > /etc/opcode42/env'
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now opcoded
+#
+# For writable projects outside /home, grant the opcode42 user access and
+# add the project directories to ReadWritePaths in a systemd drop-in.
 [Unit]
 Description=Opcode42 AI coding daemon
 After=network-online.target
@@ -19,7 +23,7 @@ Wants=network-online.target
 Type=simple
 User=opcode42
 Group=opcode42
-# Loopback by default; a non-loopback --host requires OPENCODE_SERVER_PASSWORD or
+# Loopback by default; a non-loopback --host requires OPENCODE_PASSWORD or
 # the daemon refuses to start (plan 13 §Defaults).
 ExecStart=/usr/local/bin/opcoded --host 127.0.0.1 --port 4096
 Restart=on-failure
@@ -27,6 +31,8 @@ RestartSec=5s
 
 # Credentials and runtime data.
 EnvironmentFile=-/etc/opcode42/env
+# Keep per-user configuration and caches in the writable service directory.
+Environment=HOME=/var/lib/opcode42
 Environment=OPCODE_DB=/var/lib/opcode42/opcode42.db
 
 # Hardening.

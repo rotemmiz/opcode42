@@ -9,9 +9,6 @@ import (
 )
 
 func (m Model) requestDiff(source diffSource, from string) tea.Cmd {
-	if !m.nativeMode {
-		return loadDiffCmd(m.ctx, m.client, m.cfg.SessionID, m.diffDirectory(), source, m.diff.gen)
-	}
 	if m.native == nil {
 		return nil
 	}
@@ -24,11 +21,7 @@ func (m Model) requestDiff(source diffSource, from string) tea.Cmd {
 		} else {
 			files, err = m.native.SessionDiff(m.ctx, m.cfg.SessionID, from)
 		}
-		result := make([]SnapshotFileDiff, 0, len(files))
-		for _, f := range files {
-			result = append(result, SnapshotFileDiff{File: f.File, Patch: f.Patch, Status: f.Status, Additions: f.Additions, Deletions: f.Deletions})
-		}
-		return m.ownNativeRoute(diffLoadedMsg{gen: m.diff.gen, files: result, err: err})
+		return m.ownNativeRoute(diffLoadedMsg{gen: m.diff.gen, files: files, err: err})
 	}
 }
 
@@ -55,12 +48,6 @@ type nativeRevertMsg struct {
 }
 
 func (m Model) requestRevert(action nativeRevertAction, message string) tea.Cmd {
-	if !m.nativeMode {
-		if action == clearNativeRevert {
-			return unrevertCmd(m.ctx, m.client, m.cfg.SessionID)
-		}
-		return revertCmd(m.ctx, m.client, m.cfg.SessionID, message)
-	}
 	if m.native == nil || m.cfg.SessionID == "" {
 		return nil
 	}
@@ -98,7 +85,7 @@ func (m Model) nativeRevertResult(msg nativeRevertMsg) (tea.Model, tea.Cmd) {
 		m = m.rememberNativeRevert(msg.session, "")
 		m.status = "staged revert committed"
 		m = m.resetNativeHistoryAfterRevert(msg.session)
-		return m.rerenderFull(), m.readSessionHistory(msg.session)
+		return m.rerenderFull(), m.loadNativeHistory(msg.session, "")
 	}
 	return m.rerenderFull(), nil
 }
@@ -131,7 +118,7 @@ func (m Model) nativeRevertFrame(event openv2.Event) (Model, tea.Cmd) {
 			return m, nil
 		}
 		m = m.resetNativeHistoryAfterRevert(data.SessionID)
-		return m.rerenderFull(), m.readSessionHistory(data.SessionID)
+		return m.rerenderFull(), m.loadNativeHistory(data.SessionID, "")
 	}
 	return m.rerenderFull(), nil
 }

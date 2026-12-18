@@ -2161,6 +2161,1168 @@
       "additionalProperties": false,
       "$comment": "prompt"
     },
+    "generateText": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Model.Ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "additionalProperties": false,
+      "$comment": "prompt,model"
+    },
+    "generateDecisions": {
+      "$ref": "#/$defs/Generate.DecisionRequest"
+    },
+    "Generate.DecisionRequest": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/Model.Ref"
+        },
+        "input": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Generate.DecisionPart"
+          }
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Generate.DecisionQuestion"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "model",
+        "input",
+        "questions"
+      ],
+      "additionalProperties": false,
+      "$comment": "model,input,questions"
+    },
+    "Generate.DecisionPart": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Generate.DecisionTextPart"
+        },
+        {
+          "$ref": "#/$defs/Generate.DecisionJsonPart"
+        },
+        {
+          "$ref": "#/$defs/Generate.DecisionFilePart"
+        }
+      ]
+    },
+    "Generate.DecisionTextPart": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "text"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,text"
+    },
+    "Generate.DecisionJsonPart": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "json"
+          ]
+        },
+        "value": {}
+      },
+      "required": [
+        "type",
+        "value"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,value"
+    },
+    "Generate.DecisionFilePart": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "file"
+          ]
+        },
+        "data": {
+          "$ref": "#/$defs/Prompt.Base64"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "data",
+        "mime"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,data,mime,name"
+    },
+    "Generate.DecisionQuestion": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Generate.PredicateQuestion"
+        },
+        {
+          "$ref": "#/$defs/Generate.ChoiceQuestion"
+        },
+        {
+          "$ref": "#/$defs/Generate.ScoreQuestion"
+        }
+      ]
+    },
+    "Generate.PredicateQuestion": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "predicate"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "criteria": {
+          "type": "object",
+          "properties": {
+            "true": {
+              "type": "string"
+            },
+            "false": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "$comment": "true,false"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "instructions"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,name,instructions,criteria"
+    },
+    "Generate.ChoiceQuestion": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "choice"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "$ref": "#/$defs/Generate.ChoiceValue"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "additionalProperties": false,
+            "$comment": "value,description"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "instructions",
+        "choices"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,name,instructions,choices"
+    },
+    "Generate.ChoiceValue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "Generate.ScoreQuestion": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "score"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "levels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label"
+            ],
+            "additionalProperties": false,
+            "$comment": "label,description"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "instructions",
+        "levels"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,name,instructions,levels"
+    },
+    "blobUpdate": {
+      "$ref": "#/$defs/Blob.UpdatePayload"
+    },
+    "Blob.UpdatePayload": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Blob.Metadata"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "name,metadata"
+    },
+    "Blob.Metadata": {
+      "type": "object"
+    },
+    "spaceWrite": {
+      "type": "object",
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Space.Change"
+          },
+          "minItems": 1,
+          "maxItems": 1024
+        }
+      },
+      "required": [
+        "changes"
+      ],
+      "additionalProperties": false,
+      "$comment": "changes"
+    },
+    "Space.Change": {
+      "type": "object",
+      "properties": {
+        "space": {
+          "$ref": "#/$defs/Space.Name"
+        },
+        "key": {
+          "$ref": "#/$defs/Space.Key"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Space.Value"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "space",
+        "key",
+        "value"
+      ],
+      "additionalProperties": false,
+      "$comment": "space,key,value"
+    },
+    "Space.Name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,128}$"
+    },
+    "Space.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "Space.Value": {
+      "type": "string"
+    },
+    "spaceSync": {
+      "type": "object",
+      "properties": {
+        "spaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "space": {
+                "$ref": "#/$defs/Space.Name"
+              },
+              "cursor": {
+                "$ref": "#/$defs/Space.Cursor_1"
+              }
+            },
+            "required": [
+              "space"
+            ],
+            "additionalProperties": false,
+            "$comment": "space,cursor"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "spaces"
+      ],
+      "additionalProperties": false,
+      "$comment": "spaces"
+    },
+    "Space.Cursor_1": {
+      "type": "string"
+    },
+    "spaceSubscribe": {
+      "type": "object",
+      "properties": {
+        "stream": {
+          "type": "string"
+        },
+        "spaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "space": {
+                "$ref": "#/$defs/Space.Name"
+              },
+              "cursor": {
+                "$ref": "#/$defs/Space.Cursor_1"
+              }
+            },
+            "required": [
+              "space",
+              "cursor"
+            ],
+            "additionalProperties": false,
+            "$comment": "space,cursor"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "stream",
+        "spaces"
+      ],
+      "additionalProperties": false,
+      "$comment": "stream,spaces"
+    },
+    "spaceUnsubscribe": {
+      "type": "object",
+      "properties": {
+        "stream": {
+          "type": "string"
+        },
+        "spaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Space.Name"
+          },
+          "minItems": 1,
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "stream",
+        "spaces"
+      ],
+      "additionalProperties": false,
+      "$comment": "stream,spaces"
+    },
+    "automationCreate": {
+      "$ref": "#/$defs/Automation.CreatePayload"
+    },
+    "Automation.CreatePayload": {
+      "type": "object",
+      "properties": {
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "trigger": {
+          "$ref": "#/$defs/Automation.Trigger"
+        },
+        "action": {
+          "$ref": "#/$defs/Automation.ActionInput"
+        },
+        "expires": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "trigger",
+        "action"
+      ],
+      "additionalProperties": false,
+      "$comment": "sessionID,directory,name,trigger,action,expires"
+    },
+    "Automation.Trigger": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Automation.Trigger.At"
+        },
+        {
+          "$ref": "#/$defs/Automation.Trigger.Every"
+        },
+        {
+          "$ref": "#/$defs/Automation.Trigger.Cron"
+        },
+        {
+          "$ref": "#/$defs/Automation.Trigger.Event"
+        }
+      ]
+    },
+    "Automation.Trigger.At": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "at"
+          ]
+        },
+        "at": {
+          "type": "string"
+        },
+        "tz": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "at"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,at,tz"
+    },
+    "Automation.Trigger.Every": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "every"
+          ]
+        },
+        "every": {
+          "$ref": "#/$defs/Automation.Duration"
+        },
+        "tz": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "every"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,every,tz"
+    },
+    "Automation.Duration": {
+      "type": "string"
+    },
+    "Automation.Trigger.Cron": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "cron"
+          ]
+        },
+        "cron": {
+          "type": "string"
+        },
+        "tz": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "cron"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,cron,tz"
+    },
+    "Automation.Trigger.Event": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "event"
+          ]
+        },
+        "server": {
+          "type": "string",
+          "minLength": 1
+        },
+        "event": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "server",
+        "event"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,server,event,args"
+    },
+    "Automation.ActionInput": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Automation.PromptActionInput"
+        },
+        {
+          "$ref": "#/$defs/Automation.CodeActionInput"
+        },
+        {
+          "$ref": "#/$defs/Automation.ShellActionInput"
+        }
+      ]
+    },
+    "Automation.PromptActionInput": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "prompt"
+          ]
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "to": {
+          "$ref": "#/$defs/Automation.Target"
+        }
+      },
+      "required": [
+        "type",
+        "prompt"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,prompt,to"
+    },
+    "Automation.Target": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "session": {
+              "$ref": "#/$defs/Session.ID"
+            },
+            "subagent": {
+              "not": {}
+            }
+          },
+          "required": [
+            "session"
+          ],
+          "additionalProperties": false,
+          "$comment": "session,subagent"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "subagent": {
+              "$ref": "#/$defs/Agent.ID"
+            },
+            "session": {
+              "not": {}
+            }
+          },
+          "required": [
+            "subagent"
+          ],
+          "additionalProperties": false,
+          "$comment": "subagent,session"
+        }
+      ]
+    },
+    "Automation.CodeActionInput": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "code"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {}
+      },
+      "required": [
+        "type",
+        "code"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,code,args"
+    },
+    "Automation.ShellActionInput": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "shell"
+          ]
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "command"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,command"
+    },
+    "machineAdd": {
+      "$ref": "#/$defs/Machine.AddPayload"
+    },
+    "Machine.AddPayload": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "reach": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Machine.Reach"
+          }
+        },
+        "replace": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "reach"
+      ],
+      "additionalProperties": false,
+      "$comment": "name,reach,replace"
+    },
+    "Machine.Reach": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "url"
+          ]
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "url"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,url"
+    },
+    "machineUpdate": {
+      "$ref": "#/$defs/Machine.UpdatePayload"
+    },
+    "Machine.UpdatePayload": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/Machine.UpdateMode"
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "version,mode"
+    },
+    "Machine.UpdateMode": {
+      "type": "string",
+      "enum": [
+        "drain",
+        "force"
+      ]
+    },
+    "wellKnownAdd": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false,
+      "$comment": "url"
+    },
+    "voiceSession": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transport": {
+          "$ref": "#/$defs/VoiceTransportInput"
+        }
+      },
+      "required": [
+        "model",
+        "transport"
+      ],
+      "additionalProperties": false,
+      "$comment": "model,session,transport"
+    },
+    "VoiceTransportInput": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VoiceWebRTCTransportInput"
+        },
+        {
+          "$ref": "#/$defs/VoiceWebSocketTransportInput"
+        }
+      ]
+    },
+    "VoiceWebRTCTransportInput": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "webrtc"
+          ]
+        },
+        "sdp": {
+          "type": "string"
+        },
+        "dcid": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "Infinity",
+                "-Infinity",
+                "NaN"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "sdp"
+      ],
+      "additionalProperties": false,
+      "$comment": "type,sdp,dcid"
+    },
+    "VoiceWebSocketTransportInput": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "websocket"
+          ]
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false,
+      "$comment": "type"
+    },
+    "webSearch": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "providerID": {
+          "$ref": "#/$defs/WebSearch.ID"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false,
+      "$comment": "query,providerID"
+    },
+    "WebSearch.ID": {
+      "type": "string"
+    },
+    "artifactCreate": {
+      "$ref": "#/$defs/Artifact.CreateInput"
+    },
+    "Artifact.CreateInput": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "entry": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        }
+      },
+      "required": [
+        "title",
+        "files"
+      ],
+      "additionalProperties": false,
+      "$comment": "title,files,entry,provider,sessionID"
+    },
+    "artifactUpdate": {
+      "$ref": "#/$defs/Artifact.UpdateInput"
+    },
+    "Artifact.UpdateInput": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "entry": {
+          "type": "string"
+        },
+        "sessionID": {
+          "$ref": "#/$defs/Session.ID"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "additionalProperties": false,
+      "$comment": "title,files,entry,sessionID"
+    },
+    "generateVideo": {
+      "$ref": "#/$defs/Generate.VideoRequest"
+    },
+    "Generate.VideoRequest": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/Model.Ref"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "start": {
+          "$ref": "#/$defs/Generate.ImageFile"
+        },
+        "end": {
+          "$ref": "#/$defs/Generate.ImageFile"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Generate.File"
+          }
+        },
+        "duration": {
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "exclusiveMinimum": 0
+        },
+        "aspect": {
+          "$ref": "#/$defs/Generate.VideoAspect"
+        },
+        "resolution": {
+          "$ref": "#/$defs/Generate.VideoResolution"
+        },
+        "sound": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "model",
+        "prompt"
+      ],
+      "additionalProperties": false,
+      "$comment": "model,prompt,start,end,references,duration,aspect,resolution,sound"
+    },
+    "Generate.ImageFile": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/Prompt.Base64"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data",
+        "mime"
+      ],
+      "additionalProperties": false,
+      "$comment": "data,mime,name"
+    },
+    "Generate.File": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/Prompt.Base64"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data",
+        "mime"
+      ],
+      "additionalProperties": false,
+      "$comment": "data,mime,name"
+    },
+    "Generate.VideoAspect": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Generate.ImageAspect"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "auto"
+          ]
+        }
+      ]
+    },
+    "Generate.ImageAspect": {
+      "type": "string",
+      "pattern": "^[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[Ee][+-]?\\d+)?:[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[Ee][+-]?\\d+)?$"
+    },
+    "Generate.VideoResolution": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "480p",
+            "720p",
+            "1080p",
+            "4k"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "generateImage": {
+      "$ref": "#/$defs/Generate.ImageRequest"
+    },
+    "Generate.ImageRequest": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/Model.Ref"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Generate.File"
+          }
+        },
+        "n": {
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "exclusiveMinimum": 0
+        },
+        "aspect": {
+          "$ref": "#/$defs/Generate.ImageAspect"
+        },
+        "resolution": {
+          "$ref": "#/$defs/Generate.ImageResolution"
+        }
+      },
+      "required": [
+        "model",
+        "prompt"
+      ],
+      "additionalProperties": false,
+      "$comment": "model,prompt,images,n,aspect,resolution"
+    },
+    "Generate.ImageResolution": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "1K",
+            "2K",
+            "4K"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "sessionMove": {
       "type": "object",
       "properties": {
@@ -3904,6 +5066,162 @@
       },
       "additionalProperties": false,
       "$comment": "code"
+    },
+    "pluginCheck": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "target"
+    },
+    "pluginUpdate": {
+      "type": "object",
+      "properties": {
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "targets"
+      ],
+      "additionalProperties": false,
+      "$comment": "targets"
+    },
+    "pushRegister": {
+      "$ref": "#/$defs/Push.Register"
+    },
+    "Push.Register": {
+      "type": "object",
+      "properties": {
+        "callbackURL": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publicKey": {
+          "type": "string"
+        },
+        "platform": {
+          "$ref": "#/$defs/Push.Platform"
+        },
+        "name": {
+          "type": "string"
+        },
+        "settings": {
+          "$ref": "#/$defs/Push.DeviceSettings"
+        }
+      },
+      "required": [
+        "callbackURL",
+        "expiresAt",
+        "publicKey",
+        "platform",
+        "name"
+      ],
+      "additionalProperties": false,
+      "$comment": "callbackURL,expiresAt,publicKey,platform,name,settings"
+    },
+    "Push.Platform": {
+      "type": "string",
+      "enum": [
+        "android",
+        "ios"
+      ]
+    },
+    "Push.DeviceSettings": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "$ref": "#/$defs/Push.Level"
+        }
+      },
+      "required": [
+        "default"
+      ],
+      "additionalProperties": false,
+      "$comment": "default"
+    },
+    "Push.Level": {
+      "type": "string",
+      "enum": [
+        "all",
+        "attention",
+        "none"
+      ]
+    },
+    "pushDeviceUpdate": {
+      "$ref": "#/$defs/Push.DevicePatch"
+    },
+    "Push.DevicePatch": {
+      "type": "object",
+      "properties": {
+        "paused": {
+          "type": "boolean"
+        },
+        "settings": {
+          "$ref": "#/$defs/Push.DeviceSettings"
+        }
+      },
+      "additionalProperties": false,
+      "$comment": "paused,settings"
+    },
+    "pushBell": {
+      "$ref": "#/$defs/Push.Bell"
+    },
+    "Push.Bell": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/Push.Level"
+        },
+        "until": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "level"
+      ],
+      "additionalProperties": false,
+      "$comment": "level,until"
+    },
+    "pushSettings": {
+      "$ref": "#/$defs/Push.Settings"
+    },
+    "Push.Settings": {
+      "type": "object",
+      "properties": {
+        "paused": {
+          "type": "boolean"
+        },
+        "until": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "paused"
+      ],
+      "additionalProperties": false,
+      "$comment": "paused,until"
     }
   }
 }

@@ -30,15 +30,17 @@ func TestResolveConfiguredProviderStreamsWithoutCatalog(t *testing.T) {
 			t.Errorf("model flavor = %q", got)
 		}
 		var body struct {
-			Model    string  `json:"model"`
-			Stream   bool    `json:"stream"`
-			TopP     float64 `json:"top_p"`
-			Messages []struct{ Role, Content string }
+			Model               string  `json:"model"`
+			Stream              bool    `json:"stream"`
+			TopP                float64 `json:"top_p"`
+			MaxCompletionTokens int     `json:"max_completion_tokens"`
+			MaxTokens           *int    `json:"max_tokens"`
+			Messages            []struct{ Role, Content string }
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if body.Model != "wire-scripted" || !body.Stream || body.TopP != 0.5 || len(body.Messages) != 2 ||
+		if body.Model != "wire-scripted" || !body.Stream || body.TopP != 0.5 || body.MaxCompletionTokens != 4096 || body.MaxTokens != nil || len(body.Messages) != 2 ||
 			body.Messages[0].Role != "system" || body.Messages[0].Content != "Keep replies short." ||
 			body.Messages[1].Role != "user" || body.Messages[1].Content != "Hello λ" {
 			t.Errorf("unexpected provider body %+v", body)
@@ -61,7 +63,10 @@ func TestResolveConfiguredProviderStreamsWithoutCatalog(t *testing.T) {
 				"modelID":"wire-scripted",
 				"capabilities":{"tools":true,"input":["text","image"]},
 				"limit":{"output":4096},
-				"variants":[{"id":"fast","headers":{"X-Model-Flavor":"fast"},"body":{"top_p":0.5}}]
+				"variants":[
+					{"id":"default","body":{"top_p":0.25}},
+					{"id":"fast","headers":{"X-Model-Flavor":"fast"},"body":{"top_p":0.5}}
+				]
 			}}
 		}}
 	}`, baseURL))
@@ -74,6 +79,10 @@ func TestResolveConfiguredProviderStreamsWithoutCatalog(t *testing.T) {
 		selection.Variant != "fast" || selection.WireModelID != "wire-scripted" || selection.Model.Limit.Output != 4096 {
 		t.Fatalf("unexpected selection %+v", selection)
 	}
+	base, err := resolver.Resolve(t.Context(), dir, "", "fixture", "scripted", "default")
+	if err != nil || base.Variant != "default" || base.TopP != nil {
+		t.Fatalf("base model applied a variant override: %+v, %v", base, err)
+	}
 	if capability := selection.Provider.Capability(); !capability.ToolCalls || !capability.Vision || !capability.Streaming {
 		t.Fatalf("unexpected capabilities %+v", capability)
 	}
@@ -84,7 +93,8 @@ func TestResolveConfiguredProviderStreamsWithoutCatalog(t *testing.T) {
 	client.HTTPClient = &http.Client{Transport: provider}
 	stream, err := selection.Provider.Stream(t.Context(), &llm.Request{
 		Model: selection.WireModelID, SystemPrompts: selection.SystemPrompts, TopP: selection.TopP,
-		Messages: []llm.ModelMessage{{Role: llm.RoleUser, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "Hello λ"}}}},
+		MaxOutputTokens: selection.Model.Limit.Output,
+		Messages:        []llm.ModelMessage{{Role: llm.RoleUser, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "Hello λ"}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +111,28 @@ func TestResolveConfiguredProviderStreamsWithoutCatalog(t *testing.T) {
 	}
 	if reply != "scripted reply" || final.Reason != "stop" || final.Usage == nil || final.Usage.Input != 100 || final.Usage.Output != 8 {
 		t.Fatalf("reply = %q, final event = %+v", reply, final)
+	}
+}
+
+func TestCompatibleCompletionLimit(t *testing.T) {
+	legacy := map[string]any{"compatibility": map[string]any{"maxTokensField": "max_tokens"}}
+	modern := map[string]any{"compatibility": map[string]any{"maxTokensField": "max_completion_tokens"}}
+	for _, tt := range []struct {
+		name, providerID, baseURL string
+		provider, model           map[string]any
+		want                      bool
+	}{
+		{name: "default", providerID: "fixture", want: true},
+		{name: "legacy provider", providerID: "DEEPSEEK"},
+		{name: "legacy endpoint", providerID: "alias", baseURL: "https://integrate.api.nvidia.com/v1"},
+		{name: "provider override", providerID: "fixture", provider: legacy},
+		{name: "model override", providerID: "deepseek", provider: legacy, model: modern, want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := compatibleCompletionLimit(tt.providerID, tt.baseURL, tt.provider, tt.model); got != tt.want {
+				t.Errorf("use max_completion_tokens = %t, want %t", got, tt.want)
+			}
+		})
 	}
 }
 

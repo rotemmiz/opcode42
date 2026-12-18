@@ -71,9 +71,11 @@ func (provider permissionShellProvider) Stream(_ context.Context, request *llm.R
 		if result.ToolCallID != call || result.IsError == provider.permitted {
 			return nil, errors.New("model received the wrong shell result")
 		}
-		want := "Do not run this command"
+		want := `{"error":{"type":"tool.execution","message":"Do not run this command"},"content":[]}`
 		if provider.permitted {
 			want = "shell output\n"
+		} else if result.TranscriptOutput == nil || *result.TranscriptOutput != "Do not run this command" {
+			return nil, errors.New("transcript did not retain the shell rejection message")
 		}
 		if result.Output != want {
 			return nil, errors.New("model received the wrong output")

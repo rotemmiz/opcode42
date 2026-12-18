@@ -69,9 +69,10 @@ type ContentPart struct {
 	Input      map[string]any `json:"input,omitempty"`
 
 	// ContentToolResult
-	Output           string  `json:"output,omitempty"`
-	IsError          bool    `json:"isError,omitempty"`
-	TranscriptOutput *string `json:"-"` // Text projection when the wire result contains files.
+	Output           string        `json:"output,omitempty"`
+	IsError          bool          `json:"isError,omitempty"`
+	ToolFiles        []ContentPart `json:"toolFiles,omitempty"`
+	TranscriptOutput *string       `json:"-"` // Text projection when the wire result contains files.
 
 	// Provider-specific passthrough (e.g. Anthropic reasoning signature). Only
 	// replayed to the same provider that produced it.

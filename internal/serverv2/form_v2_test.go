@@ -82,18 +82,21 @@ func TestNativeFormSettlementAndExpiry(t *testing.T) {
 	second := formScope{sessionID: formGlobalSession, directory: "/other"}
 	formID := "frm_location_local"
 	input := formCreatePayload{ID: &formID, Title: "Status", Fields: []formField{{Key: "active", Type: "boolean"}}}
-	for _, location := range []formScope{scope, second} {
-		if _, err := forms.create(t.Context(), location, input); err != nil {
-			t.Fatal(err)
-		}
-		expectEvent("form.created", location.directory)
+	oldWaiter := make(chan formState, 1)
+	if _, err := forms.create(t.Context(), scope, input, oldWaiter); err != nil {
+		t.Fatal(err)
 	}
+	expectEvent("form.created", scope.directory)
+	if _, err := forms.create(t.Context(), second, input, nil); err != nil {
+		t.Fatal(err)
+	}
+	expectEvent("form.created", second.directory)
 	answer := map[string]any{}
-	if err := forms.settle(t.Context(), scope, formID, formState{Status: formAnswered, Answer: &answer}); err != nil {
+	if err := forms.settle(t.Context(), scope, formID, formState{Status: formAnswered, Answer: &answer}, nil); err != nil {
 		t.Fatal(err)
 	}
 	expectEvent("form.replied", scope.directory)
-	if err := forms.settle(t.Context(), scope, formID, formState{Status: formCancelled}); err == nil {
+	if err := forms.settle(t.Context(), scope, formID, formState{Status: formCancelled}, nil); err == nil {
 		t.Fatal("a second outcome settled the same form")
 	}
 	if len(listener.frames) != 0 {
@@ -104,6 +107,13 @@ func TestNativeFormSettlementAndExpiry(t *testing.T) {
 	forms.mu.Unlock()
 	if _, err := forms.detail(scope, formID); err == nil {
 		t.Fatal("settled form survived its retention window")
+	}
+	if _, err := forms.create(t.Context(), scope, input, nil); err != nil {
+		t.Fatal(err)
+	}
+	expectEvent("form.created", scope.directory)
+	if err := forms.settle(t.Context(), scope, formID, formState{Status: formCancelled}, oldWaiter); err == nil {
+		t.Fatal("a previous waiter cancelled the new form with the same ID")
 	}
 	entry, err := forms.detail(second, formID)
 	if err != nil || entry.State.Status != formPending {

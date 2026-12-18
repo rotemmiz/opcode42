@@ -1,9 +1,13 @@
-"""Pair existing Codex OAuth credential routing without contacting a real provider."""
+"""Pair Codex browser OAuth and credential routing with a private loopback fixture."""
 
 from datetime import datetime, timezone
+from http.client import HTTPConnection
 import json
 from pathlib import Path
+import re
+import subprocess
 from threading import Event
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from capture_v2_persistent_restart import require, until
 from released_process_fixture import isolated_environment
@@ -185,3 +189,104 @@ def exercise_codex(daemon, state, request, *, record_catalog=None):
             generate("key-fallback", "ses_api_after_codex", None, token="fixture-openai-key")
     require(legacy.read_bytes() == original, "V2 changed the rollback credential file")
     return {"codex-" + name: data for name, data in checks.items()}
+
+
+def exercise_codex_browser(daemon, state, request, ready):
+    env = isolated_environment(state / "home")
+    env.update(HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1", NO_PROXY="127.0.0.1,localhost")
+    workspace = state / "workspace"
+    initialize_repository(workspace, env)
+    route = "/api/integration/openai/connect/oauth"
+    checks = {}
+
+    def listeners(port):
+        result = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fp"],
+                                capture_output=True, text=True, timeout=5)
+        require(result.returncode in (0, 1) and not result.stderr, f"cannot inspect callback listener: {result.stderr}")
+        return {int(line[1:]) for line in result.stdout.splitlines() if re.fullmatch(r"p[0-9]+", line)}
+
+    with server(daemon, state, workspace, env) as (port, pid, _):
+        ready(port)
+
+        def call(method, path, status, body=None):
+            reply = request(port, method, path, body)
+            require(reply["status"] == status, f"{method} {path}: expected {status}, got {reply!r}")
+            return reply.get("body")
+
+        def start():
+            require(not listeners(1455) and not listeners(1457), "Codex loopback ports are already occupied")
+            data = call("POST", route, 200, {"methodID": "chatgpt-browser"})["data"]
+            authorization = urlsplit(data["url"])
+            query = parse_qs(authorization.query)
+            redirect = urlsplit(query.pop("redirect_uri")[0])
+            nonce, challenge = query.pop("state")[0], query.pop("code_challenge")[0]
+            require((authorization.scheme, authorization.netloc, authorization.path) ==
+                    ("https", "auth.openai.com", "/oauth/authorize"), "unexpected authorization endpoint")
+            require((redirect.scheme, redirect.hostname, redirect.path) == ("http", "localhost", "/auth/callback")
+                    and redirect.port in (1455, 1457), "unexpected redirect URI")
+            require(nonce != challenge and all(re.fullmatch(r"[A-Za-z0-9_-]{43}", field) for field in (nonce, challenge)),
+                    "invalid state or PKCE challenge")
+            require(data["mode"] == "auto" and data["paste"] is True and query["code_challenge_method"] == ["S256"],
+                    "browser sign-in lacks automatic callback, paste, or S256")
+            require(data["time"]["expires"] - data["time"]["created"] == 600000, "unexpected browser attempt lifetime")
+            until(lambda: listeners(redirect.port) == {pid}, "callback owned by the isolated daemon")
+            attempt = route + "/" + data["attemptID"]
+            checks["codex-browser-start"] = {"mode": data["mode"], "paste": data["paste"], "endpoint": authorization.path,
+                                              "query": query, "instructions": data["instructions"]}
+            require(call("GET", attempt, 200)["data"]["status"] == "pending", "browser attempt did not start pending")
+            return attempt, redirect, nonce
+
+        attempt, redirect, nonce = start()
+        for name, pasted in (
+            ("malformed", "fixture-code"),
+            ("other-state", redirect.geturl() + "?state=unmatched&code=fixture"),
+            ("missing-code", redirect.geturl() + "?" + urlencode({"state": nonce})),
+        ):
+            result = call("POST", attempt + "/complete", 400, {"code": pasted})
+            require(result["_tag"] == "InvalidRequestError" and result["kind"] == "integration_authorization",
+                    "paste rejection returned an unexpected error")
+            require(call("GET", attempt, 200)["data"]["status"] == "pending", "invalid paste settled the attempt")
+            checks["codex-browser-paste-" + name] = result
+
+        connection = HTTPConnection("localhost", redirect.port, timeout=3)
+        try:
+            connection.request("GET", "/other")
+            response = connection.getresponse()
+            require(response.status == 404, "unrelated callback path did not return 404")
+            response.read()
+            require(call("GET", attempt, 200)["data"]["status"] == "pending", "unrelated path settled the attempt")
+            connection.request("GET", redirect.path + "?state=unmatched&code=fixture")
+            response = connection.getresponse()
+            require(response.status == 400 and response.getheader("Content-Type", "").startswith("text/html"),
+                    "mismatched browser state did not return an HTML error")
+            response.read()
+        finally:
+            connection.close()
+
+        def failed(path):
+            data = call("GET", path, 200)["data"]
+            return data if data["status"] == "failed" else None
+
+        result = until(lambda: failed(attempt), "invalid browser authorization to fail")
+        require(result["message"] == "Invalid OAuth state", "unexpected callback failure message")
+        until(lambda: not listeners(redirect.port), "callback port release after rejection")
+        call("POST", attempt + "/complete", 204, {})
+        checks["codex-browser-state-rejected"] = result["message"]
+
+        attempt, redirect, nonce = start()
+        denial = urlencode({"state": nonce, "error": "access_denied", "error_description": "Fixture denial"})
+        call("POST", attempt + "/complete", 204, {"code": redirect.geturl() + "?" + denial})
+        result = until(lambda: failed(attempt), "provider denial to fail")
+        require(result["message"] == "Fixture denial", "pasted denial lost the provider message")
+        until(lambda: not listeners(redirect.port), "callback port release after provider denial")
+        checks["codex-browser-denied"] = result["message"]
+
+        attempt, redirect, _ = start()
+        call("DELETE", attempt, 204)
+        until(lambda: not listeners(redirect.port), "callback port release after cancellation")
+        result = call("GET", attempt, 404)
+        checks["codex-browser-cancelled"] = {key: result[key] for key in ("_tag", "integrationID")}
+        credentials = call("GET", "/api/credential", 200)["data"]
+        require(credentials == [], "failed or cancelled browser sign-in persisted a credential")
+        checks["codex-browser-credentials"] = credentials
+    return checks

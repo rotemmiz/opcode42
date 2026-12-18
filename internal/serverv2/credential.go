@@ -7,15 +7,16 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/credential"
 )
 
 type credentialRoutes struct {
-	store  *credential.Store
-	events *eventFeed
-	revoke func(context.Context, credential.Entry)
-	mu     sync.Mutex
+	config  *configRoutes
+	sources *wellKnownSources
+	store   *credential.Store
+	events  *eventFeed
+	revoke  func(context.Context, credential.Entry)
+	mu      sync.Mutex
 }
 
 func (routes *credentialRoutes) list(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +40,7 @@ func (routes *credentialRoutes) create(w http.ResponseWriter, r *http.Request) {
 	if !decodeMutation(w, r, "credentialCreate", &payload) {
 		return
 	}
-	documents, err := config.LoadV2Documents("")
+	documents, err := routes.config.v2Loader().Documents("")
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return
@@ -150,5 +151,8 @@ func (routes *credentialRoutes) publish(change credential.Change) {
 	}
 	if change.Switched {
 		routes.events.publishVolatile("credential.switched", "", event{change.IntegrationID, change.SelectedID})
+		if routes.sources != nil {
+			routes.sources.credentialChanged(change.IntegrationID)
+		}
 	}
 }

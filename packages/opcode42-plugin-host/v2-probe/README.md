@@ -22,6 +22,11 @@ runs skip the probe. Bun 1.4.4 matches the
 [released runtime pin](https://github.com/anomalyco/opencode/blob/v2.4.5/package.json).
 Bun 1.3.14 returns a different error type during optional entrypoint resolution.
 
+The release stage applies [a small patch](lazy-effect.patch) to the pinned SDK
+after installation. Bun links Effect on first use, including a cold CommonJS
+`require`, so Promise-only workers can skip initializing Effect. Snapshot CI
+checks the cold CommonJS plugin against the packaged SDK.
+
 ## What each run verifies
 
 - **Fixture provenance.** The vendored [worktree fixture](fixtures/worktree/index.ts)

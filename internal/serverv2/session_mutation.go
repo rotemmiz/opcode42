@@ -107,6 +107,9 @@ func (writer sessionWriter) applyMutation(mutate func() ([]session.V2MutationEve
 
 func (writer sessionWriter) publishMutations(events []session.V2MutationEvent) {
 	for _, event := range events {
+		if writer.revokeBrowser != nil && (event.Type == "session.deleted" || event.Type == "session.moved") {
+			writer.revokeBrowser(event.Data.SessionID)
+		}
 		if event.Type == "session.deleted" && writer.removeRuns != nil {
 			writer.removeRuns(event.Data.SessionID)
 		}

@@ -24,11 +24,13 @@ type sessionWriter struct {
 	version         string
 	projects        *project.Catalog
 	sessions        *session.Store
+	config          *configRoutes
 	events          *eventFeed
 	mutations       *sync.Mutex
 	removeRuns      func(string)
 	removeDecisions func(string, string)
 	removeTerminals func([]string)
+	revokeBrowser   func(string)
 }
 
 func (writer sessionWriter) create(w http.ResponseWriter, r *http.Request) {
@@ -158,7 +160,7 @@ func (writer sessionWriter) importPayload(ctx context.Context, payload importPay
 	if step != nil {
 		imported, err = writer.sessions.ImportV1Export(ctx, row, messages, writer.projects, found, step.checkpoint, step.nextOffset)
 	} else {
-		imported, err = writer.sessions.ImportV2At(ctx, row, messages, writer.projects, found)
+		imported, err = writer.sessions.ImportV2At(writer.mediaContext(ctx, row.Directory), row, messages, writer.projects, found)
 	}
 	if err == nil {
 		writer.publishSessionCreated(imported)

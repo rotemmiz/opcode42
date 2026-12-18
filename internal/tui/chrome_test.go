@@ -99,6 +99,33 @@ func TestStatusBar_WidthAndContent(t *testing.T) {
 	}
 }
 
+func TestSnapshotBuildBadgeFitsTerminalChrome(t *testing.T) {
+	m := New(Config{URL: "http://x", Model: "tui-bootstrap", Provider: "fixture"})
+	m.screen = ScreenSession
+	m.serverVersion = "0.0.1-snapshot-e5db6c8"
+	badge := "V2 · " + m.serverVersion
+
+	t.Run("composer", func(t *testing.T) {
+		m.width, m.height = 80, 24
+		m.model.Variant = "fixture-variant"
+		width := m.composerInnerWidth()
+		line := stripANSI(m.composerModeLine(width))
+		if lipgloss.Width(line) != width || !strings.Contains(line, "Build") || !strings.Contains(line, badge) {
+			t.Fatalf("composer lost the build badge or mode: %q", line)
+		}
+	})
+	t.Run("sidebar", func(t *testing.T) {
+		m.width, m.height = 140, 45
+		m.conn = Reconnecting
+		panel := stripANSI(m.sidebarView())
+		for _, want := range []string{"Opcode42", badge, "reconnecting…"} {
+			if !strings.Contains(panel, want) {
+				t.Fatalf("sidebar lost %q: %s", want, panel)
+			}
+		}
+	})
+}
+
 func TestSidebar_ShowsTokensAndCost(t *testing.T) {
 	m := New(Config{URL: "http://x", SessionID: "ses_1", Provider: "anthropic", Model: "claude-sonnet-4"})
 	m.width, m.height = 120, 24

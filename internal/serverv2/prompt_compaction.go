@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
 	"github.com/rotemmiz/opcode42/internal/resource"
 	"github.com/rotemmiz/opcode42/internal/session"
@@ -116,7 +115,7 @@ type compactionPlan struct {
 }
 
 func (turn promptExecution) planCompaction(ctx context.Context, selected v2provider.Selection) (compactionPlan, error) {
-	cfg, err := config.LoadV2(turn.directory())
+	cfg, err := turn.runtime.writer.config.v2Loader().Load(turn.directory())
 	if err != nil {
 		return compactionPlan{}, err
 	}
@@ -156,7 +155,7 @@ func (turn promptExecution) compactWindow(ctx context.Context, work *compactionR
 	if err != nil {
 		return err
 	}
-	messages, err := modelMessages(preview.Window, 1, true)
+	messages, err := modelMessages(preview.Window, selected, 1, true)
 	if err != nil {
 		return err
 	}

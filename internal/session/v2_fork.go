@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/id"
+	"github.com/rotemmiz/opcode42/internal/media"
 	"github.com/rotemmiz/opcode42/internal/transcript"
 )
 
@@ -63,7 +65,7 @@ func (s *Store) ForkV2(ctx context.Context, sourceID string, before *string) (V2
 	if err != nil {
 		return V2ForkResult{}, err
 	}
-	entries, err := transcript.ListInTx(ctx, tx, sourceID, transcript.Filter{Order: "asc"})
+	entries, err := transcript.ListInTx(ctx, tx, sourceID, transcript.Filter{Order: "asc", Media: transcript.MediaStored})
 	if err != nil {
 		return V2ForkResult{}, err
 	}
@@ -143,6 +145,11 @@ func (s *Store) ForkV2(ctx context.Context, sourceID string, before *string) (V2
 		if record != nil {
 			if err := transcript.AppendNativeEvent(ctx, tx, row.ID, record, lastCopiedSequence); err != nil {
 				return V2ForkResult{}, err
+			}
+			if bytes.Contains(entry.Native, []byte(media.SessionURI)) {
+				if err := media.CopySessionRefs(ctx, tx, media.SessionOwner{ID: entry.ID}, messageIDs[entry.ID]); err != nil {
+					return V2ForkResult{}, fmt.Errorf("copy V2 fork media: %w", err)
+				}
 			}
 		}
 	}

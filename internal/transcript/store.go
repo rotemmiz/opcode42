@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/rotemmiz/opcode42/internal/engine/message"
+	"github.com/rotemmiz/opcode42/internal/media"
 	"github.com/rotemmiz/opcode42/internal/storage"
 )
 
@@ -32,12 +33,25 @@ type Filter struct {
 	Type               string
 	Limit              int
 	Anchor             *Anchor
+	Media              MediaProjection
 	status             string
 	fromSequence       int64
 	beforeSequence     int64
 	minSystemPosition  int64
 	retireInstructions bool
 }
+
+// MediaProjection selects the representation of media in native transcript rows.
+type MediaProjection uint8
+
+const (
+	// MediaInline hydrates attachments in the wire format used by exports.
+	MediaInline MediaProjection = iota
+	// MediaRefs describes stored references for clients that fetch their own bytes.
+	MediaRefs
+	// MediaStored retains the database representation when copying rows.
+	MediaStored
+)
 
 // Anchor identifies the exclusive boundary for the next or previous page.
 type Anchor struct {
@@ -113,6 +127,11 @@ func appendNativeRecord(ctx context.Context, tx *sql.Tx, sessionID string, recor
 	if err != nil {
 		return "", err
 	}
+	native, blobs, err := media.SplitSessionPayload(ctx, entry.Native, entry.Type)
+	if err != nil {
+		return "", err
+	}
+	entry.Native = native
 	inserted, err := insertNativeRecord(ctx, tx, sessionID, entry)
 	if err != nil {
 		return "", err
@@ -120,7 +139,7 @@ func appendNativeRecord(ctx context.Context, tx *sql.Tx, sessionID string, recor
 	if !inserted {
 		return "", fmt.Errorf("%w: %q", ErrNativeRecordExists, entry.ID)
 	}
-	return entry.ID, nil
+	return entry.ID, media.SaveSessionRefs(ctx, tx, media.SessionOwner{ID: entry.ID}, blobs, false)
 }
 
 // EventSequencesInTx returns the saved aggregate sequence of each numbered message.
@@ -333,6 +352,16 @@ func ListInTx(ctx context.Context, tx *sql.Tx, sessionID string, filter Filter) 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if filter.Media != MediaStored {
+		for i := range entries {
+			entry := &entries[i]
+			owner := media.SessionOwner{ID: entry.ID}
+			entry.Native, err = media.ProjectSessionPayload(ctx, tx, owner, entry.Native, entry.Type, filter.Media == MediaRefs)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	if previous {
 		slices.Reverse(entries)

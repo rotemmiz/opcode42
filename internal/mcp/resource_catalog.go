@@ -91,8 +91,11 @@ func (m *Manager) resourceTemplates(ctx context.Context, name string, connection
 	}
 	m.templates[name] = load
 	timeout := defaultTimeout
-	if cfg, ok := m.serverConfig(name); ok && cfg.Timeout > 0 {
-		timeout = time.Duration(cfg.Timeout) * time.Millisecond
+	if cfg, ok := m.serverConfig(name); ok {
+		if cfg.Timeout > 0 {
+			timeout = time.Duration(cfg.Timeout) * time.Millisecond
+		}
+		timeout = cfg.catalogTimeout(timeout)
 	}
 	m.mu.Unlock()
 

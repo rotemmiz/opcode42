@@ -17,7 +17,9 @@ type modelResolveEvent struct {
 
 func (runtime *promptRuntime) resolveSessionModel(ctx context.Context, row session.ReadRow, directory, kind string) (v2provider.Selection, error) {
 	model := session.V2ModelRef{ProviderID: row.ProviderID, ID: row.ModelID}
-	if row.Native != nil {
+	if row.ProviderID != "" && row.ModelID != "" {
+		model.Variant = new(nativeSessionVariant(row))
+	} else if row.Native != nil {
 		model.Variant = row.Native.Variant
 	}
 	return runtime.resolveModelRequest(ctx, directory, row.Agent, modelResolveEvent{SessionID: row.ID, Kind: kind, Model: model})

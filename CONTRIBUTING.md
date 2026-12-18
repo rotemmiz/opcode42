@@ -22,16 +22,8 @@ go build -o bin/opcoded ./cmd/opcoded
 ## Running Tests
 
 ```sh
-make test                             # unit tests
-make conformance TARGET=<url>         # conformance suite against a running daemon
-make selfdiff                         # opencode-vs-opencode self-diff gate
-```
-
-Or directly:
-
-```sh
-go test ./...
-scripts/run-conformance.sh self
+make test
+make conformance
 ```
 
 ## Git Workflow
@@ -61,11 +53,10 @@ go vet ./...
 gofmt -l .                                  # output must be empty
 golangci-lint run
 go test ./...
-make gen && git diff --exit-code internal/api/gen/
-scripts/run-conformance.sh self
+make conformance
 ```
 
-If the change adds or modifies an endpoint, also run a dual-run diff against a real opencode daemon and record any intentional divergence in the known-divergence registry (`plans/12-test-compatibility.md`).
+For endpoint changes, run the affected paired fixture against stock OpenCode 2.4.5 and the local Go daemon. [V2 conformance guide](conformance/rewrite/README.md)
 
 ## Code Style
 

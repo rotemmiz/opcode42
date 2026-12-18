@@ -326,10 +326,8 @@ func (m Model) acceptSlash() (tea.Model, tea.Cmd) {
 		// ctrl+x h. Static content generated from helpRows().
 		m = m.openModal(modalHelp, 0)
 		return m, nil
-	case "/share":
-		return m.shareOrCopyLink()
-	case "/unshare":
-		return m.unshareCurrent()
+	case "/share", "/unshare":
+		return m.sessionSharingUnavailable()
 	case "/compact":
 		return m.compactSession()
 	case "/export", "/copy":

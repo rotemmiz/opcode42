@@ -14,6 +14,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/credential"
 	nativeoauth "github.com/rotemmiz/opcode42/internal/oauth"
+	"github.com/rotemmiz/opcode42/internal/opencodeconsole"
 	"github.com/rotemmiz/opcode42/internal/v2provider"
 )
 
@@ -21,6 +22,7 @@ type oauthCredentials struct {
 	integrations integrationRoutes
 	lifetime     context.Context
 	refreshes    singleflight.Group
+	capabilities consoleCapabilities
 }
 
 type oauthCredentialInfo struct {
@@ -113,7 +115,7 @@ func (oauth *oauthCredentials) revoke(ctx context.Context, entry credential.Entr
 }
 
 func (oauth *oauthCredentials) call(ctx context.Context, directory string, entry credential.Entry, methodID, operation string) (json.RawMessage, error) {
-	documents, err := config.LoadV2Documents(directory)
+	documents, err := oauth.integrations.config.v2Loader().Documents(directory)
 	if err != nil {
 		return nil, err
 	}
@@ -154,6 +156,9 @@ func (oauth *oauthCredentials) call(ctx context.Context, directory string, entry
 	}
 	if operation == "integration.oauth.refresh" && entry.IntegrationID == "openai" && nativeoauth.IsCodexMethod(methodID) {
 		return nativeoauth.RefreshCodex(ctx, entry.Value)
+	}
+	if operation == "integration.oauth.refresh" && entry.IntegrationID == "opencode" && methodID == opencodeconsole.DeviceMethod {
+		return opencodeconsole.Refresh(ctx, entry.Value)
 	}
 	return nil, nil
 }

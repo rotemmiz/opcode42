@@ -32,6 +32,13 @@ type ToolDef struct {
 	InputSchema map[string]any
 }
 
+// CodeModeToolDef keeps an MCP tool's namespace separate from its permission action.
+type CodeModeToolDef struct {
+	ToolDef
+	Path            string
+	HasOutputSchema bool
+}
+
 // defaultTimeout is opencode's MCP request timeout (mcp/index.ts:37, 30s — the
 // config description says 5s but the code uses 30s).
 const defaultTimeout = 30 * time.Second
@@ -82,12 +89,13 @@ type Manager struct {
 	// tool list changes (nil in unit tests that don't assert the event).
 	bus eventPublisher
 
-	once    sync.Once
-	mu      sync.Mutex
-	closed  bool
-	status  map[string]Status
-	clients map[string]conn
-	tools   map[string][]mcp.Tool // server name → its tools
+	once     sync.Once
+	mu       sync.Mutex
+	closed   bool
+	status   map[string]Status
+	clients  map[string]conn
+	attached map[string][]*attachedClient
+	tools    map[string][]mcp.Tool // server name → its tools
 	// resources caches each connected server's resources/list result (empty when
 	// the server does not support resources).
 	resources      map[string][]mcp.Resource // server name → its resources
@@ -272,7 +280,8 @@ func (m *Manager) dialAndList(ctx context.Context, name string, s Server) (conn,
 	if s.Timeout > 0 {
 		timeout = time.Duration(s.Timeout) * time.Millisecond
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	c, ready, err := m.dial(ctx, s)
@@ -295,6 +304,11 @@ func (m *Manager) dialAndList(ctx context.Context, name string, s Server) (conn,
 		}
 	} else if initialized, ok := c.(*initializedRemote); ok {
 		init = initialized.result
+	}
+	if s.CatalogTimeout > 0 {
+		catalog, stop := context.WithTimeout(parent, s.catalogTimeout(timeout))
+		defer stop()
+		ctx = catalog
 	}
 	var title string
 	listTools := true
@@ -339,7 +353,10 @@ func (m *Manager) watch(name string, c conn) {
 // mcp.tools.changed with {server: name} — matching opencode's payload
 // (mcp/index.ts:519). The agent loop re-queries tools on the event.
 func (m *Manager) refreshTools(name string, c conn) {
-	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
+	m.mu.Lock()
+	server, _ := m.serverConfig(name)
+	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), server.catalogTimeout(defaultTimeout))
 	defer cancel()
 	res, err := c.ListTools(ctx, mcp.ListToolsRequest{})
 	if err != nil {
@@ -360,9 +377,10 @@ func (m *Manager) refreshTools(name string, c conn) {
 
 // flatTool is one MCP tool with its flattened (unique) name and origin server.
 type flatTool struct {
-	name   string // sanitize(server)_sanitize(tool)
-	server string
-	tool   mcp.Tool
+	name     string // sanitize(server)_sanitize(tool)
+	server   string
+	tool     mcp.Tool
+	attached *attachedClient
 }
 
 // flatTools returns the connected tools flattened to unique names, sorted by
@@ -375,11 +393,20 @@ func (m *Manager) flatTools() []flatTool {
 			all = append(all, flatTool{name: sanitize(server) + "_" + sanitize(t.Name), server: server, tool: t})
 		}
 	}
+	for server := range m.attached {
+		client := m.activeClient(server)
+		for _, t := range client.tools {
+			all = append(all, flatTool{sanitize(server) + "_" + sanitize(t.Name), server, t, client})
+		}
+	}
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].name != all[j].name {
 			return all[i].name < all[j].name
 		}
-		return all[i].server < all[j].server
+		if all[i].server != all[j].server {
+			return all[i].server < all[j].server
+		}
+		return all[i].attached != nil && all[j].attached == nil
 	})
 	seen := map[string]bool{}
 	out := all[:0]
@@ -408,6 +435,35 @@ func (m *Manager) Tools(ctx context.Context) []ToolDef {
 		})
 	}
 	return out
+}
+
+func (tool flatTool) codeModePath() string {
+	return sanitize(tool.server) + "." + sanitize(tool.tool.Name)
+}
+
+// CodeModeTools returns connected tools enabled for scripts, with their exact VM paths.
+func (m *Manager) CodeModeTools(ctx context.Context) []CodeModeToolDef {
+	m.connect(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var definitions []CodeModeToolDef
+	for _, tool := range m.flatTools() {
+		if !m.codeModeEnabled(tool) {
+			continue
+		}
+		definitions = append(definitions, CodeModeToolDef{
+			ToolDef:         ToolDef{tool.name, tool.tool.Description, schemaToMap(tool.tool)},
+			Path:            tool.codeModePath(),
+			HasOutputSchema: len(tool.tool.RawOutputSchema) > 0 || tool.tool.OutputSchema.Type != "",
+		})
+	}
+	return definitions
+}
+
+// Caller holds m.mu.
+func (m *Manager) codeModeEnabled(tool flatTool) bool {
+	cfg, ok := m.serverConfig(tool.server)
+	return tool.attached != nil || (ok && !cfg.CodeModeDisabled)
 }
 
 // Resources returns every connected server's listed resources keyed by URI
@@ -495,30 +551,46 @@ func (m *Manager) CallTool(ctx context.Context, name string, args map[string]any
 // CallToolResult dispatches a flattened tool name and preserves the MCP response.
 // A tool-level error is carried in the result. found is false for unknown tools.
 func (m *Manager) CallToolResult(ctx context.Context, name string, args map[string]any) (*mcp.CallToolResult, bool, error) {
+	return m.CallSessionToolResult(ctx, "", name, "", args)
+}
+
+// CallSessionToolResult also carries the caller's session to client-owned tools.
+func (m *Manager) CallSessionToolResult(ctx context.Context, sessionID, name, path string, args map[string]any) (*mcp.CallToolResult, bool, error) {
 	m.connect(ctx)
 	m.mu.Lock()
 	var client conn
 	var toolName string
+	var clientOwned bool
 	timeout := defaultTimeout
 	for _, ft := range m.flatTools() {
-		if ft.name == name {
-			client, toolName = m.clients[ft.server], ft.tool.Name
-			if cfg, ok := m.serverConfig(ft.server); ok {
-				milliseconds := cfg.Timeout
-				if cfg.NativeV2 {
-					timeout = defaultNativeExecutionTimeout
-					milliseconds = 0
-				}
-				if cfg.ExecutionTimeout > 0 {
-					milliseconds = cfg.ExecutionTimeout
-				}
-				if milliseconds > 0 {
-					timeout = time.Duration(milliseconds) * time.Millisecond
-				}
-			}
+		if ft.name != name {
+			continue
+		}
+		if path != "" && (!m.codeModeEnabled(ft) || ft.codeModePath() != path) {
 			break
 		}
+		toolName = ft.tool.Name
+		if ft.attached != nil {
+			client, clientOwned, timeout = ft.attached.conn, true, attachedExecutionTimeout
+			break
+		}
+		client = m.clients[ft.server]
+		if cfg, ok := m.serverConfig(ft.server); ok {
+			milliseconds := cfg.Timeout
+			if cfg.NativeV2 {
+				timeout = defaultNativeExecutionTimeout
+				milliseconds = 0
+			}
+			if cfg.ExecutionTimeout > 0 {
+				milliseconds = cfg.ExecutionTimeout
+			}
+			if milliseconds > 0 {
+				timeout = time.Duration(milliseconds) * time.Millisecond
+			}
+		}
+		break
 	}
+
 	m.mu.Unlock()
 	if client == nil {
 		return nil, false, nil
@@ -529,6 +601,9 @@ func (m *Manager) CallToolResult(ctx context.Context, name string, args map[stri
 	req := mcp.CallToolRequest{}
 	req.Params.Name = toolName
 	req.Params.Arguments = args
+	if clientOwned && sessionID != "" {
+		req.Params.Meta = &mcp.Meta{AdditionalFields: map[string]any{"ai.opencode/sessionID": sessionID}}
+	}
 	res, err := client.CallTool(ctx, req)
 	return res, true, err
 }
@@ -575,6 +650,7 @@ func (m *Manager) Close() {
 	m.closed = true
 	clients := m.clients
 	m.clients = nil
+	m.attached = nil
 	m.templates = nil
 	for _, skills := range m.skills {
 		skills.cancel()

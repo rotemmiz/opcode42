@@ -102,10 +102,10 @@ func containedWorkspacePath(root, target string) (string, bool) {
 	return relative, err == nil && filepath.IsLocal(relative)
 }
 
-var workspaceRangePattern = regexp.MustCompile(`(?i)^bytes=\s*([0-9]*)\s*-\s*([0-9]*)\s*$`)
+var byteRangePattern = regexp.MustCompile(`(?i)^bytes=\s*([0-9]*)\s*-\s*([0-9]*)\s*$`)
 
-func parseWorkspaceRange(value string, size int64) (offset, length int64, status int) {
-	match := workspaceRangePattern.FindStringSubmatch(strings.TrimSpace(value))
+func parseByteRange(value string, size int64) (offset, length int64, status int) {
+	match := byteRangePattern.FindStringSubmatch(strings.TrimSpace(value))
 	if match == nil || (match[1] == "" && match[2] == "") {
 		return 0, size, http.StatusOK
 	}
@@ -129,41 +129,47 @@ func parseWorkspaceRange(value string, size int64) (offset, length int64, status
 }
 
 func serveWorkspaceFile(w http.ResponseWriter, r *http.Request, file *os.File, info os.FileInfo, requested, target string) {
-	modified := info.ModTime().UTC().Truncate(time.Second)
-	stamp := max(0, info.ModTime().UnixMilli())
+	serveFileContent(w, r, info.Size(), info.ModTime().UnixMilli(), requested, target, func(offset, length int64) {
+		_, _ = io.Copy(w, io.NewSectionReader(file, offset, length))
+	})
+}
+
+func serveFileContent(w http.ResponseWriter, r *http.Request, size, stamp int64, requested, target string, copyRange func(int64, int64)) {
+	modified := time.UnixMilli(stamp).UTC().Truncate(time.Second)
+	stamp = max(0, stamp)
 	if stamp == 0 {
 		modified = time.Time{}
 	}
-	etag := fmt.Sprintf(`W/"%x-%x"`, info.Size(), stamp)
+	etag := fmt.Sprintf(`W/"%x-%x"`, size, stamp)
 	if workspaceFileNotModified(r, etag, modified) {
 		workspaceFileHeaders(w.Header(), etag, modified, requested, target)
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	offset, length, status := int64(0), info.Size(), http.StatusOK
+	offset, length, status := int64(0), size, http.StatusOK
 	if r.Method == http.MethodGet && workspaceIfRangeMatches(r.Header.Get("If-Range"), etag, modified) {
-		offset, length, status = parseWorkspaceRange(r.Header.Get("Range"), info.Size())
+		offset, length, status = parseByteRange(r.Header.Get("Range"), size)
 	}
 	headers := w.Header()
 	headers.Set("Accept-Ranges", "bytes")
 	if status == http.StatusRequestedRangeNotSatisfiable {
 		headers.Set("Cache-Control", "private, no-store")
-		headers.Set("Content-Range", fmt.Sprintf("bytes */%d", info.Size()))
+		headers.Set("Content-Range", fmt.Sprintf("bytes */%d", size))
 		w.WriteHeader(status)
 		return
 	}
 	workspaceFileHeaders(headers, etag, modified, requested, target)
 	headers.Set("Content-Length", strconv.FormatInt(length, 10))
 	if status == http.StatusPartialContent {
-		headers.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+length-1, info.Size()))
+		headers.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+length-1, size))
 	}
 	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
-		_, _ = io.Copy(w, io.NewSectionReader(file, offset, length))
+		copyRange(offset, length)
 	}
 }
 
-func stripWeakWorkspaceETag(value string) string {
+func stripWeakETag(value string) string {
 	value = strings.TrimSpace(value)
 	if strings.HasPrefix(strings.ToLower(value), "w/") {
 		return value[2:]
@@ -173,23 +179,29 @@ func stripWeakWorkspaceETag(value string) string {
 
 func workspaceFileNotModified(r *http.Request, etag string, modified time.Time) bool {
 	if tags := r.Header.Values("If-None-Match"); len(tags) != 0 {
-		for tag := range strings.SplitSeq(strings.Join(tags, ","), ",") {
-			if strings.TrimSpace(tag) == "*" || stripWeakWorkspaceETag(tag) == stripWeakWorkspaceETag(etag) {
-				return true
-			}
-		}
-		return false
+		return matchesETag(tags, etag)
 	}
 	since, err := http.ParseTime(r.Header.Get("If-Modified-Since"))
 	return !modified.IsZero() && err == nil && !modified.After(since)
+}
+
+func matchesETag(tags []string, etag string) bool {
+	for _, value := range tags {
+		for tag := range strings.SplitSeq(value, ",") {
+			if strings.TrimSpace(tag) == "*" || stripWeakETag(tag) == stripWeakETag(etag) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func workspaceIfRangeMatches(value, etag string, modified time.Time) bool {
 	if value == "" {
 		return true
 	}
-	if stripped := stripWeakWorkspaceETag(value); strings.HasPrefix(stripped, `"`) {
-		return stripped == stripWeakWorkspaceETag(etag)
+	if stripped := stripWeakETag(value); strings.HasPrefix(stripped, `"`) {
+		return stripped == stripWeakETag(etag)
 	}
 	when, err := http.ParseTime(value)
 	return !modified.IsZero() && err == nil && when.Equal(modified)
@@ -201,8 +213,12 @@ func workspaceFileHeaders(headers http.Header, etag string, modified time.Time, 
 	if !modified.IsZero() {
 		headers.Set("Last-Modified", modified.Format(http.TimeFormat))
 	}
-	headers.Set("Content-Type", workspaceFileType(target))
-	headers.Set("Content-Disposition", workspaceFileDisposition(filepath.Base(requested)))
+	setDownloadHeaders(headers, workspaceFileType(target), workspaceFileDisposition(filepath.Base(requested)))
+}
+
+func setDownloadHeaders(headers http.Header, mediaType, disposition string) {
+	headers.Set("Content-Type", mediaType)
+	headers.Set("Content-Disposition", disposition)
 	headers.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; media-src 'self'; sandbox")
 	headers.Set("Referrer-Policy", "no-referrer")
 	headers.Set("X-Content-Type-Options", "nosniff")

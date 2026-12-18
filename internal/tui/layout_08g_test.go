@@ -46,10 +46,6 @@ func TestComposerRowCap_MatchesOpencodeDefault(t *testing.T) {
 	if got, want := m.composerRowCap(), 6; got != want {
 		t.Fatalf("height=12 cap = %d, want floor %d", got, want)
 	}
-	m.composerMaxRows = 10
-	if got := m.composerRowCap(); got != 10 {
-		t.Fatalf("prompt.max_height override = %d, want 10", got)
-	}
 }
 
 func TestComposerInnerWidth_AccountsForBorderAndPadding(t *testing.T) {

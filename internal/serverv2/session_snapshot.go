@@ -1,10 +1,15 @@
 package serverv2
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -12,7 +17,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
@@ -23,9 +27,19 @@ type assistantSnapshot struct {
 }
 
 type snapshotCheckout struct {
-	root  string
-	repo  string
-	scope string
+	root       string
+	repo       string
+	scope      string
+	format     string
+	objects    string
+	index      string
+	cachedTree *snapshotIndexTree
+}
+
+type snapshotIndexTree struct {
+	repo   string
+	digest [sha256.Size]byte
+	tree   string
 }
 
 func locateSnapshots(ctx context.Context, state, directory string) snapshotCheckout {
@@ -33,16 +47,18 @@ func locateSnapshots(ctx context.Context, state, directory string) snapshotCheck
 		return snapshotCheckout{}
 	}
 	directory = worktree.Resolve(directory)
-	root := vcsGitWorktree(ctx, directory)
-	if root == "" {
+	root, format, objects, index, err := snapshotGitPaths(ctx, directory)
+	if err != nil || !filepath.IsAbs(root) {
 		return snapshotCheckout{}
 	}
+	root = filepath.Clean(root)
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(root)))
 	scope, inside := containedWorkspacePath(root, directory)
 	if !inside {
 		return snapshotCheckout{}
 	}
-	return snapshotCheckout{root: root, repo: filepath.Join(state, key), scope: filepath.ToSlash(scope)}
+	return snapshotCheckout{root: root, repo: filepath.Join(state, key), scope: filepath.ToSlash(scope),
+		format: format, objects: objects, index: index}
 }
 
 func (checkout snapshotCheckout) init(ctx context.Context) error {
@@ -60,34 +76,30 @@ func (checkout snapshotCheckout) init(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	format, err := runVCSGit(ctx, checkout.root, "rev-parse", "--show-object-format")
-	if err != nil {
-		return err
-	}
-	if _, err := runVCSGit(ctx, dir, "init", "--bare", "--template=", "--object-format="+strings.TrimSpace(format), "."); err != nil {
+	if _, err := runVCSGit(ctx, dir, "init", "--bare", "--template=", "--object-format="+checkout.format, "."); err != nil {
 		return fmt.Errorf("initialize snapshot objects: %w", err)
 	}
-	objects, err := runVCSGit(ctx, checkout.root, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+	if err := os.WriteFile(filepath.Join(dir, "objects", "info", "alternates"), []byte(checkout.objects+"\n"), 0o600); err != nil {
+		return err
+	}
+	index := filepath.Join(dir, "index")
+	needsGit, err := copySnapshotIndex(index, checkout.index, checkout.format)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "objects", "info", "alternates"), []byte(objects), 0o600); err != nil {
-		return err
-	}
-	index, err := runVCSGit(ctx, checkout.root, "rev-parse", "--path-format=absolute", "--git-path", "index")
-	if err != nil {
-		return err
-	}
-	if err := copySnapshotIndex(filepath.Join(dir, "index"), strings.TrimSuffix(index, "\n")); err != nil {
-		return err
-	}
-	shared, err := runVCSGit(ctx, checkout.root, "rev-parse", "--shared-index-path")
-	if err != nil {
-		return err
-	}
-	if path := strings.TrimSuffix(shared, "\n"); path != "" {
-		if err := copySnapshotIndex(filepath.Join(dir, filepath.Base(path)), resolveLocationPath(checkout.root, path)); err != nil {
+	if needsGit {
+		// Query the copied index so a live-index write cannot change the base
+		// selected for this snapshot.
+		command := locationGitCommand(ctx, checkout.root, vcsGitArguments("rev-parse", "--path-format=absolute", "--shared-index-path")...)
+		command.Env = append(command.Env, "GIT_INDEX_FILE="+index)
+		shared, err := command.Output()
+		if err != nil {
 			return err
+		}
+		if path := strings.TrimSuffix(string(shared), "\n"); path != "" {
+			if _, err := copySnapshotIndex(filepath.Join(dir, filepath.Base(path)), path, ""); err != nil {
+				return err
+			}
 		}
 	}
 	if err := os.Rename(dir, checkout.repo); err != nil {
@@ -99,15 +111,154 @@ func (checkout snapshotCheckout) init(ctx context.Context) error {
 	return nil
 }
 
-func copySnapshotIndex(to, from string) error {
-	data, err := os.ReadFile(from)
+const snapshotIndexBuffer = 128 * 1024
+
+// A checksummed index without Git's "link" extension has no shared base.
+func snapshotIndexNeedsGit(reader io.Reader, size int64, format string) (bool, error) {
+	var header [12]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return false, err
+	}
+	if !bytes.HasPrefix(header[:], []byte("DIRC")) {
+		return true, nil
+	}
+	version := binary.BigEndian.Uint32(header[4:8])
+	if version < 2 || version > 4 {
+		return true, nil
+	}
+	var digest hash.Hash
+	switch format {
+	case "sha1":
+		digest = sha1.New()
+	case "sha256":
+		digest = sha256.New()
+	default:
+		return true, nil
+	}
+	remaining := size - int64(len(header)+digest.Size())
+	if remaining < 0 {
+		return true, nil
+	}
+	_, _ = digest.Write(header[:])
+	const link = "link"
+	const overlap = len(link) - 1
+	buffer := make([]byte, int(min(remaining, snapshotIndexBuffer))+overlap)
+	copy(buffer, header[len(header)-overlap:])
+	for remaining > 0 {
+		chunk := buffer[overlap : overlap+int(min(remaining, snapshotIndexBuffer))]
+		if _, err := io.ReadFull(reader, chunk); err != nil {
+			return false, err
+		}
+		bytesRead := buffer[:overlap+len(chunk)]
+		if bytes.Contains(bytesRead, []byte(link)) {
+			return true, nil
+		}
+		_, _ = digest.Write(chunk)
+		// A marker can straddle successive chunks.
+		copy(buffer, bytesRead[len(bytesRead)-overlap:])
+		remaining -= int64(len(chunk))
+	}
+	var checksum [sha256.Size]byte
+	if _, err := io.ReadFull(reader, checksum[:digest.Size()]); err != nil {
+		return false, err
+	}
+	// A file changed in place while copying must be checked by Git.
+	var extra [1]byte
+	if _, err := io.ReadFull(reader, extra[:]); err != io.EOF {
+		return true, err
+	}
+	return !bytes.Equal(checksum[:digest.Size()], digest.Sum(nil)), nil
+}
+
+func snapshotGitPaths(ctx context.Context, directory string) (root, format, objects, index string, err error) {
+	metadata, err := runVCSGit(ctx, directory, "rev-parse", "--show-toplevel", "--show-object-format", "--path-format=absolute", "--git-path", "objects", "--git-path", "index")
+	if err != nil {
+		return "", "", "", "", err
+	}
+	lines := strings.Split(strings.TrimSuffix(metadata, "\n"), "\n")
+	if len(lines) == 4 && lines[1] != "" && lines[2] != "" && lines[3] != "" {
+		return lines[0], lines[1], lines[2], lines[3], nil
+	}
+
+	// Git does not quote these paths, so embedded newlines need separate queries.
+	root = vcsGitWorktree(ctx, directory)
+	if root == "" {
+		return "", "", "", "", errors.New("missing snapshot worktree from git rev-parse")
+	}
+	formatAndObjects, err := runVCSGit(ctx, root, "rev-parse", "--show-object-format", "--path-format=absolute", "--git-path", "objects")
+	if err != nil {
+		return "", "", "", "", err
+	}
+	format, objects, _ = strings.Cut(strings.TrimSuffix(formatAndObjects, "\n"), "\n")
+	index, err = runVCSGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	return root, format, objects, strings.TrimSuffix(index, "\n"), err
+}
+
+// Check the same bytes copied into the private index. A shared base has
+// already been selected by Git and only needs to be copied.
+func copySnapshotIndex(to, from, format string) (needsGit bool, err error) {
+	source, err := os.Open(from)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return os.WriteFile(to, data, 0o600)
+	defer func() { _ = source.Close() }()
+	target, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, target.Close()) }()
+	if format != "" {
+		info, err := source.Stat()
+		if err != nil {
+			return false, err
+		}
+		needsGit, err = snapshotIndexNeedsGit(io.TeeReader(source, target), info.Size(), format)
+		if err == nil && !needsGit {
+			return false, nil
+		}
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return false, err
+		}
+		needsGit = true
+	}
+	_, err = io.Copy(target, source)
+	return needsGit, err
+}
+
+// snapshotIndexDigest hashes the same bytes copied to a private index.
+// An empty copyPath hashes the updated index without making another copy.
+func snapshotIndexDigest(path, copyPath string) (digest [sha256.Size]byte, err error) {
+	source, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) && copyPath != "" {
+		return sha256.Sum256(nil), nil
+	}
+	if err != nil {
+		return digest, err
+	}
+	defer func() { _ = source.Close() }()
+
+	sum := sha256.New()
+	var destination io.Writer = sum
+	if copyPath != "" {
+		file, openErr := os.OpenFile(copyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if openErr != nil {
+			return digest, openErr
+		}
+		defer func() { err = errors.Join(err, file.Close()) }()
+		destination = io.MultiWriter(file, sum)
+	}
+	var bufferSize int64 = 32 * 1024
+	if info, err := source.Stat(); err == nil {
+		bufferSize = max(1, min(bufferSize, info.Size()))
+	}
+	// Hide File.WriteTo so io.CopyBuffer honors the small-index buffer size.
+	if _, err := io.CopyBuffer(destination, struct{ io.Reader }{source}, make([]byte, bufferSize)); err != nil {
+		return digest, err
+	}
+	return [sha256.Size]byte(sum.Sum(nil)), nil
 }
 
 func (checkout snapshotCheckout) command(ctx context.Context, index string, args ...string) *exec.Cmd {
@@ -153,31 +304,44 @@ func (checkout snapshotCheckout) capture(ctx context.Context) (string, error) {
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	index := filepath.Join(scratch, "index")
-	if err := copySnapshotIndex(index, filepath.Join(checkout.repo, "index")); err != nil {
+	digest, err := snapshotIndexDigest(filepath.Join(checkout.repo, "index"), index)
+	if err != nil {
 		return "", err
 	}
+	cached := checkout.cachedTree
 	scope := ":(literal)" + checkout.scope
-	dirty, err := checkout.command(ctx, index, "diff-files", "--name-only", "-z", "--", scope).Output()
+	changes, err := checkout.command(ctx, index, "ls-files", "-t", "--modified", "--others", "--exclude-standard", "-z", "--", scope).Output()
 	if err != nil {
-		return "", fmt.Errorf("list modified snapshot files: %w", err)
+		return "", fmt.Errorf("list changed snapshot files: %w", err)
 	}
-	extra, err := checkout.command(ctx, index, "ls-files", "--others", "--exclude-standard", "-z", "--", scope).Output()
-	if err != nil {
-		return "", fmt.Errorf("list new snapshot files: %w", err)
+	var dirty, extra []string
+	var paths strings.Builder
+	for _, change := range splitSnapshotPaths(changes) {
+		tag, path, _ := strings.Cut(change, " ")
+		switch tag {
+		case "C", "R":
+			dirty = append(dirty, path)
+		case "?":
+			extra = append(extra, path)
+		default:
+			return "", fmt.Errorf("unexpected snapshot file status %q", tag)
+		}
+		paths.WriteString(path)
+		paths.WriteByte(0)
 	}
-	ignored, err := checkout.ignored(ctx, string(dirty)+string(extra))
+	ignored, err := checkout.ignored(ctx, paths.String())
 	if err != nil {
 		return "", fmt.Errorf("filter ignored snapshot files: %w", err)
 	}
 	var update, remove strings.Builder
-	for _, path := range splitSnapshotPaths(dirty) {
+	for _, path := range dirty {
 		if ignored[path] {
 			remove.WriteString(path + "\x00")
 		} else {
 			update.WriteString(path + "\x00")
 		}
 	}
-	for _, path := range splitSnapshotPaths(extra) {
+	for _, path := range extra {
 		pathOnDisk := filepath.Join(checkout.root, filepath.FromSlash(path))
 		if _, internal := containedWorkspacePath(filepath.Dir(checkout.repo), pathOnDisk); internal || ignored[path] {
 			continue
@@ -186,6 +350,15 @@ func (checkout snapshotCheckout) capture(ctx context.Context) (string, error) {
 		if err == nil && (!info.Mode().IsRegular() || info.Size() <= 2*1024*1024) {
 			update.WriteString(strings.TrimSuffix(path, "/") + "\x00")
 		}
+	}
+	// Fresh scans must be clean and the copied index must still be the one
+	// that produced this tree. Another capture may have published a new index.
+	if cached != nil && remove.Len() == 0 && update.Len() == 0 &&
+		cached.repo == checkout.repo && cached.digest == digest {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return cached.tree, nil
 	}
 	if remove.Len() != 0 {
 		command := checkout.command(ctx, index, "update-index", "--force-remove", "-z", "--stdin")
@@ -205,12 +378,23 @@ func (checkout snapshotCheckout) capture(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("write snapshot tree: %w", err)
 	}
+	result := strings.TrimSpace(string(tree))
+	var nextTree snapshotIndexTree
+	if cached != nil {
+		// write-tree can update the cached tree extension in the index.
+		if writtenDigest, err := snapshotIndexDigest(index, ""); err == nil {
+			nextTree = snapshotIndexTree{repo: checkout.repo, digest: writtenDigest, tree: result}
+		}
+	}
 	// Publish the completed index. Each capture has its own index so overlapping
 	// captures never share Git's index.lock or mutate the user's staging area.
 	if err := os.Rename(index, filepath.Join(checkout.repo, "index")); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(tree)), nil
+	if nextTree.tree != "" {
+		*cached = nextTree
+	}
+	return result, nil
 }
 
 func (checkout snapshotCheckout) files(ctx context.Context, from, to string) ([]string, error) {
@@ -259,10 +443,11 @@ func (step *promptStep) captureStart(ctx context.Context, fields map[string]any)
 	if checkout.repo == "" {
 		return
 	}
-	cfg, err := config.LoadV2(step.turn.directory())
+	cfg, err := step.turn.runtime.writer.config.v2Loader().Load(step.turn.directory())
 	if err != nil || cfg["snapshots"] == false {
 		return
 	}
+	checkout.cachedTree = step.turn.snapshotTree
 	tree, err := checkout.capture(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "capture initial V2 snapshot", "session", step.turn.row.ID, "error", err)

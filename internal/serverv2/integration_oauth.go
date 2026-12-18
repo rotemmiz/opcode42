@@ -34,8 +34,20 @@ type oauthCompletion struct {
 	done chan error
 }
 
+type oauthResult struct {
+	Value   json.RawMessage `json:"value"`
+	Label   *string         `json:"label"`
+	Failure string          `json:"failure"`
+}
+
+type oauthDriver struct {
+	await  func(context.Context, *string) oauthResult
+	submit func(context.Context, string) (string, error)
+	close  func()
+}
+
 type oauthSignIn struct {
-	worker     *pluginbridge.V2Plugin
+	driver     oauthDriver
 	auth       oauthAuthorization
 	manual     chan oauthCompletion
 	completing bool
@@ -104,7 +116,24 @@ func (attempts *integrationAttempts) connectOAuth(w http.ResponseWriter, r *http
 			writeUnexpected(w, r, errors.New("plugin OAuth authorization failed"))
 			return
 		}
-		attempts.startOAuth(w, r, location, directory, attemptID, entry, payload.Label, worker, authorization)
+		attempts.startOAuth(w, r, location, directory, attemptID, entry, payload.Label, pluginOAuthDriver(worker, attemptID), authorization)
+		return
+	}
+	var driver oauthDriver
+	var authorization *oauthStart
+	var err error
+	switch integrationID {
+	case "openai":
+		driver, authorization, err = codexOAuth(r.Context(), payload.MethodID)
+	case "opencode":
+		driver, authorization, err = consoleOAuth(r.Context(), payload.MethodID, payload.Answer)
+	}
+	if err != nil {
+		writeIntegrationAuthorization(w, err.Error())
+		return
+	}
+	if authorization != nil {
+		attempts.startOAuth(w, r, location, directory, attemptID, entry, payload.Label, driver, authorization)
 		return
 	}
 	writeUnexpected(w, r, errors.New("OAuth connector not registered"))
@@ -112,21 +141,21 @@ func (attempts *integrationAttempts) connectOAuth(w http.ResponseWriter, r *http
 
 func (attempts *integrationAttempts) startOAuth(w http.ResponseWriter, r *http.Request, location sessionLocation,
 	directory, attemptID string, entry v2provider.Integration, label *string,
-	worker *pluginbridge.V2Plugin, authorization *oauthStart,
+	driver oauthDriver, authorization *oauthStart,
 ) {
 	switch authorization.Mode {
 	case "auto", "code":
 	default:
-		closePluginOAuth(worker, attemptID)
-		writeUnexpected(w, r, errors.New("invalid plugin OAuth authorization mode"))
+		driver.close()
+		writeUnexpected(w, r, errors.New("invalid OAuth authorization mode"))
 		return
 	}
 	oauth := &oauthSignIn{
-		worker: worker, auth: authorization.oauthAuthorization, manual: make(chan oauthCompletion, 1),
+		driver: driver, auth: authorization.oauthAuthorization, manual: make(chan oauthCompletion, 1),
 	}
 	attempt := &integrationAttempt{kind: "OAuth", directory: directory, integration: entry, oauth: oauth}
 	start, err := attempts.start(attemptID, attempt, authorization.Expires, func(ctx context.Context) {
-		defer closePluginOAuth(worker, attemptID)
+		defer driver.close()
 		if oauth.auth.Mode == "auto" {
 			_ = attempts.finishOAuth(ctx, attemptID, attempt, nil, label)
 			return
@@ -144,7 +173,7 @@ func (attempts *integrationAttempts) startOAuth(w http.ResponseWriter, r *http.R
 		}
 	})
 	if err != nil {
-		closePluginOAuth(worker, attemptID)
+		driver.close()
 		writeUnexpected(w, r, err)
 		return
 	}
@@ -163,26 +192,17 @@ func closePluginOAuth(worker *pluginbridge.V2Plugin, attemptID string) {
 func (attempts *integrationAttempts) finishOAuth(ctx context.Context, attemptID string, attempt *integrationAttempt,
 	code, label *string,
 ) error {
-	raw, err := attempt.oauth.worker.AwaitOAuth(ctx, attemptID, code)
+	result := attempt.oauth.driver.await(ctx, code)
 	if ctx.Err() != nil {
 		return attempts.settle(ctx, attemptID, attempt, nil, "", nil)
 	}
-	var result struct {
-		Value   json.RawMessage `json:"value"`
-		Label   *string         `json:"label"`
-		Failure string          `json:"failure"`
-	}
-	if err != nil || bytes.Equal(raw, []byte("null")) || json.Unmarshal(raw, &result) != nil {
-		result.Failure = "Authentication failed"
-	} else if result.Failure == "" {
-		if !validOAuthCredential(result.Value) {
-			result.Failure = "Invalid OAuth credential"
-		}
+	if result.Failure == "" && !validOAuthCredential(result.Value) {
+		result.Failure = "Invalid OAuth credential"
 	}
 	if label == nil {
 		label = result.Label
 	}
-	err = attempts.settle(ctx, attemptID, attempt, result.Value, result.Failure, label)
+	err := attempts.settle(ctx, attemptID, attempt, result.Value, result.Failure, label)
 	if err != nil {
 		return err
 	}
@@ -194,7 +214,7 @@ func (attempts *integrationAttempts) finishOAuth(ctx context.Context, attemptID 
 
 func validOAuthCredential(raw json.RawMessage) bool {
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-	return err == nil && sessionWriteSchemas()["oauthCredential"].Validate(value) == nil
+	return err == nil && sessionWriteSchema("Credential.OAuth").Validate(value) == nil
 }
 
 func (attempts *integrationAttempts) completeOAuth(w http.ResponseWriter, r *http.Request) {
@@ -229,7 +249,15 @@ func (attempts *integrationAttempts) completeOAuth(w http.ResponseWriter, r *htt
 	if oauth.auth.Mode == "auto" && oauth.auth.Paste && payload.Code != nil {
 		attempts.mu.Unlock()
 		releaseLocation(r.Context())
-		submitOAuth(w, r, oauth.worker, attemptID, *payload.Code)
+		failure, err := oauth.driver.submit(r.Context(), *payload.Code)
+		switch {
+		case err != nil:
+			writeUnexpected(w, r, err)
+		case failure != "":
+			writeIntegrationAuthorization(w, failure)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
 		return
 	}
 	if oauth.auth.Mode == "code" && payload.Code == nil {
@@ -262,22 +290,29 @@ func (attempts *integrationAttempts) completeOAuth(w http.ResponseWriter, r *htt
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func submitOAuth(w http.ResponseWriter, r *http.Request, worker *pluginbridge.V2Plugin, attemptID, code string) {
-	raw, err := worker.Call(r.Context(), "integration.oauth.submit", map[string]string{"attemptID": attemptID, "code": code})
-	if err != nil {
-		writeUnexpected(w, r, err)
-		return
+func pluginOAuthDriver(worker *pluginbridge.V2Plugin, attemptID string) oauthDriver {
+	return oauthDriver{
+		await: func(ctx context.Context, code *string) oauthResult {
+			raw, err := worker.AwaitOAuth(ctx, attemptID, code)
+			var result oauthResult
+			if err != nil || bytes.Equal(raw, []byte("null")) || json.Unmarshal(raw, &result) != nil {
+				return oauthResult{Failure: "Authentication failed"}
+			}
+			return result
+		},
+		submit: func(ctx context.Context, code string) (string, error) {
+			raw, err := worker.Call(ctx, "integration.oauth.submit", map[string]string{"attemptID": attemptID, "code": code})
+			if err != nil {
+				return "", err
+			}
+			var result struct {
+				Failure string `json:"failure"`
+			}
+			if err := json.Unmarshal(raw, &result); err != nil {
+				return "", errors.New("invalid OAuth submit result")
+			}
+			return result.Failure, nil
+		},
+		close: func() { closePluginOAuth(worker, attemptID) },
 	}
-	var result struct {
-		Failure string `json:"failure"`
-	}
-	if err := json.Unmarshal(raw, &result); err != nil {
-		writeUnexpected(w, r, errors.New("invalid OAuth submit result"))
-		return
-	}
-	if result.Failure != "" {
-		writeIntegrationAuthorization(w, result.Failure)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }

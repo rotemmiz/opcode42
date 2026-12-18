@@ -1,7 +1,7 @@
-# goreleaser config for the Opcode42 daemon (plan 13 §Packaging & Ops).
+# goreleaser config for the Opcode42 daemon and terminal client.
 #
-# Produces a static, CGO-free daemon and packages the pinned PTY helper per
-# platform. The daemon uses pure-Go SQLite and targets a size under 40 MB.
+# Produces CGO-free binaries and packages the pinned V2 worker, Bun,
+# PTY helper, and ripgrep per platform.
 # Validate locally with:
 #   goreleaser check
 #   goreleaser release --snapshot --clean
@@ -13,6 +13,8 @@ before:
   hooks:
     - go mod tidy
     - bash scripts/stage-pty-helper.sh
+    - bash scripts/stage-v2-plugin-host.sh
+    - bash scripts/stage-ripgrep.sh
 
 builds:
   - id: opcoded
@@ -25,11 +27,21 @@ builds:
     ldflags:
       # Stamp the version from the git tag (plan 13: -X main.version).
       - -s -w -X main.version={{ .Version }}
-    # NOTE: windows is intentionally omitted. internal/lsp/service.go uses
-    # Unix-only syscalls (Setpgid/Getpgid/Kill) without build constraints, so a
-    # windows/amd64 cross-build fails today. Re-add windows here once the daemon
-    # is made Windows-portable (tracked as a plan 13 followup; the Windows
-    # service wrapper in §"Windows Service" depends on it).
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+  - id: opcode-tui
+    main: ./cmd/opcode-tui
+    binary: opcode-tui
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
     goos:
       - linux
       - darwin
@@ -41,6 +53,7 @@ archives:
   - id: opcode42
     ids:
       - opcoded
+      - opcode-tui
     # opcode42_linux_amd64.tar.gz, etc. (plan 13 artifact naming).
     name_template: >-
       {{ .ProjectName }}_{{ .Os }}_{{ .Arch }}
@@ -53,6 +66,16 @@ archives:
         strip_parent: true
       - src: .release-assets/pty-helper/{{ .Os }}_{{ .Arch }}/opencode-pty-LICENSE
         strip_parent: true
+      - src: .release-assets/v2-plugin-host/{{ .Os }}_{{ .Arch }}/bun
+        strip_parent: true
+      - src: .release-assets/v2-plugin-host/Bun-LICENSE.md
+        strip_parent: true
+      - src: .release-assets/v2-plugin-host/worker/
+        dst: opcode42-plugin-host
+      - src: .release-assets/ripgrep/{{ .Os }}_{{ .Arch }}/rg
+        strip_parent: true
+      - src: .release-assets/ripgrep/licenses/
+        dst: ripgrep-licenses
 
 checksum:
   name_template: "checksums.txt"
@@ -80,8 +103,15 @@ dockers:
     dockerfile: Dockerfile
     goos: linux
     goarch: amd64
+    ids:
+      - opcoded
     extra_files:
       - .release-assets/pty-helper/linux_amd64
+      - .release-assets/v2-plugin-host/linux_amd64/bun
+      - .release-assets/v2-plugin-host/Bun-LICENSE.md
+      - .release-assets/v2-plugin-host/worker
+      - .release-assets/ripgrep/linux_amd64/rg
+      - .release-assets/ripgrep/licenses
     build_flag_templates:
       - "--platform=linux/amd64"
       - "--label=org.opencontainers.image.title={{ .ProjectName }}"
@@ -93,8 +123,15 @@ dockers:
     dockerfile: Dockerfile
     goos: linux
     goarch: arm64
+    ids:
+      - opcoded
     extra_files:
       - .release-assets/pty-helper/linux_arm64
+      - .release-assets/v2-plugin-host/linux_arm64/bun
+      - .release-assets/v2-plugin-host/Bun-LICENSE.md
+      - .release-assets/v2-plugin-host/worker
+      - .release-assets/ripgrep/linux_arm64/rg
+      - .release-assets/ripgrep/licenses
     build_flag_templates:
       - "--platform=linux/arm64"
       - "--label=org.opencontainers.image.title={{ .ProjectName }}"

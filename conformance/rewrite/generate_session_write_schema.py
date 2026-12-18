@@ -78,6 +78,21 @@ def generate():
     include("command", request("/api/session/{sessionID}/command"))
     include("prompt", request("/api/session/{sessionID}/prompt"))
     include("generate", request("/api/session/{sessionID}/generate"))
+    include("generateText", request("/api/experimental/generate/text"))
+    include("generateDecisions", request("/api/experimental/generate/decisions"))
+    include("blobUpdate", request("/api/experimental/blob/{blobID}", "patch"))
+    for action in ("write", "sync", "subscribe", "unsubscribe"):
+        include("space" + action.capitalize(), request("/api/experimental/space/" + action))
+    include("automationCreate", request("/api/experimental/automation"))
+    include("machineAdd", request("/api/experimental/machine"))
+    include("machineUpdate", request("/api/experimental/machine/{name}/update"))
+    include("wellKnownAdd", request("/api/experimental/integration/wellknown"))
+    include("voiceSession", request("/api/experimental/voice/session"))
+    include("webSearch", request("/api/websearch"))
+    include("artifactCreate", request("/api/experimental/artifacts"))
+    include("artifactUpdate", request("/api/experimental/artifacts/{artifactID}", "patch"))
+    include("generateVideo", request("/api/experimental/generate/video"))
+    include("generateImage", request("/api/experimental/generate/image"))
     include("sessionMove", request("/api/session/{sessionID}/move"))
     include("sessionCompact", request("/api/session/{sessionID}/compact"))
     include("synthetic", request("/api/session/{sessionID}/synthetic"))
@@ -111,6 +126,13 @@ def generate():
     include("integrationCommand", request("/api/integration/{integrationID}/connect/command"))
     include("oauthStart", request("/api/integration/{integrationID}/connect/oauth"))
     include("oauthComplete", request("/api/integration/{integrationID}/connect/oauth/{attemptID}/complete"))
+    include("pluginCheck", request("/api/plugin/check"))
+    include("pluginUpdate", request("/api/plugin/update"))
+    push = "/api/experimental/push"
+    include("pushRegister", request(push + "/device/{deviceID}", "put"))
+    include("pushDeviceUpdate", request(push + "/device/{deviceID}", "patch"))
+    include("pushBell", request(push + "/session/{sessionID}", "put"))
+    include("pushSettings", request(push + "/settings", "put"))
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$comment": "Generated from conformance/rewrite/openapi/v2.4.5.json by generate_session_write_schema.py",

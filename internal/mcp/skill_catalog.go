@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
 
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -60,11 +61,15 @@ type Skill struct {
 	ID          string
 	Description string
 
-	name  string
-	uri   string
-	files map[string]skillResource
-	owner *skillConnection
+	name    string
+	uri     string
+	version string
+	files   map[string]skillResource
+	owner   *skillConnection
 }
+
+// Version binds approval to the advertised skill and every resource digest.
+func (skill Skill) Version() string { return skill.version }
 
 type skillResource struct {
 	URI    string `json:"uri"`
@@ -101,7 +106,7 @@ func newSkillConnection(ctx context.Context, server Server, key string, client s
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	return &skillConnection{
-		server: server.Name, key: key, client: client, ctx: ctx, cancel: cancel, timeout: timeout, execution: execution,
+		server: server.Name, key: key, client: client, ctx: ctx, cancel: cancel, timeout: server.catalogTimeout(timeout), execution: execution,
 		cache: &skillFileCache{verified: make(map[skillCacheKey][]byte)},
 	}
 }
@@ -318,7 +323,23 @@ func (c *skillConnection) parse(entry listedSkill) (Skill, bool) {
 		return Skill{}, false
 	}
 	return Skill{Description: *entry.Frontmatter.Description, name: entry.Frontmatter.Name,
-		uri: entry.URI, files: files, owner: c}, true
+		uri: entry.URI, version: skillVersion(c.server, entry), files: files, owner: c}, true
+}
+
+func skillVersion(server string, entry listedSkill) string {
+	parts := []string{server, entry.URI}
+	for _, file := range entry.Resources {
+		parts = append(parts, file.URI+" "+file.Digest)
+	}
+	// Upstream sorts and length-prefixes the fields in UTF-16 code units.
+	slices.SortFunc(parts[2:], func(a, b string) int {
+		return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b)))
+	})
+	hash := sha256.New()
+	for _, part := range parts {
+		_, _ = fmt.Fprintf(hash, "%d:%s", len(utf16.Encode([]rune(part))), part)
+	}
+	return fmt.Sprintf("sha256:%x", hash.Sum(nil))
 }
 
 func nameSkills(server string, entries []Skill) []Skill {

@@ -12,9 +12,20 @@ import (
 var locationInteractionCancelled = promptFault{Type: "aborted", Message: "Interaction cancelled because the location shut down"}
 
 func (tools *promptTools) executeMCP(ctx context.Context, turn promptExecution, scope *mcpLocation, messageID, agent string, span *assistantSpan) ([]json.RawMessage, map[string]any, error) {
+	result, err := tools.callMCP(ctx, turn, scope, messageID, agent, span, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	content, err := mcpToolContent(result)
+	return content, map[string]any{"truncated": false}, err
+}
+
+func (tools *promptTools) callMCP(ctx context.Context, turn promptExecution, scope *mcpLocation, messageID, agent string,
+	span *assistantSpan, codeModePath string,
+) (*mcp.CallToolResult, error) {
 	unavailable := promptFault{Type: "tool.execution", Message: fmt.Sprintf("Tool %q is unavailable", span.Name)}
 	if scope == nil {
-		return nil, nil, unavailable
+		return nil, unavailable
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -22,14 +33,14 @@ func (tools *promptTools) executeMCP(ctx context.Context, turn promptExecution, 
 	defer stop()
 	available := scope.manager.HasTool(ctx, span.Name)
 	if cause := context.Cause(scope.ctx); cause != nil {
-		return nil, nil, cause
+		return nil, cause
 	}
 	if !available {
-		return nil, nil, unavailable
+		return nil, unavailable
 	}
 	var input map[string]any
 	if err := json.Unmarshal(span.State.Input, &input); err != nil {
-		return nil, nil, promptFault{Type: "tool.execution", Message: "Invalid MCP tool arguments"}
+		return nil, promptFault{Type: "tool.execution", Message: "Invalid MCP tool arguments"}
 	}
 	resources := []string{"*"}
 	decision, err := tools.permissions.authorize(ctx, turn.row.ID, permissionInput{
@@ -37,27 +48,27 @@ func (tools *promptTools) executeMCP(ctx context.Context, turn promptExecution, 
 		Source: &permissionSource{Type: "tool", MessageID: messageID, ID: span.ID},
 	})
 	if cause := context.Cause(scope.ctx); cause != nil {
-		return nil, nil, cause
+		return nil, cause
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if decision.Effect != permissionAllow {
 		message := decision.Message
 		if message == "" {
 			message = "MCP tool permission denied"
 		}
-		return nil, nil, promptFault{Type: "tool.execution", Message: message}
+		return nil, promptFault{Type: "tool.execution", Message: message}
 	}
-	result, found, err := scope.manager.CallToolResult(ctx, span.Name, input)
+	result, found, err := scope.manager.CallSessionToolResult(ctx, turn.row.ID, span.Name, codeModePath, input)
 	if cause := context.Cause(scope.ctx); cause != nil && (err != nil || !found) {
-		return nil, nil, cause
+		return nil, cause
 	}
 	if err != nil {
-		return nil, nil, promptFault{Type: "tool.execution", Message: err.Error()}
+		return nil, promptFault{Type: "tool.execution", Message: err.Error()}
 	}
 	if !found || result == nil {
-		return nil, nil, unavailable
+		return nil, unavailable
 	}
 	if result.IsError {
 		var details []string
@@ -70,10 +81,9 @@ func (tools *promptTools) executeMCP(ctx context.Context, turn promptExecution, 
 		if message == "" {
 			message = "MCP tool returned an error"
 		}
-		return nil, nil, promptFault{Type: "tool.execution", Message: message}
+		return nil, promptFault{Type: "tool.execution", Message: message}
 	}
-	content, err := mcpToolContent(result)
-	return content, map[string]any{"truncated": false}, err
+	return result, nil
 }
 
 func mcpToolContent(result *mcp.CallToolResult) ([]json.RawMessage, error) {
@@ -84,9 +94,9 @@ func mcpToolContent(result *mcp.CallToolResult) ([]json.RawMessage, error) {
 		case mcp.TextContent:
 			value = map[string]string{"type": "text", "text": item.Text}
 		case mcp.ImageContent:
-			value = mcpFileContent(item.Data, item.MIMEType)
+			value = toolFileContent(item.Data, item.MIMEType)
 		case mcp.AudioContent:
-			value = mcpFileContent(item.Data, item.MIMEType)
+			value = toolFileContent(item.Data, item.MIMEType)
 		case mcp.ResourceLink:
 			value = map[string]string{"type": "text", "text": item.URI}
 		case mcp.EmbeddedResource:
@@ -94,7 +104,7 @@ func mcpToolContent(result *mcp.CallToolResult) ([]json.RawMessage, error) {
 			case mcp.TextResourceContents:
 				value = map[string]string{"type": "text", "text": resource.Text}
 			case mcp.BlobResourceContents:
-				value = mcpFileContent(resource.Blob, resource.MIMEType)
+				value = toolFileContent(resource.Blob, resource.MIMEType)
 			}
 		}
 		if value == nil {
@@ -120,7 +130,7 @@ func mcpToolContent(result *mcp.CallToolResult) ([]json.RawMessage, error) {
 	return content, nil
 }
 
-func mcpFileContent(data, mime string) map[string]string {
+func toolFileContent(data, mime string) map[string]string {
 	if mime == "" {
 		mime = "application/octet-stream"
 	}

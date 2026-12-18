@@ -21,22 +21,28 @@ import (
 
 	"github.com/rotemmiz/opcode42/internal/pluginbridge"
 	"github.com/rotemmiz/opcode42/internal/session"
+	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
 type pluginRoutes struct {
-	host   *pluginbridge.V2Host
-	cwd    string
-	inbox  promptInbox
-	events *eventFeed
-	config *configRoutes
-	codecs sync.Map
+	host        *pluginbridge.V2Host
+	browser     *browserTunnel
+	cwd         string
+	inbox       promptInbox
+	events      *eventFeed
+	config      *configRoutes
+	permissions *permissionRuntime
+	codecs      sync.Map
 }
 
 func (routes *pluginRoutes) list(w http.ResponseWriter, r *http.Request) {
 	location, directory, ok := routes.location(w, r)
-	if !ok {
-		return
+	if ok {
+		routes.writeCatalog(w, location, directory)
 	}
+}
+
+func (routes *pluginRoutes) writeCatalog(w http.ResponseWriter, location sessionLocation, directory string) {
 	items := []any{}
 	if routes.host != nil {
 		items = routes.host.Catalog(directory)
@@ -85,9 +91,23 @@ func (routes *pluginRoutes) snapshot(directory string) ([]*pluginbridge.V2Plugin
 
 func (routes *pluginRoutes) callbacks(directory string) pluginbridge.V2PluginCallbacks {
 	return pluginbridge.V2PluginCallbacks{
-		Prompt:             routes.inbox.pluginPrompt,
+		Prompt:          routes.inbox.pluginPrompt,
+		Session:         routes.inbox.writer.effectSession,
+		SubscribeEvents: routes.events.subscribePlugin,
+		AssertPermission: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			return routes.permissions.assertPlugin(ctx, directory, raw)
+		},
+		LocationInfo: func(ctx context.Context) any {
+			return locationInfo{Directory: directory, Project: resolveLiveLocationProject(ctx, worktree.Resolve(directory))}
+		},
+		EmitRPC: func(kind string, data json.RawMessage) {
+			routes.events.publishVolatile(kind, directory, data)
+		},
 		IntegrationChanged: func() { routes.events.publishVolatile("integration.updated", directory, struct{}{}) },
+		ArtifactChanged:    func() { routes.events.publishVolatile("artifact.updated", directory, struct{}{}) },
+		WebSearchChanged:   func() { routes.events.publishVolatile("websearch.updated", directory, struct{}{}) },
 		Ready: func() {
+			routes.config.trackReadyPlugins(directory)
 			routes.events.publishVolatile("plugin.updated", directory, struct{}{})
 			routes.config.changed()
 		},
@@ -99,11 +119,46 @@ func (routes *pluginRoutes) callbacks(directory string) pluginbridge.V2PluginCal
 			return scopedCatalog{sessionLocation{Directory: directory}, skills.rows}, nil
 		},
 		SkillsChanged: func() { routes.config.refreshSkillSnapshot(directory) },
+		AgentsChanged: func() error { return routes.config.refreshAgentSnapshot(directory, true) },
 		ReadReferences: func() any {
 			return scopedCatalog{sessionLocation{Directory: directory}, routes.config.currentReferences(directory)}
 		},
 		ReferencesChanged: routes.config.changed,
 	}
+}
+
+// The loaded plugin uses the same session operations as stock's in-process host.
+func (writer sessionWriter) effectSession(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	input, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("expected a session operation object")
+	}
+	sessionID, _ := input["sessionID"].(string)
+	if !strings.HasPrefix(sessionID, "ses") {
+		return nil, invalidRequest("Params", "sessionID", invalidSessionID)
+	}
+	if method == "session.get" {
+		row, err := writer.sessions.GetV2(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		return nativeSession(row), nil
+	}
+	value, err = decodeSessionWriteValue(sessionWriteSchema("update"), input, "")
+	if err != nil {
+		return nil, err
+	}
+	var patch session.V2Patch
+	if invalid := decodeSessionWritePayload(value.(map[string]any), &patch); invalid != nil {
+		return nil, invalid
+	}
+	return nil, writer.applyMutation(func() ([]session.V2MutationEvent, error) {
+		return writer.sessions.UpdateV2(ctx, sessionID, patch)
+	})
 }
 
 func (routes *pluginRoutes) rpc(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +189,14 @@ func (routes *pluginRoutes) rpc(w http.ResponseWriter, r *http.Request) {
 		for _, plugin := range routes.host.Current(directory) {
 			methods := plugin.Methods()
 			if metadata, found := methods[key]; found {
-				routes.callRPC(w, r, plugin, key, metadata, values["input"])
+				var mode struct {
+					Effect bool `json:"effect"`
+				}
+				if json.Unmarshal(metadata, &mode) == nil && mode.Effect {
+					routes.callEffectRPC(w, r, plugin, key, values)
+				} else {
+					routes.callRPC(w, r, plugin, key, metadata, values["input"])
+				}
 				return
 			}
 			for name := range methods {
@@ -147,6 +209,40 @@ func (routes *pluginRoutes) rpc(w http.ResponseWriter, r *http.Request) {
 	} else {
 		writeRPCError(w, http.StatusBadRequest, "rpc.unavailable", "RPC is unavailable: "+rpcID)
 	}
+}
+
+func (routes *pluginRoutes) callEffectRPC(w http.ResponseWriter, r *http.Request, plugin *pluginbridge.V2Plugin, method string, payload map[string]any) {
+	// A retiring location must be able to cancel a long-lived handler.
+	releaseLocation(r.Context())
+	reply, err := plugin.CallEffectRPC(r.Context(), method, payload)
+	var result struct {
+		Output json.RawMessage `json:"output"`
+		Error  *struct {
+			Type    string          `json:"type"`
+			Message string          `json:"message"`
+			Data    json.RawMessage `json:"data,omitempty"`
+		} `json:"error"`
+	}
+	if err != nil || json.Unmarshal(reply, &result) != nil {
+		writeRPCError(w, http.StatusInternalServerError, "rpc.internal", "RPC call failed")
+		return
+	}
+	if result.Error != nil {
+		if result.Error.Type == "rpc.internal" || result.Error.Type == "rpc.invalid_output" {
+			writeRPCError(w, http.StatusInternalServerError, result.Error.Type, result.Error.Message)
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, struct {
+			Tag     string          `json:"_tag"`
+			Type    string          `json:"type"`
+			Message string          `json:"message"`
+			Data    json.RawMessage `json:"data,omitempty"`
+		}{"RpcError", result.Error.Type, result.Error.Message, result.Error.Data})
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Output json.RawMessage `json:"output,omitempty"`
+	}{Output: result.Output})
 }
 
 type rpcCodecs struct{ input, output *jsonschema.Schema }
@@ -271,7 +367,7 @@ func (inbox promptInbox) pluginPrompt(ctx context.Context, directory string, raw
 			return nil, err
 		}
 	}
-	projected, err := decodeSessionWriteValue(sessionWriteSchemas()["prompt"], input, "")
+	projected, err := decodeSessionWriteValue(sessionWriteSchema("prompt"), input, "")
 	if err != nil {
 		return nil, err
 	}

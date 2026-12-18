@@ -36,7 +36,7 @@ func TestH16_PromptAppend(t *testing.T) {
 }
 
 func TestH16_SessionSelect(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_old"})
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_old"})
 	props, _ := json.Marshal(map[string]any{"sessionID": "ses_new"})
 	nm, cmd, ok := m.handleTUIControlEvent("tui.session.select", props)
 	if !ok {

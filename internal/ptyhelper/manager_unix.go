@@ -235,11 +235,12 @@ func claim(ctx context.Context, directory string, reg registration, ticket strin
 }
 
 func readRegistration(directory string) (registration, error) {
-	if err := privateOwnedPath(directory, os.ModeDir); err != nil {
+	path := filepath.Join(directory, "service.json")
+	// The helper sets the directory's final mode before publishing this file.
+	if err := privateOwnedPath(path, 0); err != nil {
 		return registration{}, err
 	}
-	path := filepath.Join(directory, "service.json")
-	if err := privateOwnedPath(path, 0); err != nil {
+	if err := privateOwnedPath(directory, os.ModeDir); err != nil {
 		return registration{}, err
 	}
 	file, err := os.Open(path)

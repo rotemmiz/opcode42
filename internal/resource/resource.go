@@ -1,11 +1,5 @@
-// Package resource loads the opencode-compatible community resources the daemon
-// serves: agents (.opencode/agent(s)/**/*.md), commands (.opencode/command(s)/
-// **/*.md), and the provider list (models.dev catalog + config overlay + auth
-// detection). It mirrors opencode's loaders (packages/opencode/src/config/
-// agent.ts, command.ts; provider/provider.ts) closely enough for the same
-// .opencode/ directory to surface the same agents/commands. Skills, instructions,
-// remote config, and the full provider-catalog codegen from plan 04 are out of
-// scope for this slice.
+// Package resource discovers workspace agents, commands, skills, instructions,
+// and references from configuration and their registered sources.
 package resource
 
 import (

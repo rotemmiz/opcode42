@@ -26,11 +26,7 @@ func modelClient(providerID, canonical, wireModel, baseURL, explicitURL string, 
 		headers = codexHeaders(auth.Codex)
 	}
 	for _, scope := range []map[string]any{options, settings, entry, modelConfig, variant, request} {
-		for key, value := range object(scope["headers"]) {
-			if value, ok := value.(string); ok {
-				headers[strings.ToLower(key)] = value
-			}
-		}
+		addModelHeaders(headers, object(scope["headers"]))
 	}
 	capability := llm.Capability{
 		ToolCalls: model.ToolCall, Reasoning: model.Reasoning,
@@ -78,8 +74,58 @@ func modelClient(providerID, canonical, wireModel, baseURL, explicitURL string, 
 		return openai.NewResponses(opts, providerID)
 	case "@opencode/ai/providers/xai":
 		return openai.NewEndpointResponses(opts, providerID)
+	case "@opencode/ai/providers/openai-compatible", "@ai-sdk/openai-compatible":
+		opts.UseMaxCompletionTokens = compatibleCompletionLimit(providerID, baseURL, entry, modelConfig)
 	}
+	providerCompatibility := object(entry["compatibility"])
+	modelCompatibility := object(modelConfig["compatibility"])
+	opts.ReasoningField = firstNonempty(text(modelCompatibility["reasoningField"]), text(providerCompatibility["reasoningField"]))
+	requireReasoning, modelOverride := modelCompatibility["requireReasoning"].(bool)
+	if !modelOverride {
+		requireReasoning, _ = providerCompatibility["requireReasoning"].(bool)
+	}
+	opts.RequireReasoning = requireReasoning
 	return openai.New(opts)
+}
+
+func compatibleCompletionLimit(providerID, baseURL string, provider, model map[string]any) bool {
+	switch firstNonempty(text(object(model["compatibility"])["maxTokensField"]),
+		text(object(provider["compatibility"])["maxTokensField"])) {
+	case "max_tokens":
+		return false
+	case "max_completion_tokens":
+		return true
+	}
+	// Match OpenCode 2.4.5's Chat Completions exceptions for hosts that still require max_tokens.
+	switch strings.ToLower(providerID) {
+	case "deepseek", "moonshotai", "togetherai", "zai", "zai-coding-plan", "zhipuai", "zhipuai-coding-plan",
+		"nvidia", "cerebras", "chutes", "cloudflare-ai-gateway", "cloudflare-workers-ai":
+		return false
+	}
+	baseURL = strings.ToLower(baseURL)
+	for _, endpoint := range []string{"deepseek.com", "api.moonshot.ai", "api.together.", "api.z.ai", "open.bigmodel.cn",
+		"integrate.api.nvidia.com", "cerebras.ai", "llm.chutes.ai", "gateway.ai.cloudflare.com", "api.cloudflare.com"} {
+		if strings.Contains(baseURL, endpoint) {
+			return false
+		}
+	}
+	return true
+}
+
+func addModelHeaders(headers map[string]string, items map[string]any) {
+	for key, value := range items {
+		if value, ok := value.(string); ok {
+			headers[strings.ToLower(key)] = value
+		}
+	}
+}
+
+func usesResponsesSocket(client llm.Provider, providerID string, entry map[string]any) bool {
+	if _, ok := client.(*openai.ResponsesClient); !ok {
+		return false
+	}
+	transport := firstNonempty(text(object(entry["settings"])["transport"]), text(object(entry["options"])["transport"]))
+	return transport == "websocket" || (transport == "" && providerID == "openai")
 }
 
 // ValidBaseURL checks the API root accepted for a configured model or request hook.

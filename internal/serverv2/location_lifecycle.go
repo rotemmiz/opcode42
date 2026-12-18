@@ -24,6 +24,7 @@ type locationLifecycle struct {
 	forms       *v2Forms
 	permissions *permissionRuntime
 	signIns     *integrationAttempts
+	prompts     *promptRuntime
 
 	mutation sync.Mutex
 	mu       sync.Mutex
@@ -33,7 +34,8 @@ type locationLifecycle struct {
 
 type liveLocation struct {
 	sync.RWMutex
-	project atomic.Pointer[locationProject]
+	projectMu sync.Mutex
+	project   atomic.Pointer[locationProject]
 }
 
 type locationRequestKey struct{}
@@ -103,12 +105,19 @@ func resolveLiveLocationProject(ctx context.Context, directory string) locationP
 	if request == nil || request.scope == nil {
 		return resolveLocationProject(ctx, directory)
 	}
-	if project := request.scope.project.Load(); project != nil {
+	scope := request.scope
+	if project := scope.project.Load(); project != nil {
+		return *project
+	}
+	// Only the first request for this live location needs to run Git.
+	scope.projectMu.Lock()
+	defer scope.projectMu.Unlock()
+	if project := scope.project.Load(); project != nil {
 		return *project
 	}
 	project := resolveLocationProject(ctx, directory)
-	if ctx.Err() == nil && !request.scope.project.CompareAndSwap(nil, &project) {
-		return *request.scope.project.Load()
+	if ctx.Err() == nil {
+		scope.project.Store(&project)
 	}
 	return project
 }
@@ -231,6 +240,10 @@ type disposedServices struct {
 
 func (locations *locationLifecycle) dispose(directory string) (disposedServices, error) {
 	locations.signIns.evict(directory)
+	if locations.plugins.browser != nil {
+		locations.plugins.browser.revokeLocation(directory)
+	}
+	locations.prompts.closeLocationModelSockets(directory)
 	unlock := locations.permissions.writer.lockMutations()
 	mcp := locations.mcp.detach(directory)
 	locations.forms.evict(directory)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare native V2 config PATCH, scoped read, and reload with OpenCode 2.4.5."""
+"""Compare native V2 config PATCH, scoped read, flags, and reload with OpenCode 2.4.5."""
 
 import argparse
 from contextlib import ExitStack
@@ -25,6 +25,8 @@ from v2_session_write_fixture import post
 
 PATCH = "/api/experimental/config"
 CONFIG = "/api/config"
+FLAGS = "/api/experimental/flag"
+CODE_MODE = "full_codemode"
 UPDATED = "config.updated"
 ARRAY = ["keep.md", "also-keep.md"]
 COMMENT = "retain unrelated nested config"
@@ -69,6 +71,10 @@ def collect(daemon, state, report):
 
     def patch(label, body, directory=workspace, *, auth=BASIC, path=None):
         return call(port, label, "PATCH", path or scoped(PATCH, directory), body, auth)
+
+    def flag(label, enabled, directory=workspace, *, path=None):
+        reply = call(port, label, "GET", path or scoped(FLAGS, directory))
+        check(label, reply, response({"location": {"directory": str(directory)}, "data": {CODE_MODE: enabled}}))
 
     def disk(label, expected):
         raw = target.read_text()
@@ -155,11 +161,18 @@ def collect(daemon, state, report):
         missing = state / "missing"
         check("auth-precedes-location", patch("auth", "{", missing, auth=None), AUTH_REQUIRED)
         check("wrong-auth", patch("wrong-auth", {}, auth="Basic " + credential(password="wrong")), AUTH_REQUIRED)
+        flag("flags-release-default", False, path=FLAGS)
+        check("flags-auth", call(port, "flags-auth", "GET", scoped(FLAGS, missing), auth=None), AUTH_REQUIRED)
+        check("flags-invalid-query", call(port, "flags-invalid-query", "GET", FLAGS + "?location=invalid"), response({
+            "_tag": "InvalidRequestError", "message": 'Expected object\n  at ["location"]', "kind": "Query",
+        }, 400))
         for label, directory in (("missing-location", missing), ("relative-location", "relative")):
-            check(label, patch(label, "{", directory), response({
+            expected = response({
                 "_tag": "LocationNotFoundError", "location": {"directory": str(directory)},
                 "message": f"Location not found: {directory}",
-            }, 404))
+            }, 404)
+            check(label, patch(label, "{", directory), expected)
+            check("flags-" + label, call(port, "flags-" + label, "GET", scoped(FLAGS, directory)), expected)
         for label, payload, message in (
             ("missing-body", None, "Expected Config.Patch"),
             ("invalid-json", "{", "Expected a valid JSON body"),
@@ -227,6 +240,31 @@ def collect(daemon, state, report):
         document("file-watch-config", workspace, shell="/bin/sh")
         check("file-watch-launches-no-child", echo_log.exists(), False)
 
+        target.write_text(json.dumps({"experimental": {CODE_MODE: True, "media_blob": True}}))
+        local.write_text(json.dumps({"experimental": {"media_blob": False}}))
+        check("reload-flag-main", patch("reload-flag-main", {}), EMPTY)
+        check("reload-flag-other", patch("reload-flag-other", {}, other), EMPTY)
+        flag("flags-global-explicit", True)
+        flag("flags-project-block-replaces-global", False, other)
+
+        target.write_text(json.dumps({"experimental": {"all_flags": True, "media_blob": True}}))
+        check("reload-flag-wildcard", patch("reload-flag-wildcard", {}), EMPTY)
+        check("reload-other-wildcard", patch("reload-other-wildcard", {}, other), EMPTY)
+        flag("flags-global-wildcard", True)
+        flag("flags-global-wildcard-with-project-block", True, other)
+        local.write_text(json.dumps({"experimental": {CODE_MODE: False}}))
+        check("reload-flag-project-disabled", patch("reload-flag-project-disabled", {}, other), EMPTY)
+        flag("flags-project-disabled", False, other)
+
+    for label, overrides, expected in (
+        ("flags-env-wildcard", "all", True),
+        ("flags-env-explicit-disable", f"all, {CODE_MODE}, -{CODE_MODE}", False),
+        ("flags-env-last-enable", f"-{CODE_MODE}, {CODE_MODE}", True),
+    ):
+        with server(daemon, state, workspace, {**env, "OPENCODE_FLAGS": overrides}) as (port, _, _):
+            flag(label + "-main", expected)
+            flag(label + "-other", expected, other)
+
     for existing_json in (True, False):
         label = "existing-json" if existing_json else "new-jsonc"
         home = state / label
@@ -246,6 +284,38 @@ def collect(daemon, state, report):
             check(label, call(port, label, "PATCH", PATCH, {"shell": "/bin/bash"}), EMPTY)
             check(label + "-target", json.loads(path.read_text()), {**expected, "shell": "/bin/bash"})
             check(label + "-explicit-file", explicit_file.read_text(), '{"instructions":["external.md"]}\n')
+
+    def rule(action, resource, effect):
+        return {"action": action, "resource": resource, "effect": effect}
+
+    source = workspace / "opencode.jsonc"
+    original = """{
+      // The order of the wildcard and its exceptions is part of the policy.
+      "tools": {"bash": false, "task": true},
+      "permission": {"bash": {"*": "deny", "printf allowed*": "allow", "printf override*": "allow"}, "write": "ask"},
+      "permissions": [{"action": "shell", "resource": "printf override*", "effect": "deny"}]
+    }\n"""
+    source.write_text(original)
+    with server(daemon, state, workspace, env) as (port, _, _):
+        reply = call(port, "legacy-permissions", "GET", CONFIG)
+        entries = reply.get("body", [])
+        info = next((entry.get("info") for entry in entries if entry.get("path") == str(source)), {})
+        rules = [
+            rule("shell", "*", "deny"), rule("subagent", "*", "allow"), rule("shell", "*", "deny"),
+            rule("shell", "printf allowed*", "allow"), rule("shell", "printf override*", "allow"),
+            rule("edit", "*", "ask"), rule("shell", "printf override*", "deny"),
+        ]
+        check("legacy-permissions-ordered", info.get("permissions"), rules)
+        endpoint = scoped("/api/agent/build", workspace)
+        for _ in range(50):
+            reply = request(port, endpoint, BASIC)
+            resolved = reply.get("body", {}).get("data", {}).get("permissions", [])
+            if rules[0] in resolved:
+                break
+            time.sleep(0.05)
+        observed["legacy-permissions-agent"] = reply
+        check("legacy-permissions-agent", [item for item in resolved if item in rules], rules)
+    check("legacy-permissions-source-unchanged", source.read_text(), original)
 
 
 def main():

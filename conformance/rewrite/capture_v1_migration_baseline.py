@@ -155,7 +155,7 @@ def server(binary, db, cwd, provider, output, phase, *, v2=False):
     arguments = ["--host", "127.0.0.1", "--port", "0"]
     if v2:
         env["OPENCODE_PASSWORD"] = PASSWORD
-        arguments.append("--experimental-v2")
+        arguments.insert(0, "serve")
     with daemon(binary, arguments, cwd, env,
                 output / f"{phase}.log", r"listening on (http://127\.0\.0\.1:\d+)") as (port, process):
         if v2:

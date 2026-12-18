@@ -10,6 +10,7 @@ on:
       - "internal/engine/provider/**"
       - "internal/project/**"
       - "internal/pty/**"
+      - "internal/ptyhelper/**"
       - "internal/serverv2/**"
       - "internal/session/**"
       - "internal/storage/**"
@@ -26,6 +27,7 @@ on:
       - "conformance/rewrite/fixtures/v2.4.5.json"
       - "conformance/rewrite/fixtures/android-*-v2.4.5.json"
       - "scripts/android-e2e.sh"
+      - "scripts/stage-pty-helper.sh"
       - "scripts/android-release-smoke.py"
       - "scripts/build-android-release.sh"
       - "scripts/build-android-release-fixture.sh"
@@ -43,6 +45,7 @@ on:
       - "internal/engine/provider/**"
       - "internal/project/**"
       - "internal/pty/**"
+      - "internal/ptyhelper/**"
       - "internal/serverv2/**"
       - "internal/session/**"
       - "internal/storage/**"
@@ -59,6 +62,7 @@ on:
       - "conformance/rewrite/fixtures/v2.4.5.json"
       - "conformance/rewrite/fixtures/android-*-v2.4.5.json"
       - "scripts/android-e2e.sh"
+      - "scripts/stage-pty-helper.sh"
       - "scripts/android-release-smoke.py"
       - "scripts/build-android-release.sh"
       - "scripts/build-android-release-fixture.sh"
@@ -195,42 +199,42 @@ jobs:
             echo "::error::Expected exactly one signed release APK"
             exit 1
           fi
+          release_smoke_args=(--serial "$ANDROID_SERIAL" --version-name "$release_version" --version-code "$release_code"
+            "${push_smoke_args[@]}")
           python3 scripts/android-release-smoke.py "${release_apks[0]}" "$ANDROID_E2E_V2_ORACLE" \
-            "$ANDROID_E2E_OUTPUT_DIR/signed-release" --serial "$ANDROID_SERIAL" \
-            --version-name "$release_version" --version-code "$release_code" "${push_smoke_args[@]}"
-          if [[ -n "$SIGNED_APK_ARTIFACT" ]]; then exit 0; fi
-
-          scripts/android-e2e.sh v2-discovery
-          scripts/android-e2e.sh v2
-          scripts/android-e2e.sh v2-stream
-          scripts/android-e2e.sh v2-catalog
-          scripts/android-e2e.sh v2-decisions
-          scripts/android-e2e.sh v2-workspace
-          scripts/android-e2e.sh v2-pty
-          scripts/android-e2e.sh v2-persistent-pty
-          scripts/android-e2e.sh v2-push
-          scripts/android-e2e.sh v2-media
-          scripts/android-e2e.sh v2-events
-          scripts/android-e2e.sh v2-events-tool
-          scripts/android-e2e.sh v2-usability
+            "$ANDROID_E2E_OUTPUT_DIR/signed-release" "${release_smoke_args[@]}"
 
           go_candidate="$RUNNER_TEMP/opcoded-android-read"
           go_settings="$RUNNER_TEMP/opcoded-android-read.json"
           go build -o "$go_candidate" ./cmd/opcoded
           jq -n --arg version "$("$go_candidate" -version)" \
-            '{version: $version, arguments: ["-experimental-v2", "-host", "127.0.0.1", "-port", "<port>"],
+            '{version: $version, arguments: ["-host", "127.0.0.1", "-port", "<port>"],
               password_env: "OPENCODE_PASSWORD"}' > "$go_settings"
           sha256sum "$go_candidate" "$go_settings" > "$ANDROID_E2E_OUTPUT_DIR/go-candidate-sha256sums.txt"
+          python3 scripts/android-release-smoke.py "${release_apks[0]}" "$go_candidate" \
+            "$ANDROID_E2E_OUTPUT_DIR/signed-release-go" --candidate-config "$go_settings" "${release_smoke_args[@]}"
+          if [[ -n "$SIGNED_APK_ARTIFACT" ]]; then exit 0; fi
+
+          bash scripts/stage-pty-helper.sh linux_amd64 "$RUNNER_TEMP"
+          sha256sum "$RUNNER_TEMP/opencode-pty" >> "$ANDROID_E2E_OUTPUT_DIR/go-candidate-sha256sums.txt"
+
+          adb shell svc wifi enable
+          profiles=(
+            v2-discovery v2 v2-stream v2-catalog v2-decisions v2-workspace v2-pty
+            v2-persistent-pty v2-push v2-media v2-events v2-events-tool v2-usability
+          )
+          for profile in "${profiles[@]}"; do
+            scripts/android-e2e.sh "$profile"
+          done
+
           (
             unset ANDROID_E2E_V2_ORACLE
             export ANDROID_E2E_V2_CANDIDATE="$go_candidate"
             export ANDROID_E2E_V2_CANDIDATE_CONFIG="$go_settings"
             export ANDROID_E2E_OUTPUT_DIR="$ANDROID_E2E_OUTPUT_DIR/go-candidate"
-            scripts/android-e2e.sh v2 opensPagedHistoryAndSwitchesBetweenSavedV2Servers
-            scripts/android-e2e.sh v2-stream
-            scripts/android-e2e.sh v2-decisions
-            scripts/android-e2e.sh v2-events-tool
-            scripts/android-e2e.sh v2-pty
+            for profile in "${profiles[@]}"; do
+              scripts/android-e2e.sh "$profile"
+            done
           )
 
       - name: Upload screen recording and test logs
@@ -244,7 +248,7 @@ jobs:
             ${{ runner.temp }}/android-e2e/**/*.png
             ${{ runner.temp }}/android-e2e/**/*.mp4
             ${{ runner.temp }}/android-e2e/**/v2-fixture.json
-            ${{ runner.temp }}/android-e2e/signed-release/evidence.json
+            ${{ runner.temp }}/android-e2e/signed-release*/evidence.json
             ${{ runner.temp }}/android-e2e/**/event-proxy.jsonl
             ${{ runner.temp }}/android-e2e/**/native-tool-events.jsonl
           if-no-files-found: ignore

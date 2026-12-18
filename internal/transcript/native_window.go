@@ -36,6 +36,14 @@ type nativeToolResult struct {
 	Value json.RawMessage `json:"value"`
 }
 
+type nativeToolContent struct {
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
+	URI  string `json:"uri,omitempty"`
+	MIME string `json:"mime,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
 type nativeMedia struct {
 	Source struct {
 		Type      string `json:"type"`
@@ -84,12 +92,7 @@ func encodeModelPart(part llm.ContentPart) (nativePart, error) {
 		return encoded, err
 	case llm.ContentToolResult:
 		encoded.ID, encoded.Name = part.ToolCallID, part.ToolName
-		kind := "text"
-		if part.IsError {
-			kind = "error"
-		}
-		value, _ := json.Marshal(part.Output)
-		encoded.Result = &nativeToolResult{Type: kind, Value: value}
+		encoded.Result = encodeNativeToolResult(part)
 	case llm.ContentCompaction:
 		if part.Checkpoint == nil {
 			return nativePart{}, errors.New("missing model checkpoint")
@@ -99,6 +102,27 @@ func encodeModelPart(part llm.ContentPart) (nativePart, error) {
 		return nativePart{}, fmt.Errorf("unsupported model message part %q", part.Kind)
 	}
 	return encoded, nil
+}
+
+func encodeNativeToolResult(part llm.ContentPart) *nativeToolResult {
+	var value any = part.Output
+	kind := "text"
+	switch {
+	case part.IsError:
+		kind = "error"
+	case len(part.ToolFiles) > 0:
+		kind = "content"
+		items := make([]nativeToolContent, 0, 1+len(part.ToolFiles))
+		if part.Output != "" {
+			items = append(items, nativeToolContent{Type: "text", Text: part.Output})
+		}
+		for _, file := range part.ToolFiles {
+			items = append(items, nativeToolContent{Type: "file", URI: file.URL, MIME: file.MediaType, Name: file.Filename})
+		}
+		value = items
+	}
+	raw, _ := json.Marshal(value)
+	return &nativeToolResult{Type: kind, Value: raw}
 }
 
 // DecodeModelMessages reads a plugin-edited request or provider checkpoint.
@@ -143,13 +167,33 @@ func decodeModelPart(part nativePart, role llm.Role, providerID string) (llm.Con
 		}
 	case "tool-result":
 		if part.ID != "" && part.Name != "" && part.Result != nil && json.Valid(part.Result.Value) {
+			decoded := llm.ContentPart{Kind: llm.ContentToolResult, ToolCallID: part.ID, ToolName: part.Name,
+				IsError: part.Result.Type == "error"}
+			if part.Result.Type == "content" {
+				var items []nativeToolContent
+				if err := json.Unmarshal(part.Result.Value, &items); err != nil {
+					return llm.ContentPart{}, err
+				}
+				var text []string
+				for _, item := range items {
+					switch item.Type {
+					case "text":
+						text = append(text, item.Text)
+					case "file":
+						decoded.ToolFiles = append(decoded.ToolFiles, llm.ContentPart{Kind: llm.ContentFile,
+							MediaType: item.MIME, URL: item.URI, Filename: item.Name})
+					}
+				}
+				decoded.Output = strings.Join(text, "\n")
+				return decoded, nil
+			}
 			output := string(part.Result.Value)
 			var content string
 			if json.Unmarshal(part.Result.Value, &content) == nil {
 				output = content
 			}
-			return llm.ContentPart{Kind: llm.ContentToolResult, ToolCallID: part.ID, ToolName: part.Name,
-				Output: output, IsError: part.Result.Type == "error"}, nil
+			decoded.Output = output
+			return decoded, nil
 		}
 	case "compaction":
 		if role == llm.RoleAssistant && providerID != "" && part.Provider == providerID && part.Encrypted != "" && part.Text == nil {

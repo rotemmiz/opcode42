@@ -6,6 +6,7 @@ import base64
 import contextlib
 import hashlib
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import time
 from urllib.parse import quote, urlencode
 
@@ -35,6 +37,55 @@ UNAUTHORIZED = {"_tag": "UnauthorizedError", "message": "Authentication required
 DIRECTORY = "location[directory]"
 PERSISTENT_PTY = {"persistentPty": True}
 ORIGIN = "git-fixture.invalid/team/bootstrap"
+
+
+class FixtureHTTPHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, value, mime="application/json"):
+        body = json.dumps(value).encode() if mime == "application/json" else value
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@contextlib.contextmanager
+def loopback_http(handler):
+    with ThreadingHTTPServer((HOST, 0), handler) as listener:
+        worker = Thread(target=listener.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://{HOST}:{listener.server_port}"
+        finally:
+            listener.shutdown()
+            worker.join()
+
+
+def pair_checks(exercise, label, description):
+    """Run comparable stock and candidate checks in isolated state directories."""
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--oracle", type=Path, required=True)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--candidate-config", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    results = {}
+    with tempfile.TemporaryDirectory(prefix="v2-pair-") as tmp:
+        for role, binary, settings in (("oracle", args.oracle, None), ("candidate", args.candidate, args.candidate_config)):
+            state = Path(tmp) / role
+            state.mkdir()
+            results[role] = exercise(select_daemon(binary, settings, state), state)
+    oracle, candidate = (results[role]["checks"] for role in ("oracle", "candidate"))
+    failures = sorted(key for key in oracle.keys() | candidate.keys() if oracle.get(key) != candidate.get(key))
+    results["failures"] = failures
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(results, indent=2) + "\n")
+    if failures:
+        raise RuntimeError(f"{label} differs in {failures}: {args.output}")
+    print(f"{label} matched stock for {len(oracle)} checks. Evidence: {args.output}")
 
 
 def git(workspace, env, *args):
@@ -105,7 +156,7 @@ def request(port, path, authorization=None, headers=None, method="GET"):
 
 
 @contextlib.contextmanager
-def server(daemon, state, workspace, env):
+def server(daemon, state, workspace, env, *, crash_on_exit=False, password=PASSWORD):
     password_env = daemon.settings["password_env"]
     if password_env in env:
         raise ValueError(f"password_env must not replace a fixture variable: {password_env}")
@@ -115,14 +166,14 @@ def server(daemon, state, workspace, env):
     args = [str(port) if arg == "<port>" else arg for arg in daemon.settings["arguments"]]
     log = state / "server.log"
     with log.open("wb") as output, subprocess.Popen(
-        [daemon.binary, *args], cwd=workspace, env={**env, password_env: PASSWORD},
+        [daemon.binary, *args], cwd=workspace, env={**env, password_env: password},
         stdout=output, stderr=output, stdin=subprocess.DEVNULL, start_new_session=True,
     ) as process:
         try:
             deadline = time.monotonic() + 15
             while process.poll() is None and time.monotonic() < deadline:
                 try:
-                    ready = request(port, daemon.settings["readiness"], f"Basic {credential()}")
+                    ready = request(port, daemon.settings["readiness"], f"Basic {credential(password=password)}")
                 except (ConnectionError, TimeoutError, http.client.HTTPException):
                     time.sleep(0.05)
                     continue
@@ -136,14 +187,18 @@ def server(daemon, state, workspace, env):
                 tail = stream.read().decode(errors="replace")
             raise RuntimeError(f"server did not become ready (exit={process.poll()}): {tail}")
         finally:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGTERM)
-            try:
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    process.wait(timeout=3)
-            finally:
+            if crash_on_exit:
+                # Leave the process daemon alive so the next listener exercises recovery.
+                process.kill()
+            else:
                 with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
+                    os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        process.wait(timeout=3)
+                finally:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
             process.wait(timeout=3)
 
 

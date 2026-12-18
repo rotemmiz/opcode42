@@ -272,8 +272,7 @@ func (m Model) sidebarView() string {
 	}
 
 	// AGENTS section (plan 08e §C3 / 08h H5) — live sub-agent status, only while
-	// the open session has children. Renamed from TASKS so it is not confused
-	// with session todos (tasks dock). Status dot (spinner while running, ✓
+	// the open session has children. Status dot (spinner while running, ✓
 	// when completed) + the child's subagentLabel. Omitted when no children.
 	if kids := m.childrenOf(m.cfg.SessionID); len(kids) > 0 {
 		b.WriteString("\n")
@@ -321,13 +320,14 @@ func (m Model) sidebarView() string {
 	dot := s.InkOn(s.P.Green, panelBg).Render("•")
 	// Space + label must own panelBg; an unstyled " " becomes stream-Bg white
 	// on the light sidebar (same for Bold — rebuild from InkOn so Bg sticks).
+	label := dot + s.SpaceOn(panelBg) + s.InkOn(s.P.Fg, panelBg).Bold(true).Render("Opcode42")
 	build := m.renderNativeBuildBadge(panelBg)
 	if build == "" {
 		build = faint.Render(" dev")
+	} else if lipgloss.Width(label+build) > sidebarContentWidth {
+		build = "\n" + lipgloss.Wrap(build, sidebarContentWidth, "")
 	}
-	foot.WriteString(dot + s.SpaceOn(panelBg) +
-		s.InkOn(s.P.Fg, panelBg).Bold(true).Render("Opcode42") +
-		build + "\n")
+	foot.WriteString(label + build + "\n")
 
 	pad := m.height - lipgloss.Height(body) - lipgloss.Height(foot.String())
 	if pad < 0 {

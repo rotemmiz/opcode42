@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/pty"
 	"github.com/rotemmiz/opcode42/internal/session"
@@ -158,7 +157,7 @@ func (routes *sessionShellRoutes) admit(ctx context.Context, sessionID string, s
 		directory = routes.writer.cwd
 	}
 	cwd := resolveLocationPath(routes.writer.cwd, directory)
-	cfg, err := config.LoadV2(cwd)
+	cfg, err := routes.writer.config.v2Loader().Load(cwd)
 	if err != nil {
 		return nil, err
 	}

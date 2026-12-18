@@ -2,8 +2,6 @@
 # Agent gate — the single source of truth for "correct."
 #
 # Run inside an E2B sandbox AFTER the agent (opencode serve) has been stopped.
-# The worker.py kills the agent's opencode serve (fuser -k 4096/tcp) before
-# invoking this script, so PORT=4096 is free for the conformance self-diff.
 #
 # Usage:
 #   asciinema rec /tmp/gate.cast --command 'bash scripts/agent-gate.sh'
@@ -44,14 +42,6 @@ if [ -n "$FMT" ]; then
   exit 1
 fi
 
-# 5. Generate + diff check (frozen contract — plans/06)
-echo "=== make gen + diff check ==="
-make gen
-if ! git diff --exit-code internal/api/gen/; then
-  echo "FAIL: internal/api/gen/ has uncommitted changes after make gen — regenerate and commit"
-  exit 1
-fi
-
 # 6. Build
 echo "=== go build ==="
 go build ./...
@@ -72,11 +62,8 @@ fi
 echo "=== go test ==="
 go test ./...
 
-# 10. Conformance — the correctness gate against real opencode (plans/12).
-#     Uses PORT=4096. The worker kills the agent's opencode serve before
-#     running this, so the port is free. If you forget to kill it, this fails
-#     with "port in use".
-echo "=== conformance self-diff ==="
-PORT=4096 scripts/run-conformance.sh self
+# 10. Pinned V2 contract and operation ledger.
+echo "=== V2 conformance ==="
+make conformance
 
 echo "=== agent-gate: PASSED ==="

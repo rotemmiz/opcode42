@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/session"
 )
@@ -46,7 +45,7 @@ func (runtime *promptRuntime) move(w http.ResponseWriter, r *http.Request) {
 		writeMoveDestinationError(w, "Not a directory: "+directory)
 		return
 	}
-	if _, err := config.LoadV2(directory); err != nil {
+	if _, err := writer.config.v2Loader().Load(directory); err != nil {
 		writeMoveDestinationError(w, "Directory is unavailable: "+directory)
 		return
 	}
@@ -108,6 +107,7 @@ func (runtime *promptRuntime) moveTree(ctx context.Context, source session.ReadR
 		if err != nil {
 			return err
 		}
+		runtime.closeModelSocket(source.ID)
 		writer.publishMutations(events)
 	}
 	children, err := writer.sessions.ListV2(ctx, session.ReadFilter{ParentID: source.ID, Directory: &source.Directory, Limit: math.MaxInt})

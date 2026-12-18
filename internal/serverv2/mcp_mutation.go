@@ -53,13 +53,9 @@ func (runtime *nativeMCP) transition(directory, name, action string, entry map[s
 	if err != nil {
 		return err
 	}
-	runtime.mu.Lock()
-	if runtime.closed || runtime.scopes[directory] != scope {
-		runtime.mu.Unlock()
+	if !runtime.trackWork(directory, scope) {
 		return context.Canceled
 	}
-	scope.work.Add(1)
-	runtime.mu.Unlock()
 	defer scope.work.Done()
 	ctx := scope.ctx
 

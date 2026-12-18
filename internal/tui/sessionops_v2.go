@@ -22,17 +22,7 @@ func (m Model) ownNativeRoute(inner tea.Msg) nativeRouteMsg {
 	return nativeRouteMsg{client: m.native, epoch: m.nativeHistoryEpoch, directory: m.cfg.Directory, inner: inner}
 }
 
-func (m Model) readSessionHistory(id string) tea.Cmd {
-	if !m.nativeMode {
-		return loadMessagesCmd(m.ctx, m.client, id)
-	}
-	return m.loadNativeHistory(id, "")
-}
-
 func (m Model) createSession() tea.Cmd {
-	if !m.nativeMode {
-		return newSessionCmd(m.ctx, m.client)
-	}
 	if m.native == nil || m.serverVersion == "" {
 		return nil
 	}
@@ -44,9 +34,6 @@ func (m Model) createSession() tea.Cmd {
 }
 
 func (m Model) deleteSession(id string) tea.Cmd {
-	if !m.nativeMode {
-		return deleteSessionCmd(m.ctx, m.client, id)
-	}
 	if m.native == nil || id == "" {
 		return nil
 	}
@@ -57,9 +44,6 @@ func (m Model) deleteSession(id string) tea.Cmd {
 }
 
 func (m Model) renameSession(id, title string) tea.Cmd {
-	if !m.nativeMode {
-		return renameSessionCmd(m.ctx, m.client, id, title)
-	}
 	if m.native == nil || id == "" {
 		return nil
 	}
@@ -74,9 +58,6 @@ func (m Model) renameSession(id, title string) tea.Cmd {
 }
 
 func (m Model) forkSession(id, before, prompt string) tea.Cmd {
-	if !m.nativeMode {
-		return forkSessionCmd(m.ctx, m.client, id, before, prompt)
-	}
 	if m.native == nil || id == "" {
 		return nil
 	}
@@ -87,9 +68,6 @@ func (m Model) forkSession(id, before, prompt string) tea.Cmd {
 }
 
 func (m Model) abortSession(id string) tea.Cmd {
-	if !m.nativeMode {
-		return abortSessionCmd(m.ctx, m.client, id)
-	}
 	if m.native == nil || id == "" {
 		return nil
 	}
@@ -152,7 +130,7 @@ func (m Model) submitNativeShell(command string) (tea.Model, tea.Cmd) {
 	}
 }
 
-func (m Model) compactNativeSession() (Model, tea.Cmd) {
+func (m Model) compactSession() (Model, tea.Cmd) {
 	if m.native == nil || m.cfg.SessionID == "" {
 		m.status = "Open a session to summarize its context"
 		return m.rerenderChrome(), nil

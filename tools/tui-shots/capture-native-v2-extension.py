@@ -89,7 +89,7 @@ Screenshot extension-complete.png''')
     assistants = [message for message in messages if message["type"] == "assistant"]
     replies = [part["text"] for message in assistants for part in message["content"] if part["type"] == "text"]
     assert users == [expected] and replies == [REPLY], messages
-    assert all(message["model"]["providerID"] == "fixture" and message["model"]["id"] == "scripted"
+    assert all(message["model"] == {"providerID": "fixture", "id": "scripted", "variant": "default"}
                for message in assistants), messages
     return {"plugin": extension, "command": match[0], "status_before": before, "status_after": after,
             "session": SESSION, "outcome": result["outcome"], "messages": messages}

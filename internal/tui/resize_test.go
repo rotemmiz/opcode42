@@ -116,6 +116,7 @@ func TestWindowSize_StormCoalescesBodyRebuild(t *testing.T) {
 // rebuild. Local grid updates immediately; body settles; remote PUT is owed.
 func TestWindowSize_ConnectedPTYStillRerendersBody(t *testing.T) {
 	m := seededSessionModel(t)
+	m = m.configureNativeURL("http://x")
 	finalizeReasoning(&m)
 	m.ensureMDCache()
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})

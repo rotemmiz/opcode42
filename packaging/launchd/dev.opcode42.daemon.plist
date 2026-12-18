@@ -5,11 +5,11 @@
   Install (per-user LaunchAgent):
     cp packaging/launchd/dev.opcode42.daemon.plist ~/Library/LaunchAgents/
     # Set a password if you bind beyond loopback (otherwise the daemon refuses):
-    # launchctl setenv OPENCODE_SERVER_PASSWORD "$(openssl rand -base64 24)"
+    # launchctl setenv OPENCODE_PASSWORD "$(openssl rand -base64 24)"
     launchctl load ~/Library/LaunchAgents/dev.opcode42.daemon.plist
 
-  Install opcoded and opencode-pty from the unpacked release into the same directory.
-  Replace /usr/local/bin/opcoded with your install path if different.
+  Extract the release into its own directory with all bundled runtime files.
+  Replace /usr/local/bin/opcoded with the full path to opcoded in that directory.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

@@ -16,7 +16,11 @@ import (
 // The public OpenCode client and token endpoint used by its legacy Codex sign-ins.
 const (
 	codexClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
-	codexTokenURL = "https://auth.openai.com/oauth/token"
+	codexIssuer   = "https://auth.openai.com"
+	codexTokenURL = codexIssuer + "/oauth/token"
+
+	CodexBrowserMethod = "chatgpt-browser"
+	CodexDeviceMethod  = "chatgpt-headless"
 )
 
 var codexTokenClient = &http.Client{
@@ -37,7 +41,7 @@ type codexCredential struct {
 
 // IsCodexMethod identifies the browser and device sign-ins for the Codex backend.
 func IsCodexMethod(method string) bool {
-	return method == "chatgpt-browser" || method == "chatgpt-headless"
+	return method == CodexBrowserMethod || method == CodexDeviceMethod
 }
 
 // RefreshCodex renews the access token for a selected native Codex credential.
@@ -51,15 +55,26 @@ func refreshCodex(ctx context.Context, client *http.Client, previous json.RawMes
 		!IsCodexMethod(value.MethodID) || value.Refresh == "" {
 		return nil, errors.New("codex credential is missing refresh information")
 	}
-	resp, err := postTokenForm(ctx, client, codexTokenURL, url.Values{
-		"grant_type": {"refresh_token"}, "refresh_token": {value.Refresh}, "client_id": {codexClientID},
+	return requestCodexCredential(ctx, client, value, url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {value.Refresh},
 	})
+}
+
+func exchangeCodexCode(ctx context.Context, client *http.Client, method, code, redirect, verifier string) (json.RawMessage, error) {
+	return requestCodexCredential(ctx, client, codexCredential{Type: "oauth", MethodID: method}, url.Values{
+		"grant_type": {"authorization_code"}, "redirect_uri": {redirect}, "code": {code}, "code_verifier": {verifier},
+	})
+}
+
+func requestCodexCredential(ctx context.Context, client *http.Client, value codexCredential, form url.Values) (json.RawMessage, error) {
+	form.Set("client_id", codexClientID)
+	resp, err := postTokenForm(ctx, client, codexTokenURL, form)
 	if err != nil {
 		return nil, fmt.Errorf("codex token request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("codex token endpoint returned HTTP %d", resp.StatusCode)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("Request failed: %d", resp.StatusCode) //nolint:staticcheck // OpenCode reports this text in the OAuth attempt.
 	}
 	var tokens tokenResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tokens); err != nil || tokens.AccessToken == "" {
@@ -68,6 +83,9 @@ func refreshCodex(ctx context.Context, client *http.Client, previous json.RawMes
 	value.Access = tokens.AccessToken
 	if tokens.RefreshToken != "" {
 		value.Refresh = tokens.RefreshToken
+	}
+	if value.Refresh == "" {
+		return nil, errors.New("invalid Codex token response")
 	}
 	expiresIn := int64(3600)
 	if tokens.ExpiresIn != nil {

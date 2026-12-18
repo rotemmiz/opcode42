@@ -32,7 +32,7 @@ func TestNativeToolReconcilesLiveAndDurableStateByCallID(t *testing.T) {
 	durable := Part{ID: canonical, MessageID: message, SessionID: session, Type: "tool", Tool: "shell", CallID: call,
 		State: json.RawMessage(`{"status":"running","input":{"command":"printf fixture"}}`)}
 	item := wireWithParts{Info: mirror.messages[session][0], Parts: []Part{durable}}
-	mirror = mirror.ingestNativePage(session, []wireWithParts{item})
+	mirror = mirror.ingestNativePage(session, []wireWithParts{item}, false)
 	apply("session.tool.progress", `"id":"`+call+`","metadata":{"output":"stale"}`)
 	parts := mirror.parts[message]
 	if len(parts) != 1 || parts[0].ID != canonical {

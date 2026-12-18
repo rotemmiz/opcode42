@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/transcript"
 )
@@ -201,7 +200,7 @@ func (routes revertRoutes) readIdle(w http.ResponseWriter, r *http.Request, id s
 
 func (routes revertRoutes) checkout(ctx context.Context, row session.ReadRow) snapshotCheckout {
 	directory := resolveLocationPath(routes.writer.cwd, row.Directory)
-	cfg, err := config.LoadV2(directory)
+	cfg, err := routes.writer.config.v2Loader().Load(directory)
 	if err != nil || cfg["snapshots"] == false {
 		return snapshotCheckout{}
 	}

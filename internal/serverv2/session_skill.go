@@ -100,17 +100,26 @@ func (inbox promptInbox) commitSkill(ctx context.Context, row session.ReadRow, d
 	return nil
 }
 
-func closedCodeModeWorker(row session.ReadRow) bool {
+type codeModeSessionMarker struct {
+	ChildID    string `json:"childID"`
+	Structured *bool  `json:"structured"`
+	Closed     bool   `json:"closed"`
+}
+
+func codeModeWorker(row session.ReadRow) *codeModeSessionMarker {
 	if row.Native == nil || len(row.Native.Metadata) == 0 {
-		return false
+		return nil
 	}
 	var metadata struct {
-		Agent struct {
-			ChildID    string `json:"childID"`
-			Structured *bool  `json:"structured"`
-			Closed     bool   `json:"closed"`
-		} `json:"codemodeAgent"`
+		Agent codeModeSessionMarker `json:"codemodeAgent"`
 	}
-	return json.Unmarshal(row.Native.Metadata, &metadata) == nil &&
-		metadata.Agent.ChildID == row.ID && metadata.Agent.Structured != nil && metadata.Agent.Closed
+	if json.Unmarshal(row.Native.Metadata, &metadata) != nil || metadata.Agent.ChildID != row.ID || metadata.Agent.Structured == nil {
+		return nil
+	}
+	return &metadata.Agent
+}
+
+func closedCodeModeWorker(row session.ReadRow) bool {
+	worker := codeModeWorker(row)
+	return worker != nil && worker.Closed
 }

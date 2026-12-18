@@ -38,10 +38,11 @@ type antBlock struct {
 	Input map[string]any `json:"input,omitempty"`
 	// tool_result
 	ToolUseID string `json:"tool_use_id,omitempty"`
-	Content   string `json:"content,omitempty"`
+	Content   any    `json:"content,omitempty"`
 	IsError   bool   `json:"is_error,omitempty"`
 	// image / document
 	Source *antSource `json:"source,omitempty"`
+	Title  string     `json:"title,omitempty"`
 }
 
 type antSource struct {
@@ -106,7 +107,27 @@ func (c *Client) renderMessage(m llm.ModelMessage) antMessage {
 			if p.Kind != llm.ContentToolResult {
 				continue
 			}
-			out.Content = append(out.Content, antBlock{Type: "tool_result", ToolUseID: p.ToolCallID, Content: p.Output, IsError: p.IsError})
+			result := antBlock{Type: "tool_result", ToolUseID: p.ToolCallID, IsError: p.IsError}
+			if p.Output != "" {
+				result.Content = p.Output
+			}
+			if len(p.ToolFiles) > 0 {
+				content := make([]antBlock, 0, 1+len(p.ToolFiles))
+				if p.Output != "" {
+					content = append(content, antBlock{Type: "text", Text: p.Output})
+				}
+				for _, file := range p.ToolFiles {
+					if file.MediaType == "application/pdf" {
+						block := mediaBlock("document", file)
+						block.Title = file.Filename
+						content = append(content, block)
+					} else {
+						content = append(content, mediaBlock("image", file))
+					}
+				}
+				result.Content = content
+			}
+			out.Content = append(out.Content, result)
 		}
 		return out
 	case llm.RoleAssistant:

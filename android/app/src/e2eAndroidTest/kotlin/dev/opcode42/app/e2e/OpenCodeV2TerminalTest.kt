@@ -1,6 +1,7 @@
 package dev.opcode42.app.e2e
 
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.Until
 import java.net.URLEncoder
 import java.util.regex.Pattern
@@ -13,12 +14,13 @@ import org.junit.Test
 class OpenCodeV2TerminalTest : AndroidJourney() {
     @Test
     fun typesResizesAndResumesTheSameReleasedV2Terminal() {
+        val title = "Primary V2 session 20"
         connect()
         openRail()
-        click("Primary V2 session 20")
-        element(By.res("chat-title").text("Primary V2 session 20"))
+        scrollTo(By.text(title), By.res("session-list"), Direction.UP).click()
+        element(By.res("chat-title").text(title))
         val session = request("GET", "/api/session").getJSONArray("data").let { rows ->
-            List(rows.length(), rows::getJSONObject).single { it.getString("title") == "Primary V2 session 20" }
+            List(rows.length(), rows::getJSONObject).single { it.getString("title") == title }
         }
         val directory = session.getJSONObject("location").getString("directory")
         val scope = "?location%5Bdirectory%5D=" + URLEncoder.encode(directory, Charsets.UTF_8.name())
@@ -59,14 +61,14 @@ class OpenCodeV2TerminalTest : AndroidJourney() {
         see("Shell exited with code 7")
         assertEquals(7, request("GET", detail).getJSONObject("data").getInt("exitCode"))
         icon("Close shell")
-        element(By.res("chat-title").text("Primary V2 session 20"))
+        element(By.res("chat-title").text(title))
         request("GET", detail, accepted = setOf(404))
         report("The released server retained the exit code until the APK removed the terminal.")
 
         overflow("Open terminal")
         element(By.res("terminal-status").text("Connected"))
         back()
-        element(By.res("chat-title").text("Primary V2 session 20"))
+        element(By.res("chat-title").text(title))
         val deadline = android.os.SystemClock.uptimeMillis() + 5_000
         while (request("GET", "/api/pty$scope").getJSONArray("data").length() != 0) {
             assertTrue("Leaving the terminal route left a running standard shell", android.os.SystemClock.uptimeMillis() < deadline)

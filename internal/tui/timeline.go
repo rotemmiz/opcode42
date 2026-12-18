@@ -1,12 +1,9 @@
 package tui
 
 import (
-	"context"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
 // Timeline + Status are the last two of the seven command modals (design
@@ -38,50 +35,20 @@ func (m Model) timelineItems() []timelineItem {
 	return out
 }
 
-// revertedMsg is the result of a revert/unrevert.
-type revertedMsg struct {
-	err       error
-	messageID string // the user turn reverted to (empty on unrevert/redo)
-	redo      bool   // true when this was an unrevert
-}
-
-// revertCmd reverts the session to before the given user turn — that turn and
-// every message after it are dropped (opencode's checkpoint mechanism); it is
-// reversible via POST /session/:id/unrevert.
-func revertCmd(ctx context.Context, c *opcode42client.Opcode42Client, sessionID, messageID string) tea.Cmd {
-	return func() tea.Msg {
-		err := c.PostJSON(ctx, "/session/"+sessionID+"/revert", map[string]string{"messageID": messageID}, nil)
-		return revertedMsg{err: err, messageID: messageID}
-	}
-}
-
-// unrevertCmd restores the last revert (POST /session/:id/unrevert) —
-// messages_redo / plan 08f H1b.
-func unrevertCmd(ctx context.Context, c *opcode42client.Opcode42Client, sessionID string) tea.Cmd {
-	return func() tea.Msg {
-		err := c.PostJSON(ctx, "/session/"+sessionID+"/unrevert", map[string]any{}, nil)
-		return revertedMsg{err: err, redo: true}
-	}
-}
-
 // undoTargetID returns the user message id to revert to, matching opencode
 // session.undo: the last user message strictly before the active revert
 // checkpoint (or the last user message when no checkpoint is set).
 func (m Model) undoTargetID() string {
-	cutoff := m.revertMessageID
 	items := m.timelineItems()
-	if m.nativeMode && cutoff != "" {
-		for index, item := range items {
-			if item.messageID == cutoff && index > 0 {
-				return items[index-1].messageID
-			}
-		}
+	if len(items) == 0 {
 		return ""
 	}
-	for i := len(items) - 1; i >= 0; i-- {
-		id := items[i].messageID
-		if cutoff == "" || id < cutoff {
-			return id
+	if m.revertMessageID == "" {
+		return items[len(items)-1].messageID
+	}
+	for index, item := range items {
+		if item.messageID == m.revertMessageID && index > 0 {
+			return items[index-1].messageID
 		}
 	}
 	return ""

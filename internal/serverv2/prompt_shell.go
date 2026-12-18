@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
-	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
 	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/pty"
@@ -26,7 +27,14 @@ const (
 type promptTools struct {
 	shells      *v2shell.Manager
 	permissions *permissionRuntime
+	forms       *v2Forms
 	mcp         *nativeMCP
+	videos      *videoRuntime
+	images      *imageRuntime
+	codeModeAPI http.Handler
+	ripgrep     string
+	outputDir   string
+	outputSweep atomic.Int64
 }
 
 type shellToolInput struct {
@@ -36,10 +44,29 @@ type shellToolInput struct {
 	Background bool   `json:"background"`
 }
 
-func (tools *promptTools) definitions(ctx context.Context, scope *mcpLocation) []llm.ToolDefinition {
+func (tools *promptTools) definitions(ctx context.Context, scope *mcpLocation, directory string) []llm.ToolDefinition {
 	definitions := []llm.ToolDefinition{}
 	if tools.shells != nil {
 		definitions = nativeToolDefinitions()
+		definitions = append(definitions, editToolDefinition())
+	}
+	if tools.permissions != nil {
+		definitions = append(definitions, readToolDefinition(), subagentToolDefinition(), skillToolDefinition())
+		if tools.forms != nil {
+			definitions = append(definitions, questionToolDefinition())
+		}
+		if tools.ripgrep != "" {
+			definitions = append(definitions, grepToolDefinition(), globToolDefinition())
+		}
+	}
+	if tools.videos != nil {
+		models, _, err := tools.videos.provider.SessionVideoModels(ctx, directory)
+		if err == nil && len(models) != 0 {
+			definitions = append(definitions, videoToolDefinition())
+		}
+	}
+	if tools.images != nil && tools.images.provider.HasSessionImageTool(ctx, directory) {
+		definitions = append(definitions, imageToolDefinition())
 	}
 	if scope != nil {
 		for _, def := range scope.manager.Tools(ctx) {
@@ -70,8 +97,37 @@ func nativeToolDefinitions() []llm.ToolDefinition {
 func (tools *promptTools) execute(ctx context.Context, turn promptExecution, scope *mcpLocation, messageID, agent string, span *assistantSpan) (
 	[]json.RawMessage, map[string]any, error,
 ) {
+	if span.Name == "read" && tools.permissions != nil {
+		return tools.readFile(ctx, turn, messageID, agent, span)
+	}
+	if span.Name == skillToolName && tools.permissions != nil {
+		return tools.loadPromptSkill(ctx, turn, messageID, agent, span)
+	}
+	if span.Name == questionToolName && tools.forms != nil && tools.permissions != nil {
+		return tools.askQuestion(ctx, turn, messageID, agent, span)
+	}
+	if tools.permissions != nil && tools.ripgrep != "" {
+		switch span.Name {
+		case grepToolName:
+			return tools.grepFiles(ctx, turn, messageID, agent, span)
+		case globToolName:
+			return tools.globFiles(ctx, turn, messageID, agent, span)
+		}
+	}
+	if span.Name == "subagent" && tools.permissions != nil {
+		return tools.runSubagent(ctx, turn, messageID, agent, span)
+	}
+	if span.Name == videoToolName && tools.videos != nil {
+		return tools.generateVideo(ctx, turn, messageID, agent, span)
+	}
+	if span.Name == imageToolName && tools.images != nil {
+		return tools.generateImage(ctx, turn, messageID, agent, span)
+	}
 	if span.Name == "write" && tools.shells != nil {
 		return tools.writeFile(ctx, turn, messageID, agent, span)
+	}
+	if span.Name == "edit" && tools.shells != nil {
+		return tools.editFile(ctx, turn, messageID, agent, span)
 	}
 	if span.Name != "shell" || tools.shells == nil {
 		return tools.executeMCP(ctx, turn, scope, messageID, agent, span)
@@ -80,6 +136,10 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	if err := json.Unmarshal(span.State.Input, &input); err != nil || input.Command == "" {
 		return nil, nil, shellToolFault("A shell command is required")
 	}
+	if turn.automation != nil && (input.Background || input.Timeout != nil) {
+		return nil, nil, shellToolFault("A shell in an automation runs until it exits or the script ends")
+	}
+	confined := turn.codeRun != nil || turn.automation != nil
 	timeout := defaultShellToolTimeout
 	if input.Timeout != nil {
 		if *input.Timeout < 0 || *input.Timeout > math.MaxInt64/int64(time.Millisecond) {
@@ -96,7 +156,7 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	if err != nil {
 		return nil, nil, shellToolFault("Resolve shell working directory: %v", err)
 	}
-	cfg, err := config.LoadV2(directory)
+	cfg, err := turn.runtime.writer.config.v2Loader().Load(directory)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -123,13 +183,28 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 			AssistantID: messageID, CallID: span.ID, RestartID: turn.claimID,
 		},
 	}
+	if confined {
+		// Retain process ownership for cancellation, but let the script own
+		// the foreground result and restart notice.
+		options.Tool.AssistantID, options.Tool.CallID, options.Tool.RestartID = "", "", ""
+		options.Timeout = timeout
+	}
+	if turn.automation != nil {
+		options.Tool.Automation = true
+		if deadline, ok := ctx.Deadline(); ok {
+			options.Timeout = time.Until(deadline)
+			if options.Timeout <= 0 {
+				return nil, nil, context.DeadlineExceeded
+			}
+		}
+	}
 	if input.Background {
 		options.Timeout = timeout
 		options.Metadata["background"] = true
 	}
 	observing, stopWait := context.WithCancel(ctx)
 	defer stopWait()
-	job := &toolShellJob{owner: turn.row, directory: turn.directory(), stopWait: stopWait}
+	job := &toolShellJob{owner: turn.row, directory: turn.directory(), stopWait: stopWait, inCodeMode: confined}
 	process, err := tools.startShell(ctx, turn, messageID, span, options, job, input.Background)
 	if err != nil {
 		return nil, nil, err
@@ -137,13 +212,17 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 	if input.Background {
 		return backgroundShellResult(process.Info(), 0)
 	}
-	waitCtx, cancel := context.WithTimeout(observing, timeout)
+	waitCtx := observing
+	if !confined {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(observing, timeout)
+		defer cancel()
+	}
 	info, waitErr := process.Wait(waitCtx)
-	cancel()
 	if turn.shuttingDown(ctx) && process.HandingOff() {
 		return nil, nil, errShellHandoff
 	}
-	timedOut := ctx.Err() == nil && errors.Is(waitErr, context.DeadlineExceeded)
+	timedOut := !confined && ctx.Err() == nil && errors.Is(waitErr, context.DeadlineExceeded)
 	backgrounded, cancelled, err := turn.runtime.finishShellObservation(ctx, job, timedOut)
 	if err != nil {
 		return nil, nil, err
@@ -165,6 +244,9 @@ func (tools *promptTools) execute(ctx context.Context, turn promptExecution, sco
 		defer cancel()
 		_, err := tools.shells.Remove(cleanup, options.Location, process.Info().ID)
 		return nil, nil, errors.Join(ctx.Err(), err)
+	}
+	if turn.automation != nil && info.Status == v2shell.TimedOut {
+		return nil, nil, context.DeadlineExceeded
 	}
 	if waitErr != nil && info.LostReason == "" {
 		return nil, nil, waitErr
@@ -227,6 +309,9 @@ func (tools *promptTools) startShell(ctx context.Context, turn promptExecution, 
 	}
 	process, err := tools.shells.Start(ctx, options, func(info v2shell.Info) {
 		writer.events.publishVolatile("shell.created", turn.directory(), map[string]any{"info": info})
+		if turn.automation != nil {
+			return
+		}
 		metadata := map[string]any{"shellID": info.ID}
 		span.State.Metadata = &metadata
 		writer.events.publishVolatile("session.tool.progress", turn.directory(), map[string]any{

@@ -53,13 +53,12 @@ func (m Model) nativePermissionsResult(msg nativePermissionsMsg) (tea.Model, tea
 	for _, row := range msg.pending {
 		permissions = upsertByID(permissions, nativePermission(row), func(item Permission) string { return item.ID })
 	}
-	return m.Update(permissionsReconciledMsg{permissions: permissions})
+	m.store.permissions = permissions
+	m.store.version++
+	return m.rerenderFull(), nil
 }
 
 func (m Model) permissionReply(request Permission, decision, message string) tea.Cmd {
-	if !m.nativeMode {
-		return replyPermissionCmd(m.ctx, m.client, request.ID, decision, message)
-	}
 	if m.native == nil {
 		return nil
 	}
@@ -74,13 +73,21 @@ func (m Model) nativePermissionReplied(msg nativePermissionRepliedMsg) (tea.Mode
 	if msg.client != m.native {
 		return m, nil
 	}
+	m.permState = permSetReplying(m.permState, false)
 	var status *openv2.HTTPError
 	if errors.As(msg.err, &status) && status.StatusCode == http.StatusNotFound {
 		// Refresh the list before treating a vanished request as settled.
-		m.permState = permSetReplying(m.permState, false)
 		return m.rerenderChrome(), m.requestNativePermissions()
 	}
-	return m.Update(permissionRepliedMsg{id: msg.request.ID, err: msg.err})
+	if msg.err != nil {
+		m.status = "permission reply failed (try again): " + msg.err.Error()
+		return m.rerenderChrome(), nil
+	}
+	m.permState = newPermissionState()
+	m.permRequestID = ""
+	m.store.permissions = removeByID(m.store.permissions, msg.request.ID, func(item Permission) string { return item.ID })
+	m.store.version++
+	return m.rerenderFull(), nil
 }
 
 func (m Model) nativePermissionFrame(event openv2.Event) (Model, tea.Cmd) {

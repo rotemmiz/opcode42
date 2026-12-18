@@ -3,17 +3,11 @@ package tui
 // peek.go — plan 08i §B/C/D: peek pane + lightbox + path/file open + fetch.
 
 import (
-	"context"
-	"encoding/base64"
-	"fmt"
-	"net/url"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
 // peekKind discriminates peek content.
@@ -281,10 +275,7 @@ func (m Model) openPeekPath(path string, lineHint int) (Model, tea.Cmd) {
 	if lineHint > 0 {
 		m = m.fireGhostCursor(path, lineHint)
 	}
-	if m.nativeMode {
-		return m, m.requestNativePeek(path)
-	}
-	return m, fetchPeekPathCmd(m.ctx, m.client, path)
+	return m, m.requestNativePeek(path)
 }
 
 func (m Model) openPeekDataURL(title, mime, dataURL string) Model {
@@ -330,14 +321,12 @@ func (m Model) scheduleMentionPeek() (Model, tea.Cmd) {
 	if path == "" || path == m.acPeekPath {
 		return m, nil
 	}
-	if m.nativeMode && (m.width < 100 || m.peek.layout == peekLayoutBottom) {
+	if m.width < 100 || m.peek.layout == peekLayoutBottom {
 		return m, nil
 	}
 	m.acPeekPath = path
 	next, cmd := m.openPeekPath(path, 0)
-	if m.nativeMode {
-		next.peek.focused = false
-	}
+	next.peek.focused = false
 	return next, cmd
 }
 
@@ -380,91 +369,6 @@ func (m Model) lastFilePart() *Part {
 		}
 	}
 	return nil
-}
-
-// fileContentWire matches sdk FileContent JSON (plan 08i §B2).
-type fileContentWire struct {
-	Content  string  `json:"content"`
-	Encoding *string `json:"encoding,omitempty"`
-	MimeType *string `json:"mimeType,omitempty"`
-	Type     string  `json:"type"`
-}
-
-type peekLoadedMsg struct {
-	path string
-	wire fileContentWire
-	err  error
-}
-
-func fetchPeekPathCmd(ctx context.Context, c *opcode42client.Opcode42Client, path string) tea.Cmd {
-	return func() tea.Msg {
-		if c == nil {
-			return peekLoadedMsg{path: path, err: fmt.Errorf("not connected")}
-		}
-		q := url.Values{}
-		q.Set("path", path)
-		var wire fileContentWire
-		err := c.GetJSON(ctx, "/file/content?"+q.Encode(), &wire)
-		return peekLoadedMsg{path: path, wire: wire, err: err}
-	}
-}
-
-func (m Model) applyPeekLoaded(msg peekLoadedMsg) Model {
-	if !m.peek.open || m.peek.path != msg.path {
-		return m // stale
-	}
-	if msg.err != nil {
-		m.peek.kind = peekError
-		m.peek.subtitle = msg.err.Error()
-		m.peek.text = ""
-		return m
-	}
-	w := msg.wire
-	mime := ""
-	if w.MimeType != nil {
-		mime = *w.MimeType
-	}
-	switch w.Type {
-	case "text":
-		m.peek.kind = peekText
-		m.peek.subtitle = mime
-		if mime == "" {
-			m.peek.subtitle = "text"
-		}
-		m.peek.text = excerptText(w.Content)
-		m.peek.imageURL = ""
-	case "binary":
-		enc := ""
-		if w.Encoding != nil {
-			enc = *w.Encoding
-		}
-		if strings.HasPrefix(mime, "image/") && enc == "base64" {
-			raw, err := base64.StdEncoding.DecodeString(w.Content)
-			if err != nil {
-				m.peek.kind = peekError
-				m.peek.subtitle = "bad image base64"
-				return m
-			}
-			dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw)
-			m.peek.kind = peekImage
-			m.peek.subtitle = mime
-			m.peek.imageURL = dataURL
-			m.peek.text = ""
-			return m
-		}
-		m.peek.kind = peekMeta
-		m.peek.subtitle = mime
-		if mime == "" {
-			m.peek.subtitle = "binary"
-		}
-		m.peek.text = fmt.Sprintf("%s · %d bytes (encoded)", m.peek.subtitle, len(w.Content))
-		m.peek.imageURL = ""
-	default:
-		m.peek.kind = peekMeta
-		m.peek.subtitle = w.Type
-		m.peek.text = excerptText(w.Content)
-	}
-	return m
 }
 
 func (m Model) handlePeekKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {

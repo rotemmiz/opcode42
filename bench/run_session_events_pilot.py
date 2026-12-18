@@ -42,10 +42,7 @@ def stage_soak_plugin(directory):
                     "lock_sha256": sha256(stage / "bun.lock"), "bun": "1.4.4"}
 
 
-def run_long_workload(directory, env, test):
-    suite = directory / "v2-benchmark.test"
-    subprocess.run(["go", "test", "-tags", "bench", "-c", "-o", suite, "./bench"], cwd=ROOT, check=True)
-
+def run_long_workload(suite, env, test):
     def stop(signum, _frame):
         raise SystemExit(128 + signum)
 
@@ -72,17 +69,23 @@ def run_long_workload(directory, env, test):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("daemon_file", type=Path, help="local pinned release archive or explicit candidate executable")
+    parser.add_argument("--candidate", type=Path, help="pair full-install runs against this candidate executable")
     parser.add_argument("--candidate-config", type=Path, help="launch a local candidate using this V2 launch JSON")
+    parser.add_argument("--pairs", type=int, default=1, help="number of alternating full-install pairs")
     parser.add_argument("output", type=Path)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--soak", action="store_true", help="run the daemon lifecycle soak instead of the short pilot")
     modes.add_argument("--full-install-components", action="store_true",
-                       help="measure unchanged plugins, local MCP, and both PTY modes at 1, 5, and 20 locations")
+                       help="measure plugins, MCP, typechecking, and both PTY modes at 1, 5, and 20 locations")
     parser.add_argument("--workload", type=Path, help="override the workload manifest")
     parser.add_argument("--cgroup-parent", type=Path, help="optional writable delegated Linux cgroup v2 parent")
     args = parser.parse_args()
     if args.full_install_components and args.workload:
         parser.error("--workload applies to the session/event pilot or soak")
+    if args.candidate and (not args.full_install_components or not args.candidate_config):
+        parser.error("--candidate requires --full-install-components and --candidate-config")
+    if args.pairs < 1 or (args.pairs != 1 and not args.candidate):
+        parser.error("--pairs must be positive and requires --candidate for repeated runs")
     default = "session-events-soak.v1.json" if args.soak else "session-events-pilot.v1.json"
     workload = (args.workload or ROOT / "bench/workloads" / default).resolve(strict=True)
 
@@ -96,54 +99,88 @@ def main():
     with tempfile.TemporaryDirectory(prefix="opcode42-session-events-daemon-") as temp:
         directory = Path(temp)
         try:
-            if args.candidate_config is None:
+            if args.candidate or args.candidate_config is None:
                 binary = install_binary(args.daemon_file.resolve(strict=True), archive, directory)
                 daemon = Daemon(binary, {**oracle["capture"], "version": ORACLE.removeprefix("v")}, "pinned-release")
             else:
                 daemon = select_daemon(args.daemon_file, args.candidate_config, directory)
+            candidate = select_daemon(args.candidate, args.candidate_config, directory) if args.candidate else None
             plugin, plugin_provenance = stage_soak_plugin(directory) if args.soak or args.full_install_components else (None, None)
         except (OSError, ValueError) as error:
             parser.error(str(error))
 
-        evidence = daemon.evidence()
-        launch = {
-            **evidence["daemon"],
-            "binary_sha256": evidence["binary_sha256"],
-            "password_env": daemon.settings["password_env"],
-        }
         provenance = {
             "tag": oracle["tag"], "commit": oracle["commit"], "platform": host,
             "schema_sha256": oracle["openapi"]["sha256"],
         }
-        if daemon.source == "pinned-release":
-            provenance.update(archive_sha256=archive["sha256"], binary_sha256=launch["binary_sha256"])
         if plugin_provenance is not None:
             provenance["worktree_plugin"] = plugin_provenance
         args.output.mkdir(parents=True, exist_ok=True)
-        env = dict(
-            os.environ, OPCODE42_PILOT_BINARY=str(daemon.binary), OPCODE42_PILOT_OUTPUT=str(args.output.resolve()),
+        output = args.output.resolve()
+        environment = dict(
+            os.environ,
             OPCODE42_PILOT_WORKLOAD=str(workload), OPCODE42_PILOT_SOAK_PLUGIN=str(plugin) if plugin else "",
-            OPCODE42_PILOT_PROVENANCE=json.dumps(provenance), OPCODE42_PILOT_LAUNCH=json.dumps(launch),
             OPCODE42_PILOT_CGROUP_PARENT=str(args.cgroup_parent.absolute()) if args.cgroup_parent else "",
         )
-        if args.soak:
-            status = run_long_workload(directory, env, "^TestV2LifecycleSoak$")
-        elif args.full_install_components:
-            env.update(
+        suite = directory / "v2-benchmark.test"
+        if args.soak or args.full_install_components:
+            subprocess.run(["go", "test", "-tags", "bench", "-c", "-o", suite, "./bench"], cwd=ROOT, check=True)
+        if args.full_install_components:
+            tool_dir = subprocess.check_output(["go", "env", "GOTOOLDIR"], cwd=ROOT, text=True).strip()
+            environment.update(
                 OPCODE42_PILOT_FULL_INSTALL="1", OPCODE42_PILOT_FIXTURE_PYTHON=str(Path(sys.executable).resolve()),
+                OPCODE42_PILOT_FIXTURE_COMPILER=str((Path(tool_dir) / "compile").resolve(strict=True)),
                 OPCODE42_PILOT_MCP_FIXTURE=str(ROOT / "bench/fixtures/full-install/mcp_echo.py"),
                 OPCODE42_PILOT_FIXTURE_EXTENSION=str(ROOT / "tools/tui-shots/fixture-v2-extension"),
             )
-            status = run_long_workload(directory, env, "^TestV2FullInstallComponents$")
-        else:
-            status = subprocess.run(
-                ["go", "test", "-tags", "bench", "-run", "^TestV2SessionEventsPilot$", "-count=1", "-v", "./bench"],
-                cwd=ROOT, env=env,
-            ).returncode
-        if not daemon.binary.is_file() or sha256(daemon.binary) != launch["binary_sha256"]:
-            raise SystemExit("the daemon executable changed during the benchmark")
-        if status:
-            raise SystemExit(status)
+
+        def run(target, destination):
+            evidence = target.evidence()
+            digest = evidence["binary_sha256"]
+            launch = {**evidence["daemon"], "binary_sha256": digest, "password_env": target.settings["password_env"]}
+            pin = dict(provenance)
+            if target.source == "pinned-release":
+                pin.update(archive_sha256=archive["sha256"], binary_sha256=digest)
+            env = dict(environment, OPCODE42_PILOT_BINARY=str(target.binary), OPCODE42_PILOT_OUTPUT=str(destination),
+                       OPCODE42_PILOT_PROVENANCE=json.dumps(pin), OPCODE42_PILOT_LAUNCH=json.dumps(launch))
+            if args.soak:
+                status = run_long_workload(suite, env, "^TestV2LifecycleSoak$")
+            elif args.full_install_components:
+                status = run_long_workload(suite, env, "^TestV2FullInstallComponents$")
+            else:
+                status = subprocess.run(
+                    ["go", "test", "-tags", "bench", "-run", "^TestV2SessionEventsPilot$", "-count=1", "-v", "./bench"],
+                    cwd=ROOT, env=env,
+                ).returncode
+            if not target.binary.is_file() or sha256(target.binary) != digest:
+                raise SystemExit("the daemon executable changed during the benchmark")
+            if status:
+                raise SystemExit(status)
+
+        if candidate is None:
+            run(daemon, output)
+            return
+
+        targets = {"reference": daemon, "comparison": candidate}
+        reports = []
+        for index in range(args.pairs):
+            order = list(targets) if index % 2 == 0 else list(reversed(targets))
+            pair = output / f"pair-{index + 1:02}"
+            pair.mkdir()
+            for role in order:
+                destination = pair / role
+                destination.mkdir()
+                print(f"Full-install pair {index + 1}, {role}", flush=True)
+                run(targets[role], destination)
+            for count in (1, 5, 20):
+                entry = {"first": order[0]}
+                for role in targets:
+                    path, = (pair / role).glob(f"v2-full-install-{count:02}-*/report.json")
+                    entry[role] = str(path.relative_to(output))
+                reports.append(entry)
+            manifest = output / "pairs.tmp"
+            manifest.write_text(json.dumps(reports, indent=2) + "\n")
+            manifest.replace(output / "pairs.json")
 
 
 if __name__ == "__main__":

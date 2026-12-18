@@ -61,7 +61,7 @@ func TestCanvas_FullFill_NoTransparentCell(t *testing.T) {
 	for _, c := range cases {
 		for _, tn := range []string{"opcode42-dark", "opcode42-light"} {
 			for _, wh := range []struct{ w, h int }{{40, 12}, {80, 24}, {120, 40}} {
-				label := c.name + "/" + tn + "/" + itoa(wh.w) + "x" + itoa(wh.h)
+				label := c.name + "/" + tn + "/" + humanInt(wh.w) + "x" + humanInt(wh.h)
 				t.Run(label, func(t *testing.T) {
 					m := New(Config{URL: "http://x"})
 					if c.session {

@@ -69,6 +69,7 @@ type formEntry struct {
 	formDetail
 	directory string
 	expires   time.Time
+	done      chan<- formState
 }
 
 type formLocationCache struct {
@@ -140,7 +141,7 @@ func (forms *v2Forms) createForm(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, invalid)
 		return
 	}
-	form, err := forms.create(r.Context(), scope, input)
+	form, err := forms.create(r.Context(), scope, input, nil)
 	if err != nil {
 		writeFormError(w, r, scope.sessionID, err)
 		return
@@ -150,7 +151,7 @@ func (forms *v2Forms) createForm(w http.ResponseWriter, r *http.Request) {
 	}{form})
 }
 
-func (forms *v2Forms) create(ctx context.Context, scope formScope, input formCreatePayload) (formInfo, error) {
+func (forms *v2Forms) create(ctx context.Context, scope formScope, input formCreatePayload, done chan<- formState) (formInfo, error) {
 	defer forms.writer.lockMutations()()
 	if err := forms.checkOwner(ctx, scope); err != nil {
 		return formInfo{}, err
@@ -183,12 +184,32 @@ func (forms *v2Forms) create(ctx context.Context, scope formScope, input formCre
 		forms.locations[scope.directory] = cache
 	}
 	info := formInfo{ID: formID, SessionID: scope.sessionID, Title: input.Title, Metadata: input.Metadata, Fields: input.Fields}
-	entry := &formEntry{formDetail: formDetail{formInfo: info, State: formState{Status: formPending}}, directory: scope.directory}
+	entry := &formEntry{formDetail: formDetail{formInfo: info, State: formState{Status: formPending}}, directory: scope.directory, done: done}
 	cache.byID[formID] = cache.entries.PushBack(entry)
 	forms.writer.events.publishVolatile("form.created", scope.directory, struct {
 		Form formInfo `json:"form"`
 	}{info})
 	return info, nil
+}
+
+// ask uses the same cache and settlement events as an HTTP-created form.
+func (forms *v2Forms) ask(ctx context.Context, scope formScope, input formCreatePayload) (formState, error) {
+	done := make(chan formState, 1)
+	form, err := forms.create(ctx, scope, input, done)
+	if err != nil {
+		return formState{}, err
+	}
+	select {
+	case state, ok := <-done:
+		if !ok {
+			return formState{}, locationInteractionCancelled
+		}
+		return state, ctx.Err()
+	case <-ctx.Done():
+		// A reply or location disposal can win the race to settle the form.
+		_ = forms.settle(context.WithoutCancel(ctx), scope, form.ID, formState{Status: formCancelled}, done)
+		return formState{}, ctx.Err()
+	}
 }
 
 func (forms *v2Forms) getForm(w http.ResponseWriter, r *http.Request) {
@@ -247,14 +268,14 @@ func (forms *v2Forms) replyForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (forms *v2Forms) writeSettlement(w http.ResponseWriter, r *http.Request, scope formScope, formID string, state formState) {
-	if err := forms.settle(r.Context(), scope, formID, state); err != nil {
+	if err := forms.settle(r.Context(), scope, formID, state, nil); err != nil {
 		writeFormError(w, r, scope.sessionID, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (forms *v2Forms) settle(ctx context.Context, scope formScope, formID string, state formState) error {
+func (forms *v2Forms) settle(ctx context.Context, scope formScope, formID string, state formState, waiter chan<- formState) error {
 	defer forms.writer.lockMutations()()
 	if err := forms.checkOwner(ctx, scope); err != nil {
 		return err
@@ -264,7 +285,7 @@ func (forms *v2Forms) settle(ctx context.Context, scope formScope, formID string
 	now := time.Now()
 	forms.prune(now)
 	entry := forms.lookup(scope, formID)
-	if entry == nil {
+	if entry == nil || waiter != nil && entry.done != waiter {
 		return formNotFound(formID)
 	}
 	if entry.State.Status != formPending {
@@ -300,6 +321,9 @@ func (forms *v2Forms) finish(entry *formEntry, state formState, now time.Time) {
 	entry.expires = now.Add(formRetention)
 	forms.settled.PushBack(entry)
 	forms.publishSettlement(entry, state, entry.directory)
+	if entry.done != nil {
+		entry.done <- state
+	}
 }
 
 // The session mutation lock also orders cancellation before location.shutdown.
@@ -314,6 +338,9 @@ func (forms *v2Forms) evict(directory string) {
 		entry := e.Value.(*formEntry)
 		if entry.State.Status == formPending {
 			forms.publishSettlement(entry, formState{Status: formCancelled}, "")
+			if entry.done != nil {
+				close(entry.done)
+			}
 		}
 	}
 	for e := forms.settled.Front(); e != nil; {

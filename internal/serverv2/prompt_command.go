@@ -38,7 +38,7 @@ func (inbox promptInbox) command(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	commands, err := loadV2Commands(directory)
+	commands, err := loadV2Commands(directory, inbox.writer.config.v2Loader())
 	if err != nil {
 		writeCommandError(w, name, "Unable to load the workspace commands")
 		return
@@ -142,7 +142,7 @@ func (inbox promptInbox) enqueueCommand(ctx context.Context, initial session.Rea
 	if row.Slug != initial.Slug || row.Directory != initial.Directory || row.Time.Created != initial.Time.Created {
 		return session.ErrNotFound
 	}
-	events, seq, err := inbox.writer.sessions.EnqueueV2Command(ctx, item, agent, model)
+	events, seq, err := inbox.writer.sessions.EnqueueV2Command(inbox.writer.mediaContext(ctx, directory), item, agent, model)
 	if err == nil {
 		inbox.writer.publishMutations(events)
 		inbox.publishAdmission(directory, item, seq)

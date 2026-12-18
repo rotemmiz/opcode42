@@ -29,7 +29,7 @@ func (turn promptExecution) writeNativeCheckpoint(ctx context.Context, work *com
 	var result llm.NativeCheckpoint
 	err := deliverCompaction(selected, request, history, "", buffer, 0, overflowInput, func(request llm.Request, _ int) error {
 		var err error
-		result, err = retryProvider(ctx, func() (llm.NativeCheckpoint, error) {
+		result, err = retryProvider(ctx, retrySession, func() (llm.NativeCheckpoint, error) {
 			return provider.Compact(ctx, &request)
 		})
 		return err

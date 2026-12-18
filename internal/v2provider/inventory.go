@@ -22,6 +22,10 @@ type Inventory struct {
 
 // Inventory builds the catalog from the same configuration used for prompts.
 func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) (Inventory, error) {
+	return r.inventory(ctx, cfg, "")
+}
+
+func (r *Resolver) inventory(ctx context.Context, cfg map[string]any, mediaKind string) (Inventory, error) {
 	configured := providerConfigs(cfg)
 	metadata := r.loadCatalog(ctx)
 	credentials, err := r.connectedCredentials(ctx)
@@ -39,19 +43,25 @@ func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) (Inventory
 	for id := range configured {
 		ids[id] = struct{}{}
 	}
-	result := Inventory{Providers: []map[string]any{}, Models: []map[string]any{}}
-	preferred := parseModel(cfg["model"])
-	if preferred.provider == "" {
-		preferred = defaultConfiguredModel(configured, cfg, codex != nil)
+	for id := range mediaCatalog() {
+		ids[id] = struct{}{}
 	}
-	if preferred.provider == "" {
-		preferred = defaultCatalogModel(metadata, credentials, configured, cfg, codex != nil)
+	result := Inventory{Providers: []map[string]any{}, Models: []map[string]any{}}
+	var preferred modelRef
+	if mediaKind == "" {
+		preferred = parseModel(cfg["model"])
+		if preferred.provider == "" {
+			preferred = defaultConfiguredModel(configured, cfg, codex != nil)
+		}
+		if preferred.provider == "" {
+			preferred = defaultCatalogModel(metadata, credentials, configured, cfg, codex != nil)
+		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		usingCodex := id == "openai" && codex != nil
 		entry := object(configured[id])
-		canonical := text(entry["canonical"])
-		provider := metadata[firstNonempty(canonical, id)]
+		canonical := firstNonempty(text(entry["canonical"]), id)
+		provider, _ := providerCatalogMetadata(canonical, metadata)
 		if !providerEnabled(cfg, id) ||
 			!providerConnected(id, provider, entry, credentials) {
 			continue
@@ -62,16 +72,28 @@ func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) (Inventory
 		result.Providers = append(result.Providers, row)
 
 		models := object(entry["models"])
-		modelIDs := make(map[string]struct{}, len(provider.Models)+len(models))
 		available := provider.Models
 		if usingCodex {
 			available = codexModels().models
 		}
-		for id := range available {
-			modelIDs[id] = struct{}{}
+		mediaModels := mediaCatalog()[canonical].Models
+		capacity := len(models)
+		if mediaKind == "" {
+			capacity += len(available)
+		}
+		modelIDs := make(map[string]struct{}, capacity)
+		if mediaKind == "" {
+			for id := range available {
+				modelIDs[id] = struct{}{}
+			}
 		}
 		for id := range models {
 			modelIDs[id] = struct{}{}
+		}
+		for id, pinned := range mediaModels {
+			if mediaKind == "" || pinned.Type == mediaKind {
+				modelIDs[id] = struct{}{}
+			}
 		}
 		for _, modelID := range slices.Sorted(maps.Keys(modelIDs)) {
 			modelEntry := object(models[modelID])
@@ -81,12 +103,24 @@ func (r *Resolver) Inventory(ctx context.Context, cfg map[string]any) (Inventory
 			if usingCodex {
 				modelEntry = codexModelEntry(modelID, modelEntry)
 			}
-			model := inventoryModel(id, pkg, modelID, provider, settings, modelEntry, usingCodex)
+			modelMeta := available[modelID]
+			if modelMeta.ID == "" {
+				modelMeta = available[firstNonempty(text(modelEntry["modelID"]), text(modelEntry["id"]))]
+			}
+			if pinned, ok := mediaModels[modelID]; ok && text(modelEntry["type"]) == "" {
+				mediaEntry := map[string]any{"type": pinned.Type, "package": pinned.Package}
+				maps.Copy(mediaEntry, modelEntry)
+				modelEntry, modelMeta = mediaEntry, pinned.Model
+			}
+			if mediaKind != "" && text(modelEntry["type"]) != mediaKind {
+				continue
+			}
+			model := inventoryModel(id, pkg, modelID, modelMeta, settings, modelEntry, usingCodex)
 			if usingCodex {
 				model["headers"] = mergeProviderHeaders(object(row["headers"]), object(model["headers"]))
 			}
 			result.Models = append(result.Models, model)
-			if id == preferred.provider && modelID == preferred.model {
+			if id == preferred.provider && modelID == preferred.model && (model["type"] == nil || model["type"] == "chat") {
 				result.Default = model
 			}
 		}
@@ -111,12 +145,20 @@ func (r *Resolver) Provider(ctx context.Context, cfg map[string]any, id string) 
 	return providerDefinition(id, configured, r.loadCatalog(ctx), codex, nil), nil
 }
 
+func providerCatalogMetadata(id string, metadata catalog.Catalog) (catalog.Provider, bool) {
+	if provider, known := metadata[id]; known {
+		return provider, true
+	}
+	pinned, known := mediaCatalog()[id]
+	return catalog.Provider{ID: id, Name: pinned.Name, Env: pinned.Env}, known
+}
+
 func providerDefinition(id string, configured map[string]any, metadata catalog.Catalog, codex *credential.OAuthConnection, seen map[string]bool) map[string]any {
 	if seen[id] {
 		return nil
 	}
 	entry := object(configured[id])
-	meta, known := metadata[id]
+	meta, known := providerCatalogMetadata(id, metadata)
 	row := builtinProviderDefinition(id)
 	if row == nil {
 		if !known && entry == nil {
@@ -259,12 +301,8 @@ func providerConnected(id string, provider catalog.Provider, entry map[string]an
 	return entry != nil || firstEnv(provider.Env) != "" || credentials[providerIntegrationID(id, entry)]
 }
 
-func inventoryModel(providerID, pkg, alias string, provider catalog.Provider, settings, entry map[string]any, usingCodex bool) map[string]any {
+func inventoryModel(providerID, pkg, alias string, model catalog.Model, settings, entry map[string]any, usingCodex bool) map[string]any {
 	modelID := firstNonempty(text(entry["modelID"]), text(entry["id"]), alias)
-	model, ok := provider.Models[alias]
-	if !ok {
-		model = provider.Models[modelID]
-	}
 	if usingCodex {
 		if pinned, ok := codexModels().models[alias]; ok {
 			model = pinned

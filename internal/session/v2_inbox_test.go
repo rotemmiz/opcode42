@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -23,6 +24,12 @@ func TestV2InboxAdmissionAndDelivery(t *testing.T) {
 	item := InboxItem{
 		ID: "msg_inbox", SessionID: "ses_inbox", Type: "user", Delivery: "steer", Time: InboxTime{Created: 123},
 		Payload: json.RawMessage(`{"text":"original","files":[],"metadata":{"flag":null}}`),
+	}
+	cancelAdmission := errors.New("related update failed")
+	if _, changed, seq, err := store.EnqueueV2WithUpdate(ctx, item, func(*sql.Tx) error {
+		return cancelAdmission
+	}); !errors.Is(err, cancelAdmission) || changed || seq != 0 {
+		t.Fatalf("failed related update: changed=%t seq=%d err=%v", changed, seq, err)
 	}
 	if _, changed, seq, err := store.EnqueueV2(ctx, item); err != nil || !changed || seq != 1 {
 		t.Fatalf("enqueue: changed=%t seq=%d err=%v", changed, seq, err)

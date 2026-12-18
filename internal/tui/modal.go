@@ -2,7 +2,6 @@ package tui
 
 import (
 	"cmp"
-	"context"
 	"os"
 	"slices"
 	"strconv"
@@ -13,7 +12,6 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/rotemmiz/opcode42/internal/mdns"
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
 // modalKind is the active command overlay (none = the normal screen).
@@ -206,22 +204,6 @@ type (
 		err error
 	}
 )
-
-// newSessionCmd creates a session and opens it (no prompt).
-func newSessionCmd(ctx context.Context, c *opcode42client.Opcode42Client) tea.Cmd {
-	return func() tea.Msg {
-		var ss Session
-		err := c.PostJSON(ctx, "/session", map[string]any{}, &ss)
-		return sessionOpenedMsg{session: ss, err: err}
-	}
-}
-
-// deleteSessionCmd deletes a session by id.
-func deleteSessionCmd(ctx context.Context, c *opcode42client.Opcode42Client, id string) tea.Cmd {
-	return func() tea.Msg {
-		return sessionDeletedMsg{id: id, err: c.Delete(ctx, "/session/"+id)}
-	}
-}
 
 // orderedSessions returns the sessions newest-first (the store keeps them
 // ascending by id; descending id == newest-first).
@@ -480,7 +462,7 @@ func sessionRowLabel(s Session) string {
 
 // connectRowLabel renders one nearby-daemon row: a colored reachability dot,
 // the instance name, and host:port. The dot is best-effort: green ● means a
-// recent /global/health probe succeeded, amber ● means unknown/unreachable.
+// recent /api/info probe succeeded, amber ● means unknown/unreachable.
 // The probe state lives on m.serverProbe (keyed by host:port); a missing entry
 // reads as "unknown" (amber) — the probe is async and may still be in flight.
 func (m Model) connectRowLabel(svc mdns.DiscoveredService) string {
@@ -574,10 +556,7 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			return m, m.createSession()
 		case paSwitchSession:
 			m = m.openModal(modalSessions, 0)
-			if m.nativeMode {
-				return m, nil
-			}
-			return m, loadSessionsCmd(m.ctx, m.client)
+			return m, nil
 		case paSwitchModel: // open pre-highlighted on the active model, refresh
 			m = m.openModal(modalModels, m.modelSelIndex())
 			return m, m.requestModels()
@@ -599,10 +578,8 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 			return m, nil
 		case paRename:
 			return m.openRename()
-		case paShare:
-			return m.shareOrCopyLink()
-		case paUnshare:
-			return m.unshareCurrent()
+		case paShare, paUnshare:
+			return m.sessionSharingUnavailable()
 		case paSummarize:
 			return m.compactSession()
 		case paAbort:
@@ -654,10 +631,7 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 		case paDocs:
 			return m, openDocsCmd()
 		case paRefresh:
-			if m.nativeMode {
-				return m, m.refreshNativeSessions()
-			}
-			return m, loadSessionsCmd(m.ctx, m.client)
+			return m, m.refreshNativeSessions()
 		case paTerminalTitle:
 			// terminal.title.toggle (plan 08f H6).
 			m.terminalTitleEnabled = !m.terminalTitleEnabled
@@ -800,17 +774,8 @@ func (m Model) modalSelect() (tea.Model, tea.Cmd) {
 		}
 		m.modal = modalNone
 		if id := m.sessionIDAtModalSel(); id != "" {
-			if m.nativeMode {
-				m, cmd := m.openSession(id)
-				return m.rerenderFull(), cmd
-			}
-			m.cfg.SessionID = id
-			m.screen = ScreenSession
-			// Plan 20: session switch → re-render all (the subsequent
-			// messagesLoadedMsg will trigger another re-render once the
-			// stream is loaded).
-			m = m.rerenderFull()
-			return m, m.readSessionHistory(m.cfg.SessionID)
+			m, cmd := m.openSession(id)
+			return m.rerenderFull(), cmd
 		}
 	case modalModels:
 		m.modal = modalNone

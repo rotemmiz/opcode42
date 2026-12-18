@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf16"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
@@ -72,11 +73,15 @@ var sessionWriteSchemaJSON []byte
 
 const sessionWriteSchemaURL = "urn:opcode42:v2.4.5:session-write"
 
-// DateTimeUtcFromMillis in the pinned Effect schema uses ECMAScript TimeClip.
-// The bound applies before truncation. Both endpoints are valid.
-const maxEpochMillis = 8640000000000000
+type writeSchemaCache struct {
+	compiler *jsonschema.Compiler
+	mu       sync.Mutex
+	compiled sync.Map
+}
 
-var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
+var writeSchemas = sync.OnceValue(newWriteSchemaCache)
+
+func newWriteSchemaCache() *writeSchemaCache {
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(sessionWriteSchemaJSON))
 	if err != nil {
 		panic(fmt.Errorf("parse embedded session write schema: %w", err))
@@ -86,53 +91,30 @@ var sessionWriteSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 	if err := compiler.AddResource(sessionWriteSchemaURL, doc); err != nil {
 		panic(fmt.Errorf("register embedded session write schema: %w", err))
 	}
-	return map[string]*jsonschema.Schema{
-		"create":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/create"),
-		"fork":                  compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/fork"),
-		"import":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/import"),
-		"sessionMessage":        compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/Session.Message.Info"),
-		"selectAgent":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/selectAgent"),
-		"selectModel":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/selectModel"),
-		"viewSession":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/viewSession"),
-		"sessionMove":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/sessionMove"),
-		"sessionCompact":        compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/sessionCompact"),
-		"update":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/update"),
-		"command":               compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/command"),
-		"prompt":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/prompt"),
-		"generate":              compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/generate"),
-		"synthetic":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/synthetic"),
-		"sessionSkill":          compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/sessionSkill"),
-		"revertStage":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/revertStage"),
-		"projectUpdate":         compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/projectUpdate"),
-		"worktreeCreate":        compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/worktreeCreate"),
-		"worktreeRemove":        compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/worktreeRemove"),
-		"worktreeRefresh":       compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/worktreeRefresh"),
-		"delivery":              compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/delivery"),
-		"formCreate":            compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/formCreate"),
-		"formReply":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/formReply"),
-		"permissionCreate":      compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/permissionCreate"),
-		"permissionReply":       compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/permissionReply"),
-		"permissionSavedUpdate": compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/permissionSavedUpdate"),
-		"shellCreate":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/shellCreate"),
-		"sessionShell":          compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/sessionShell"),
-		"sessionEnvironment":    compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/sessionEnvironment"),
-		"ptyCreate":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/ptyCreate"),
-		"ptyUpdate":             compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/ptyUpdate"),
-		"persistentPTYCreate":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/persistentPTYCreate"),
-		"persistentPTYUpdate":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/persistentPTYUpdate"),
-		"mcpAdd":                compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/mcpAdd"),
-		"configPatch":           compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/configPatch"),
-		"filesystemWatch":       compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/filesystemWatch"),
-		"credentialCreate":      compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/credentialCreate"),
-		"credentialUpdate":      compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/credentialUpdate"),
-		"integrationKey":        compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/integrationKey"),
-		"integrationExternal":   compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/integrationExternal"),
-		"integrationCommand":    compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/integrationCommand"),
-		"oauthStart":            compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/oauthStart"),
-		"oauthComplete":         compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/oauthComplete"),
-		"oauthCredential":       compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/Credential.OAuth"),
+	return &writeSchemaCache{compiler: compiler}
+}
+
+func sessionWriteSchema(name string) *jsonschema.Schema {
+	return writeSchemas().schema(name)
+}
+
+func (cache *writeSchemaCache) schema(name string) *jsonschema.Schema {
+	if schema, ok := cache.compiled.Load(name); ok {
+		return schema.(*jsonschema.Schema)
 	}
-})
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if schema, ok := cache.compiled.Load(name); ok {
+		return schema.(*jsonschema.Schema)
+	}
+	schema := cache.compiler.MustCompile(sessionWriteSchemaURL + "#/$defs/" + name)
+	cache.compiled.Store(name, schema)
+	return schema
+}
+
+// DateTimeUtcFromMillis in the pinned Effect schema uses ECMAScript TimeClip.
+// The bound applies before truncation. Both endpoints are valid.
+const maxEpochMillis = 8640000000000000
 
 func readCreatePayload(r *http.Request) (createPayload, *invalidRequestError) {
 	var result createPayload
@@ -202,7 +184,7 @@ func readSessionWriteBody(body io.Reader, operation string) (map[string]any, err
 			}
 		}
 	}
-	projected, err := decodeSessionWriteValue(sessionWriteSchemas()[operation], value, "")
+	projected, err := decodeSessionWriteValue(sessionWriteSchema(operation), value, "")
 	if err != nil {
 		return nil, err
 	}
@@ -286,8 +268,11 @@ func decodeSessionWriteValue(schema *jsonschema.Schema, value any, path string) 
 			}
 		}
 	case []any:
-		if len(value) < len(schema.PrefixItems) && schema.MinItems != nil && len(value) < *schema.MinItems {
-			return nil, invalidSessionPayload(path+"["+strconv.Itoa(len(value))+"]", "Missing key")
+		if schema.MinItems != nil && len(value) < *schema.MinItems {
+			if len(value) < len(schema.PrefixItems) {
+				return nil, invalidSessionPayload(path+"["+strconv.Itoa(len(value))+"]", "Missing key")
+			}
+			return nil, invalidSessionPayload(path, fmt.Sprintf("Expected a value with a length of at least %d", *schema.MinItems))
 		}
 		for i, item := range value {
 			itemSchema := schema.Items2020
@@ -302,6 +287,17 @@ func decodeSessionWriteValue(schema *jsonschema.Schema, value any, path string) 
 				return nil, err
 			}
 			value[i] = decoded
+		}
+	case string:
+		// Effect applies string length bounds to UTF-16 code units.
+		if schema.MaxLength != nil && len(value) > *schema.MaxLength {
+			units := 0
+			for _, r := range value {
+				units += utf16.RuneLen(r)
+			}
+			if units > *schema.MaxLength {
+				return nil, invalidSessionPayload(path, fmt.Sprintf("Expected a value with a length of at most %d", *schema.MaxLength))
+			}
 		}
 	case json.Number:
 		number, err := value.Float64()
@@ -332,6 +328,14 @@ func validateSessionWriteValue(schema *jsonschema.Schema, value any, path string
 }
 
 func decodeSessionWriteUnion(schema *jsonschema.Schema, value any, path string) (any, error) {
+	if writeSchemaExpectation(schema) == "Automation.Target" {
+		for _, branch := range schema.AnyOf {
+			if projected, err := decodeSessionWriteValue(branch, value, path); err == nil {
+				return projected, nil
+			}
+		}
+		return nil, errorsFromWriteUnionBranches(schema.AnyOf, value, path)
+	}
 	if len(schema.AnyOf) == 2 && writeSchemaType(schema.AnyOf[1]) == "null" {
 		if value == nil {
 			return nil, nil
@@ -454,6 +458,9 @@ func writeValueType(value any) string {
 }
 
 func writeSchemaExpectation(schema *jsonschema.Schema) string {
+	if schema.Not != nil {
+		return "never"
+	}
 	if schema.Title != "" {
 		return schema.Title
 	}
@@ -501,6 +508,10 @@ func sessionWriteValidationError(schema *jsonschema.Schema, path string, err err
 			if issue.Got == "number" && slices.Contains(issue.Want, "integer") {
 				return invalidSessionPayload(path, "Expected an integer")
 			}
+		case *kind.MinLength:
+			return invalidSessionPayload(path, fmt.Sprintf("Expected a value with a length of at least %d", issue.Want))
+		case *kind.MaxItems:
+			return invalidSessionPayload(path, fmt.Sprintf("Expected a value with a length of at most %d", issue.Want))
 		case *kind.Minimum:
 			return invalidSessionPayload(path, "Expected a value greater than or equal to "+issue.Want.RatString())
 		case *kind.ExclusiveMinimum:

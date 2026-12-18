@@ -11,10 +11,37 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/storage"
 )
+
+func TestAgentTransformPreservesConfiguredAndManagedPermissionRules(t *testing.T) {
+	cfg := permissionConfig{
+		agents: builtinPermissionAgents(),
+		common: []permissionRule{{Action: "read", Resource: "configured", Effect: permissionDeny}},
+		policies: []permissionRule{
+			{Action: "tool.use", Resource: "read:managed", Effect: permissionDeny},
+			{Action: "experimental.tool.auto", Resource: "read:confirm", Effect: permissionDeny},
+		},
+	}
+	edited := &agentSnapshot{agents: map[string]permissionAgent{
+		"build": {mode: "primary", rules: []permissionRule{{Action: "read", Resource: "*", Effect: permissionAllow}}},
+	}}
+	policy, err := permissionForAgent(cfg, session.ReadRow{}, new("build"), edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for resource, want := range map[string]permissionEffect{
+		"configured": permissionDeny, "managed": permissionDeny, "confirm": permissionAsk, "ordinary": permissionAllow,
+	} {
+		decision, _, required := policy.evaluate(permissionInput{Action: "read", Resources: []string{resource}}, nil)
+		if decision.Effect != want || required != (resource == "confirm") {
+			t.Errorf("%s: got %s (required=%t), want %s", resource, decision.Effect, required, want)
+		}
+	}
+}
 
 func TestV2PermissionToolWaitRejectAndCancel(t *testing.T) {
 	dir := permissionTestDirectory(t)
@@ -113,6 +140,7 @@ func TestV2PermissionToolWaitRejectAndCancel(t *testing.T) {
 func permissionTestDirectory(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
 	t.Setenv("OPENCODE_CONFIG", "")
 	t.Setenv("OPENCODE_CONFIG_DIR", "")
@@ -152,7 +180,7 @@ func TestV2PermissionPolicyPrecedence(t *testing.T) {
 		{Action: "shell", Resource: "prompt *"},
 	}
 	agent := "fixture"
-	policy, err := readConfiguredPermission(dir, row, &agent)
+	policy, err := readConfiguredPermission(config.V2Loader{}, dir, row, &agent, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,13 +225,13 @@ func TestV2PermissionPolicyPrecedence(t *testing.T) {
 
 func TestV2PermissionRejectsMalformedManagedPolicies(t *testing.T) {
 	dir := permissionTestDirectory(t)
-	for _, config := range []string{
+	for _, text := range []string{
 		`{"policies":[{"action":"tool.use","resource":"shell:*","effect":"ask"}]}`,
 		`{"policies":[{"action":"tools.use","resource":"shell:*","effect":"deny"}]}`,
 	} {
-		t.Setenv("OPENCODE_CONFIG_CONTENT", config)
-		if _, err := readConfiguredPermission(dir, session.ReadRow{}, nil); err == nil {
-			t.Fatalf("expected invalid policy to fail closed: %s", config)
+		t.Setenv("OPENCODE_CONFIG_CONTENT", text)
+		if _, err := readConfiguredPermission(config.V2Loader{}, dir, session.ReadRow{}, nil, nil); err == nil {
+			t.Fatalf("expected invalid policy to fail closed: %s", text)
 		}
 	}
 }

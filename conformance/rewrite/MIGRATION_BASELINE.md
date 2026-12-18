@@ -28,7 +28,7 @@ Open a copy of the stock V1 database with OpenCode 2.4.5 and wait for `GET /api/
 Start the Go V2 daemon with the export file and a destination database selected with `OPCODE_DB`.
 
 ```sh
-OPCODE_DB=/absolute/path/to/destination.sqlite ./opcoded --experimental-v2 --import-v1-exports /absolute/path/to/sessions.jsonl
+OPCODE_DB=/absolute/path/to/destination.sqlite ./opcoded --import-v1-exports /absolute/path/to/sessions.jsonl
 ```
 
 The authenticated migration status route reports the committed session count, completion, or the failing export number. Restart with the same file to resume from the last committed session. Starting without the file while an import is incomplete reports `required`. Keep the original file until the import is complete. A destination ID conflict leaves the existing session intact and the checkpoint at the last successful export. Resolve the collision on the destination or restore a separate clean destination copy and resume the original file.
@@ -40,3 +40,13 @@ The authenticated migration status route reports the committed session count, co
 On its first V2 startup, Opcode42 copies supported records from OpenCode's legacy `auth.json` into the destination database. Keep that file with an offline backup if it is needed for V1 rollback. V2 leaves the original file intact. On POSIX systems the daemon opens the database and its SQLite sidecars with owner-only permissions. Backups of the V2 database contain the stored credentials.
 
 `v2_credential_fixture.py` verifies the conversion, selection, removal and restart behavior with synthetic credentials and a loopback provider.
+
+## Downgrade after enabling V2 session media
+
+Stop the daemons using the destination database and take an offline backup. Run the newer daemon's media conversion on that database before restarting an older Go version.
+
+```sh
+OPCODE_DB=/absolute/path/to/destination.sqlite ./opcoded --inline-session-media
+```
+
+The conversion restores inline bytes in pending prompts and transcripts in one SQLite transaction. It exits without opening a listener. Existing inline messages and standalone uploads retain their contents. The conversion can be rerun before switching binaries.

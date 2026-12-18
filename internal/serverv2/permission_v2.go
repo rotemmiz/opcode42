@@ -22,6 +22,7 @@ type permissionInput struct {
 	Metadata  map[string]any    `json:"metadata"`
 	Source    *permissionSource `json:"source"`
 	Agent     *string           `json:"agent"`
+	location  string
 }
 
 type permissionSource struct {

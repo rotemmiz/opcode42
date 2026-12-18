@@ -5,8 +5,10 @@ import argparse
 import base64
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import errno
 import http.client
 import json
+import os
 from pathlib import Path
 import secrets
 import signal
@@ -67,7 +69,7 @@ class OracleHTTP:
         result = probe(self.port, method, route, "opencode" if auth else None, body, password=self.password)
         required_media = None if status == 204 else "application/json"
         require(result["status"] == status and result["media_type"] == required_media,
-                f"{case}: wanted HTTP {status} {required_media}, got {result['status']} {result['media_type']}")
+                f"{case}: wanted HTTP {status} {required_media}, got {result['status']} {result['media_type']}: {result.get('body')!r}")
         data = result.get("body")
         if observe:
             entry = {"phase": self.phase, "case": case, "operation_id": operation,
@@ -157,10 +159,9 @@ def initial_phase(api, primary, secondary, observed):
     api.automation("missing-auth", "list", "GET", auth=False, status=401)
     repeating_spec = shell_spec(operator, EVERY, "Manual repeating automation", "manual.txt", MANUAL_MARKER)
     release = primary / "manual.release"
+    os.mkfifo(release)
     repeating_spec["action"]["command"] = (
-        'i=0; while [ ! -f manual.release ]; do i=$((i+1)); '
-        '[ "$i" -lt 200 ] || exit 1; sleep 0.05; done; '
-        + repeating_spec["action"]["command"]
+        "cat < manual.release > /dev/null && " + repeating_spec["action"]["command"]
     )
     manual, created = api.create("manual", "primary", primary, operator, repeating_spec)
     outside_spec = shell_spec(outsider, EVERY, "Other project's timer", "other.txt", "must-stay-idle")
@@ -181,7 +182,16 @@ def initial_phase(api, primary, secondary, observed):
     admitted = manual.check(api.automation("run-now", "run", "POST", manual.path + "/run"),
                             status="active", count=1)
     require(not (primary / "manual.txt").exists(), "The shell wrote before its admission was acknowledged")
-    release.touch()
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            with os.fdopen(os.open(release, os.O_WRONLY | os.O_NONBLOCK), "w") as gate:
+                gate.write("release\n")
+            break
+        except OSError as error:
+            if error.errno != errno.ENXIO or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
     fired = manual.check(api.wait_fired(manual, "manual-result"), status="active", count=1)
     check_fired(fired, primary, "manual.txt", MANUAL_MARKER)
     due = created["nextDueAt"]

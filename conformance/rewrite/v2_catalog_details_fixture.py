@@ -216,17 +216,33 @@ def collect(daemon, state, report):
     agent_fields = {"description": "Offline catalog agent", "mode": "subagent", "hidden": True,
                     "system": "Use the fixture.", "color": "#abcdef", "steps": 3}
     agent_rule = rule("read", "*", "allow")
+    legacy = {"model": "offline/echo", "variant": "focused", "prompt": "Review the fixture.", "color": "primary",
+              "temperature": 0.25, "options": {"fixtureOption": True}, "maxSteps": 4, "hidden": True,
+              "tools": {"read": False, "grep": False, "write": True},
+              "permission": {"read": {"README.md": "allow"}, "edit": "deny",
+                             "bash": {"*": "deny", "printf permitted*": "allow"}}}
+    legacy_rules = [rule("read", "README.md", "allow"), rule("grep", "*", "deny"), rule("edit", "*", "deny"),
+                    rule("shell", "*", "deny"), rule("shell", "printf permitted*", "allow")]
     provider = {"name": "Offline catalog", "package": PACKAGE, "settings": SETTINGS,
                 "headers": {"x-fixture": "local"}, "body": {"custom": True}}
     models = {"echo": {"name": "Echo", "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
                        "limit": {"context": 32768, "output": 4096}}}
     other_provider = {**provider, "name": "Other catalog",
                       "settings": {**SETTINGS, "baseURL": "http://127.0.0.1:1/other"}}
+    legacy_vision = {"name": "Legacy vision", "tool_call": True,
+                     "modalities": {"input": ["text", "image"], "output": ["text"]}}
+    legacy_provider = {"name": "Legacy catalog", "npm": "@ai-sdk/openai-compatible", "options": SETTINGS,
+                       "models": {"legacy-vision": legacy_vision, "legacy-text": {"name": "Legacy text", "tool_call": False}}}
     for directory, config in (
         (workspace, {"shell": str(configured_shell), "agents": {
             "local": {**agent_fields, "model": "offline/echo#fast", "request": AGENT_REQUEST, "permissions": [agent_rule]},
             "Scope Agent λ": {"description": "Unicode"}, "disabled": {"disabled": True},
-        }, "policies": [rule("provider.use", "restricted", "deny")], "providers": {
+            "native-wins": {"disabled": False, "description": "Native wins"},
+            "legacy-mode": "invalid native entry",
+        }, "agent": {"reviewer": legacy, "native-wins": {"disable": True, "permission": "deny"},
+                     "legacy-invalid": {"permission": {"edit": []}}},
+            "mode": {"legacy-mode": {"mode": "subagent", "description": "Legacy mode"}},
+            "small_model": "offline/echo", "policies": [rule("provider.use", "restricted", "deny")], "providers": {
             "offline": {**provider, "models": models},
             "restricted": {**provider, "name": "Restricted"},
             "restricted-alias": {"canonical": "restricted"},
@@ -237,13 +253,16 @@ def collect(daemon, state, report):
                               "body": {"nested": {"x": None, "z": [3]}},
                               "headers": {"X-Fixture": "overlaid"}},
             "incomplete": {"name": "No package"}
-        }}),
+        }, "provider": {"legacy-catalog": legacy_provider,
+                        "offline": {**legacy_provider, "models": {"echo": {"tool_call": False}}}}}),
         (other, {"shell": "/bin/sh", "agents": {"local": {"description": "Different checkout"}},
                  "policies": [rule("integration.use", "openai", "deny")],
                  "providers": {"offline": {**other_provider, "models": models},
                                "openai-alias": {"canonical": "openai"}}}),
     ):
         (directory / "opencode.json").write_text(json.dumps(config))
+    source = workspace / "opencode.json"
+    source_bytes = source.read_bytes()
 
     checked, observed, failures = {}, {}, []
     report.update(checked=checked, http=observed, expectation_failures=failures)
@@ -306,6 +325,24 @@ def collect(daemon, state, report):
         check("agent-unicode", item("agent", "Scope Agent λ"),
               detail(workspace, agent("Scope Agent λ", description="Unicode")))
         check("agent-disabled", item("agent", "disabled"), unknown("agent", "disabled"))
+        legacy_request = {"body": {"fixtureOption": True, "temperature": 0.25}}
+        legacy_model = {"providerID": "offline", "model": "echo", "variant": "focused"}
+        config_reply = request(port, scoped("/api/config", workspace), BASIC)
+        info = next(row["info"] for row in config_reply["body"] if row.get("path") == str(source))
+        check("legacy-agent-config", "/api/config", {"reviewer": {
+            "model": legacy_model, "request": legacy_request, "system": legacy["prompt"], "hidden": True,
+            "color": "#aaaaaa", "steps": 4, "permissions": legacy_rules,
+        }, "title": {"model": {"providerID": "offline", "model": "echo"}}}, actual={
+            name: info.get("agents", {}).get(name) for name in ("reviewer", "title")
+        })
+        check("legacy-agent-effective", item("agent", "reviewer"), detail(workspace, agent(
+            "reviewer", model={"id": "echo", "providerID": "offline", "variant": "focused"},
+            request={**EMPTY_REQUEST, **legacy_request}, system=legacy["prompt"], hidden=True, color="#aaaaaa", steps=4,
+            permissions=BASE_RULES + legacy_rules + END_RULES,
+        )))
+        check("native-agent-wins", item("agent", "native-wins"), detail(workspace, agent("native-wins", description="Native wins")))
+        check("legacy-mode-primary", item("agent", "legacy-mode"), detail(workspace, agent("legacy-mode", description="Legacy mode")))
+        check("invalid-legacy-agent", item("agent", "legacy-invalid"), unknown("agent", "legacy-invalid"))
         check("agent-built-in", item("agent", "build"), detail(workspace, agent(
             "build", name="Build", description="The default agent. Executes tools based on configured permissions.",
             permissions=BASE_RULES + [rule("question", "*", "allow")] + END_RULES
@@ -334,6 +371,15 @@ def collect(daemon, state, report):
             "settings": {"transport": "websocket", "baseURL": "https://api.openai.com/v1"},
         }
         check("provider-unactivated", item("provider", "openai"), detail(workspace, openai))
+        catalog = request(port, scoped("/api/model", workspace), BASIC)["body"]["data"]
+        caps = {(row["providerID"], row["id"]): row["capabilities"] for row in catalog}
+        for label, provider_id, model_id, expected in (
+            ("legacy-vision", "legacy-catalog", "legacy-vision", {"tools": True, **legacy_vision["modalities"]}),
+            ("legacy-text", "legacy-catalog", "legacy-text", {"tools": False}),
+            ("legacy-provider-native-wins", "offline", "echo", {"tools": True}),
+        ):
+            capability = caps.get((provider_id, model_id), {})
+            check(label, "/api/model", expected, actual={key: capability.get(key) for key in expected})
         check("provider-integration-policy-denied", scoped(item("provider", "openai"), other), unknown("provider", "openai"))
         check("provider-integration-distinct-alias", scoped(item("provider", "openai-alias"), other), detail(other, {
             "id": "openai-alias", "canonical": "openai", "name": openai["name"], "activation": "enabled",
@@ -366,6 +412,8 @@ def collect(daemon, state, report):
         mcp_directory = state / "MCP skill fixture λ"
         initialize_repository(mcp_directory, env)
         check_mcp_skills(port, mcp_directory, check)
+        check("legacy-agent-source-unchanged", "/api/config", {"unchanged": True},
+              actual={"unchanged": source.read_bytes() == source_bytes})
 
 
 def main():

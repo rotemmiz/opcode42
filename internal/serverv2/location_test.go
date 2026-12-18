@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -187,6 +188,70 @@ func TestLocationPublishesProjectDiscovery(t *testing.T) {
 	}
 	if !bytes.Equal(event.Data, want) {
 		t.Fatalf("event project = %s, want %s", event.Data, want)
+	}
+}
+
+func TestLocationGitUsesTheExecutableFromPATH(t *testing.T) {
+	directory := t.TempDir()
+	git := filepath.Join(directory, "git")
+	if err := os.WriteFile(git, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", directory)
+	if command := locationGitCommand(t.Context(), directory, "--version"); command.Path != git {
+		t.Fatalf("Git executable = %q, want %q", command.Path, git)
+	}
+}
+
+func TestConcurrentLocationRequestsDiscoverGitOnce(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("the Git fixture requires a shell")
+	}
+	root := worktree.Resolve(t.TempDir())
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	trace := filepath.Join(bin, "trace")
+	t.Setenv("OPCODE42_TEST_GIT_TRACE", trace)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const git = `#!/bin/sh
+case "$1" in
+    rev-parse)
+        printf 'discovery\n' >> "$OPCODE42_TEST_GIT_TRACE"
+        sleep 0.2
+        printf '.git\n.git\n%s\n' "$PWD"
+        ;;
+    remote) printf 'https://example.invalid/location-test.git\n' ;;
+    *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	locations := &locationLifecycle{loaded: make(map[string]*liveLocation)}
+	handler := locations.middleware(locationHandler(root, testProjectCatalog(t), newEventFeed(nil)))
+	const clients = 12
+	start := make(chan struct{})
+	var ready, requests sync.WaitGroup
+	ready.Add(clients)
+	for range clients {
+		requests.Go(func() {
+			ready.Done()
+			<-start
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/location", nil))
+			if w.Code != http.StatusOK {
+				t.Errorf("lookup status = %d: %s", w.Code, w.Body)
+			}
+		})
+	}
+	ready.Wait()
+	close(start)
+	requests.Wait()
+	got, err := os.ReadFile(trace)
+	if err != nil || string(got) != "discovery\n" {
+		t.Fatalf("expected one Git discovery, got %q (%v)", got, err)
 	}
 }
 

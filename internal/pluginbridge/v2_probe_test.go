@@ -185,6 +185,50 @@ func (p *v2Probe) call(method string, input, result any) error {
 	return io.ErrUnexpectedEOF
 }
 
+func TestV2PluginColdCommonJS(t *testing.T) {
+	dir := os.Getenv("OPCODE42_V2_PLUGIN_PROBE")
+	if dir == "" {
+		t.Skip("run packages/opcode42-plugin-host/v2-probe/run.sh to install the pinned SDK")
+	}
+	fixture := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fixture, "package.json"),
+		[]byte(`{"name":"fixture-cold-commonjs","exports":"./index.cjs"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const plugin = `
+const { Effect, Schema } = require("effect")
+const { succeed } = require("effect/Effect")
+const { String: stringSchema } = require("effect/Schema")
+module.exports = {
+  id: "fixture.cold-commonjs",
+  async setup() {
+    const imported = await import("effect")
+    if (imported.Effect !== Effect || imported.Schema !== Schema ||
+        Effect.succeed !== succeed || Schema.String !== stringSchema) {
+      throw new Error("Effect exports changed between root, subpath, and import")
+    }
+  },
+}
+`
+	if err := os.WriteFile(filepath.Join(fixture, "index.cjs"), []byte(plugin), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	worker, cmd := startV2Probe(t, dir)
+	var ready struct{ PluginID string }
+	if err := worker.call("activate", map[string]any{"directory": fixture, "options": map[string]any{}}, &ready); err != nil {
+		t.Fatal(err)
+	}
+	if ready.PluginID != "fixture.cold-commonjs" {
+		t.Fatalf("unexpected plugin ID %q", ready.PluginID)
+	}
+	if err := worker.input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestV2PluginProbe(t *testing.T) {
 	dir := os.Getenv("OPCODE42_V2_PLUGIN_PROBE")
 	if dir == "" {

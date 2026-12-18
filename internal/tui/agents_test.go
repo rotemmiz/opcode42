@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 func TestThemeModal_SelectChangesStyles(t *testing.T) {
@@ -43,17 +45,20 @@ func TestThemeSwitch_RestylesComposer(t *testing.T) {
 	}
 }
 
-func TestAgentsLoaded_DropsStaleSelection(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+func TestNativeAgentsLoaded_DropsStaleSelection(t *testing.T) {
+	m := NewV2(Config{URL: "http://x"})
 	m.agent = "plan"
-	// reconnect to a daemon that no longer offers "plan"
-	m, _ = step(t, m, agentsLoadedMsg{items: []agentItem{{name: "build", mode: "primary"}}})
+	catalog := nativeAgentsMsg{client: m.native, location: m.promptDirectory(), agents: []openv2.CatalogAgent{
+		{ID: "build", Mode: "primary"},
+		{ID: "plan", Mode: "primary", Hidden: true},
+	}}
+	m, _ = step(t, m, catalog)
 	if m.agent != "" {
 		t.Fatalf("a no-longer-present agent should be cleared, got %q", m.agent)
 	}
 	// a still-present selection survives
 	m.agent = "build"
-	m, _ = step(t, m, agentsLoadedMsg{items: []agentItem{{name: "build"}}})
+	m, _ = step(t, m, catalog)
 	if m.agent != "build" {
 		t.Fatal("a still-present agent should be kept")
 	}
@@ -130,10 +135,11 @@ func TestPalette_KeepsSessionVisible(t *testing.T) {
 }
 
 func TestPalette_SwitchAgentOpensAgentsModal(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
+	m.serverVersion = "2.4.5"
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m, _ = step(t, m, key("ctrl+p"))
-	for paletteItems[m.modalSel].action != paSwitchAgent { // walk down to "Switch agent"
+	for m.paletteChoices()[m.modalSel].action != paSwitchAgent { // walk down to "Switch agent"
 		m, _ = step(t, m, key("down"))
 	}
 	next, cmd := step(t, m, key("enter"))
@@ -143,7 +149,8 @@ func TestPalette_SwitchAgentOpensAgentsModal(t *testing.T) {
 }
 
 func TestSlash_AgentsAndThemesBuiltins(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
+	m.serverVersion = "2.4.5"
 	m.input.SetValue("/agents")
 	m, _ = m.refreshAutocomplete()
 	next, cmd := m.acceptSlash()

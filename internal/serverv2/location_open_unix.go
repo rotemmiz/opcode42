@@ -20,6 +20,15 @@ func openWorkspaceFile(root *os.Root, name string) (*os.File, error) {
 	return root.OpenFile(name, unix.O_RDONLY|unix.O_NONBLOCK, 0)
 }
 
-func openWorkspaceWriteAccess(root *os.Root, name string) (*os.File, error) {
-	return root.OpenFile(name, unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+func openWorkspaceWriteAccess(root *os.Root, name string, flags int) (*os.File, error) {
+	return root.OpenFile(name, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+}
+
+func unlinkWorkspaceFile(root *os.Root, name string) error {
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return unix.Unlinkat(int(dir.Fd()), name, 0)
 }

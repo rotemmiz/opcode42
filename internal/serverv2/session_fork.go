@@ -17,7 +17,17 @@ func (writer sessionWriter) fork(w http.ResponseWriter, r *http.Request) {
 	}
 
 	defer writer.lockMutations()()
-	fork, err := writer.sessions.ForkV2(r.Context(), sessionID, payload.Before)
+	ctx := r.Context()
+	row, err := writer.sessions.GetV2(ctx, sessionID)
+	if errors.Is(err, session.ErrNotFound) {
+		writeSessionNotFound(w, sessionID)
+		return
+	}
+	if err != nil {
+		writeUnexpected(w, r, err)
+		return
+	}
+	fork, err := writer.sessions.ForkV2(writer.mediaContext(ctx, row.Directory), sessionID, payload.Before)
 	switch {
 	case errors.Is(err, session.ErrNotFound):
 		writeSessionNotFound(w, sessionID)

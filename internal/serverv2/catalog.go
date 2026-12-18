@@ -22,6 +22,7 @@ type scopedCatalog struct {
 }
 
 type catalogRoutes struct {
+	config   *configRoutes
 	cwd      string
 	provider *v2provider.Resolver
 	plugins  *pluginRoutes
@@ -37,7 +38,7 @@ func (routes catalogRoutes) providers(w http.ResponseWriter, r *http.Request) {
 		if !ok || !validLocationQuery(w, r) {
 			return
 		}
-		documents, err := config.LoadV2Documents(directory)
+		documents, err := routes.config.v2Loader().Documents(directory)
 		if err != nil {
 			writeUnexpected(w, r, err)
 			return
@@ -108,7 +109,7 @@ func (routes catalogRoutes) inventory(w http.ResponseWriter, r *http.Request) (s
 	if !ok {
 		return sessionLocation{}, v2provider.Inventory{}, false
 	}
-	cfg, err := config.LoadV2(directory)
+	cfg, err := routes.config.v2Loader().Load(directory)
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return sessionLocation{}, v2provider.Inventory{}, false
@@ -130,7 +131,7 @@ func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {
 	if !ok || (requested != "" && !validLocationQuery(w, r)) {
 		return
 	}
-	documents, err := config.LoadV2Documents(directory)
+	documents, err := routes.config.v2Loader().Documents(directory)
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return
@@ -140,6 +141,43 @@ func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {
 		writeUnexpected(w, r, err)
 		return
 	}
+	var agents []map[string]any
+	if snapshot, active := routes.config.agentTransforms(directory, documents); active {
+		if snapshot == nil {
+			if err := routes.config.refreshAgentSnapshot(directory, false); err != nil {
+				writeUnexpected(w, r, err)
+				return
+			}
+			snapshot, _ = routes.config.agentTransforms(directory, documents)
+			if snapshot == nil {
+				writeUnexpected(w, r, errAgentProjectionUnavailable)
+				return
+			}
+		}
+		agents = snapshot.rows
+	} else {
+		agents = baseAgentCatalog(directory, documents, permission)
+		for _, agent := range agents {
+			id, _ := agent["id"].(string)
+			if _, configured := permission.agents[id]; configured {
+				agent["permissions"] = appendBrowserVisibility(agent["permissions"].([]permissionRule))
+			}
+		}
+	}
+	if requested == "" {
+		writeJSON(w, http.StatusOK, scopedCatalog{location, agents})
+		return
+	}
+	for _, agent := range agents {
+		if agent["id"] == requested {
+			writeJSON(w, http.StatusOK, scopedCatalog{location, agent})
+			return
+		}
+	}
+	writeCatalogNotFound(w, "agent", requested)
+}
+
+func baseAgentCatalog(directory string, documents []map[string]any, permission permissionConfig) []map[string]any {
 	cfg := config.MergeDocuments(documents)
 	profiles := map[string]resource.Agent{}
 	for _, agent := range resource.LoadAgents(directory, cfg) {
@@ -152,21 +190,15 @@ func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {
 	}
 	agents := make([]map[string]any, 0, len(profiles))
 	for _, id := range slices.Sorted(maps.Keys(profiles)) {
-		if requested != "" && requested != id {
-			continue
-		}
 		entry := v2provider.AgentSettings(cfg, id)
 		if entry["disable"] == true || entry["disabled"] == true {
 			continue
 		}
 		profile := profiles[id]
-		mode, hidden, name := profile.Mode, profile.Hidden, id
+		mode, hidden := profile.Mode, profile.Hidden
 		policy, configured := permission.agents[id]
 		if configured {
 			mode, hidden = policy.mode, policy.hidden
-		}
-		if profile.Native {
-			name = strings.ToUpper(id[:1]) + id[1:]
 		}
 		request, _ := entry["request"].(map[string]any)
 		settings := map[string]any{}
@@ -177,8 +209,8 @@ func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {
 			}
 			settings[field] = value
 		}
-		row := map[string]any{"id": id, "name": name, "request": settings, "mode": mode, "hidden": hidden,
-			"permissions": permission.agentRules(id, configured)}
+		row := map[string]any{"id": id, "name": agentDisplayName(profile, entry), "request": settings, "mode": mode, "hidden": hidden,
+			"permissions": permission.baseAgentRules(id, configured)}
 		if model := v2provider.AgentModel(profile, entry); model != nil {
 			row["model"] = model
 		}
@@ -197,13 +229,17 @@ func (routes catalogRoutes) agents(w http.ResponseWriter, r *http.Request) {
 		}
 		agents = append(agents, row)
 	}
-	if requested == "" {
-		writeJSON(w, http.StatusOK, scopedCatalog{location, agents})
-	} else if len(agents) != 0 {
-		writeJSON(w, http.StatusOK, scopedCatalog{location, agents[0]})
-	} else {
-		writeCatalogNotFound(w, "agent", requested)
+	return agents
+}
+
+func agentDisplayName(profile resource.Agent, entry map[string]any) string {
+	if name, ok := entry["name"].(string); ok {
+		return name
 	}
+	if profile.Native && profile.Name != "" {
+		return strings.ToUpper(profile.Name[:1]) + profile.Name[1:]
+	}
+	return profile.Name
 }
 
 func (routes catalogRoutes) location(w http.ResponseWriter, r *http.Request) (sessionLocation, string, bool) {

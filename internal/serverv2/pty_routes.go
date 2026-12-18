@@ -16,11 +16,11 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/pty"
 )
 
 type ptyRoutes struct {
+	config   *configRoutes
 	cwd      string
 	feed     *eventFeed
 	cors     []string
@@ -153,7 +153,7 @@ func (routes *ptyRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Command == "" {
-		cfg, err := config.LoadV2(resolveLocationPath(routes.cwd, location.Directory))
+		cfg, err := routes.config.v2Loader().Load(resolveLocationPath(routes.cwd, location.Directory))
 		if err != nil {
 			writeUnexpected(w, r, err)
 			return
@@ -279,7 +279,7 @@ func readNativePTYBody(w http.ResponseWriter, r *http.Request, operation string,
 		writeJSON(w, http.StatusBadRequest, invalidSessionPayload("", message))
 		return false
 	}
-	value, err := decodeSessionWriteValue(sessionWriteSchemas()[operation], raw, "")
+	value, err := decodeSessionWriteValue(sessionWriteSchema(operation), raw, "")
 	if err != nil {
 		var invalid *invalidRequestError
 		if !errors.As(err, &invalid) {

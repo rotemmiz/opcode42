@@ -33,7 +33,13 @@ CANDIDATE_FIXTURES = {
     ),
     "../../tools/tui-shots/capture-native-v2.py": "worktree.create worktree.list",
     "v2_bootstrap_fixture.py": "server.info location.get",
+    "v2_heap_dump_fixture.py": "debug.heapDump",
     "v2_pairing_fixture.py": "server.pair server.connect",
+    "capture_android_push.py": (
+        "experimental.push.get experimental.push.device.register experimental.push.device.update "
+        "experimental.push.device.remove experimental.push.device.session.set experimental.push.device.session.remove "
+        "experimental.push.session.set experimental.push.session.remove experimental.push.settings.set"
+    ),
     "v2_decision_fixture.py": (
         "form.list session.form.list session.form.create session.form.get session.form.cancel session.form.reply "
         "permission.request.list permission.saved.list permission.saved.update permission.saved.remove "
@@ -69,19 +75,58 @@ CANDIDATE_FIXTURES = {
         "experimental.session.instructions.entry.list experimental.session.instructions.entry.put "
         "experimental.session.instructions.entry.remove session.generate session.compact session.background"
     ),
-    "v2_plugin_fixture.py": "plugin.list rpc.call skill.list experimental.skill.file",
+    "v2_plugin_fixture.py": "plugin.list plugin.gui rpc.call skill.list experimental.skill.file",
+    "v2_plugin_registry_fixture.py": "plugin.check plugin.update",
     "v2_mcp_fixture.py": "mcp.list mcp.resource.catalog",
+    "v2_machine_ticket_fixture.py": "experimental.machine.file.ticket",
+    "v2_machine_link_fixture.py": (
+        "experimental.machine.add experimental.machine.list experimental.machine.link "
+        "experimental.machine.remove experimental.machine.file.read experimental.machine.file.list experimental.machine.update"
+    ),
+    "v2_client_mcp_fixture.py": "experimental.mcp.client experimental.mcp.client.token",
+    "v2_browser_tunnel_fixture.py": "experimental.browser.tunnel",
     "v2_mcp_lifecycle_fixture.py": (
         "experimental.mcp.add experimental.mcp.remove experimental.mcp.connect experimental.mcp.disconnect "
         "skill.list experimental.skill.file"
     ),
-    "v2_config_fixture.py": "config.get experimental.config.update",
+    "v2_config_fixture.py": "config.get experimental.config.update experimental.flag.get",
     "v2_catalog_details_fixture.py": "config.shells agent.get provider.get skill.list experimental.skill.file",
+    "v2_well_known_fixture.py": "experimental.integration.wellknown.add",
+    "v2_websearch_fixture.py": "websearch.providers websearch.query",
+    "v2_voice_fixture.py": "experimental.voice.models experimental.voice.session",
+    "v2_job_fixture.py": "experimental.job.list experimental.job.cancel",
+    "v2_session_image_fixture.py": "experimental.job.list experimental.job.cancel",
+    "v2_session_video_fixture.py": "experimental.job.list experimental.job.cancel",
+    "v2_codemode_job_fixture.py": "experimental.job.list experimental.job.cancel session.background",
+    "capture_v2_automations.py": (
+        "experimental.automation.list experimental.automation.get experimental.automation.pause "
+        "experimental.automation.resume experimental.automation.delete experimental.automation.create "
+        "experimental.automation.run"
+    ),
+    "v2_automation_prompt_fixture.py": "experimental.automation.create experimental.automation.run",
     "v2_credential_fixture.py": "credential.list credential.create credential.update credential.activate credential.remove",
+    "v2_usage_fixture.py": "experimental.usage.limits integration.oauth.connect integration.oauth.status",
+    "v2_artifact_fixture.py": (
+        "experimental.artifacts.providers experimental.artifacts.list experimental.artifacts.create "
+        "experimental.artifacts.get experimental.artifacts.update experimental.artifacts.delete experimental.artifacts.view"
+    ),
     "v2_integration_fixture.py": (
         "integration.list integration.get integration.connect.key integration.connect.external "
         "integration.command.connect integration.command.cancel integration.command.status "
         "integration.oauth.connect integration.oauth.cancel integration.oauth.status integration.oauth.complete"
+    ),
+    "v2_generate_text_fixture.py": "experimental.generate.text experimental.generate.textLegacy",
+    "v2_generate_decisions_fixture.py": "experimental.generate.decisions",
+    "v2_generate_image_fixture.py": "experimental.generate.image",
+    "v2_generate_video_fixture.py": "experimental.generate.video.create experimental.generate.video.get",
+    "v2_session_media_fixture.py": "experimental.media.get",
+    "v2_blob_fixture.py": (
+        "experimental.blob.list experimental.blob.create experimental.blob.get "
+        "experimental.blob.update experimental.blob.remove experimental.blob.content"
+    ),
+    "v2_space_fixture.py": (
+        "experimental.space.write experimental.space.sync experimental.space.reset "
+        "experimental.space.subscribe experimental.space.unsubscribe"
     ),
     "v2_location_lifecycle_fixture.py": "debug.location.list debug.location.evict location.reload",
     "v2_event_bootstrap_fixture.py": "event.subscribe session.update session.remove",

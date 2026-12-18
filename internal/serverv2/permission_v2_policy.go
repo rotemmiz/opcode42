@@ -35,8 +35,9 @@ var managedPermissionActions = []string{
 }
 
 type configuredPermission struct {
-	rules    []permissionRule
-	policies []permissionRule
+	rules           []permissionRule
+	configuredRules []permissionRule
+	policies        []permissionRule
 }
 
 type permissionAgent struct {
@@ -104,7 +105,7 @@ func loadPermissionConfig(documents []map[string]any) (permissionConfig, error) 
 	return permissionConfig{agents: agents, common: common, policies: policies, defaultAgent: defaultAgent}, nil
 }
 
-func (cfg permissionConfig) agentRules(name string, configured bool) []permissionRule {
+func (cfg permissionConfig) baseAgentRules(name string, configured bool) []permissionRule {
 	if !configured {
 		return []permissionRule{{"*", "*", permissionDeny}}
 	}
@@ -117,13 +118,22 @@ func (cfg permissionConfig) agentRules(name string, configured bool) []permissio
 	split := min(defaultCount, len(agent.rules))
 	rules := append(slices.Clone(agent.rules[:split]), cfg.common...)
 	rules = append(rules, agent.rules[split:]...)
-	rules = append(rules, permissionRule{"browser", "*", permissionDeny}, permissionRule{"skill", "browser", permissionDeny})
 	expandPermissionHome(rules)
 	return rules
 }
 
-func readConfiguredPermission(directory string, row session.ReadRow, requestedAgent *string) (configuredPermission, error) {
-	documents, err := config.LoadV2Documents(directory)
+func appendBrowserVisibility(rules []permissionRule) []permissionRule {
+	fallback := []permissionRule{{"browser", "*", permissionDeny}, {"skill", "browser", permissionDeny}}
+	if len(rules) >= len(fallback) && slices.Equal(rules[len(rules)-len(fallback):], fallback) {
+		return rules
+	}
+	return append(rules, fallback...)
+}
+
+func readConfiguredPermission(loader config.V2Loader, directory string, row session.ReadRow, requestedAgent *string,
+	transforms func([]map[string]any) (*agentSnapshot, bool),
+) (configuredPermission, error) {
+	documents, err := loader.Documents(directory)
 	if err != nil {
 		return configuredPermission{}, err
 	}
@@ -131,16 +141,48 @@ func readConfiguredPermission(directory string, row session.ReadRow, requestedAg
 	if err != nil {
 		return configuredPermission{}, err
 	}
-	selected, configured := selectPermissionAgent(cfg.agents, cfg.defaultAgent, row, requestedAgent)
-	rules := cfg.agentRules(selected, configured)
+	var snapshot *agentSnapshot
+	if transforms != nil {
+		var active bool
+		snapshot, active = transforms(documents)
+		if active && snapshot == nil {
+			return configuredPermission{}, errAgentProjectionUnavailable
+		}
+	}
+	return permissionForAgent(cfg, row, requestedAgent, snapshot)
+}
+
+func permissionForAgent(cfg permissionConfig, row session.ReadRow, requestedAgent *string, edited *agentSnapshot) (configuredPermission, error) {
+	agents, defaultAgent := cfg.agents, cfg.defaultAgent
+	if edited != nil {
+		agents, defaultAgent = edited.agents, edited.defaultAgent
+	}
+	selected, configured := selectPermissionAgent(agents, defaultAgent, row, requestedAgent)
+	_, inConfig := cfg.agents[selected]
+	rules := cfg.baseAgentRules(selected, inConfig)
+	if inConfig {
+		rules = appendBrowserVisibility(rules)
+	}
+	var configuredRules []permissionRule
+	if edited != nil {
+		configuredRules = rules
+		if configured {
+			rules = slices.Clone(agents[selected].rules)
+		} else {
+			rules = cfg.baseAgentRules(selected, false)
+		}
+	}
 	if row.Native != nil && len(row.Native.Permissions) != 0 {
 		var sessionRules []permissionRule
 		if err := json.Unmarshal(row.Native.Permissions, &sessionRules); err != nil {
 			return configuredPermission{}, fmt.Errorf("read V2 session permission rules: %w", err)
 		}
 		rules = append(rules, sessionRules...)
+		if edited != nil {
+			configuredRules = append(configuredRules, sessionRules...)
+		}
 	}
-	return configuredPermission{rules: rules, policies: cfg.policies}, nil
+	return configuredPermission{rules: rules, configuredRules: configuredRules, policies: cfg.policies}, nil
 }
 
 func selectPermissionAgent(agents map[string]permissionAgent, defaultAgent string, row session.ReadRow, requested *string) (string, bool) {
@@ -221,18 +263,53 @@ func defaultPermissionRules() []permissionRule {
 	}
 }
 
+// scopedRules keeps resource rules that still apply after the last broad rule.
+func (policy configuredPermission) scopedRules(action string) []permissionRule {
+	var scoped []permissionRule
+	for _, rule := range policy.rules {
+		if !permissionMatches(action, rule.Action, runtime.GOOS == "windows") {
+			continue
+		}
+		if rule.Resource != "" && strings.Trim(rule.Resource, "*") == "" {
+			scoped = scoped[:0]
+			continue
+		}
+		scoped = append(scoped, rule)
+	}
+	return scoped
+}
+
 func (policy configuredPermission) evaluate(input permissionInput, grants []session.V2SavedPermission) (permissionDecision, *[]string, bool) {
+	return policy.evaluateBase(input, grants).settle()
+}
+
+type permissionEvaluation struct {
+	decision permissionDecision
+	save     *[]string
+	required bool
+}
+
+func (result permissionEvaluation) settle() (permissionDecision, *[]string, bool) {
+	if result.required && result.decision.Effect != permissionDeny {
+		result.decision.Effect = permissionAsk
+		return result.decision, nil, true
+	}
+	return result.decision, result.save, false
+}
+
+func (policy configuredPermission) evaluateBase(input permissionInput, grants []session.V2SavedPermission) permissionEvaluation {
 	requiresApproval := false
 	saveDenied := false
 	effect := permissionAllow
 	for _, resource := range input.Resources {
-		if permissionRuleEffect(policy.rules, input.Action, resource) == permissionDeny {
-			return permissionDecision{Effect: permissionDeny}, nil, false
+		if permissionRuleEffect(policy.rules, input.Action, resource) == permissionDeny ||
+			permissionRuleEffect(policy.configuredRules, input.Action, resource) == permissionDeny {
+			return permissionEvaluation{decision: permissionDecision{Effect: permissionDeny}}
 		}
 	}
 	for _, resource := range input.Resources {
 		if managedRuleEffect(policy.policies, "tool.use", input.Action, resource) == permissionDeny {
-			return permissionDecision{Effect: permissionDeny, Message: "Blocked by configuration policy"}, nil, false
+			return permissionEvaluation{decision: permissionDecision{Effect: permissionDeny, Message: "Blocked by configuration policy"}}
 		}
 		if managedRuleEffect(policy.policies, "experimental.tool.auto", input.Action, resource) == permissionDeny {
 			requiresApproval = true
@@ -250,9 +327,6 @@ func (policy configuredPermission) evaluate(input permissionInput, grants []sess
 				opaquePermissionRestricted(policy.policies, "experimental.tool.auto")
 		}
 	}
-	if requiresApproval {
-		return permissionDecision{Effect: permissionAsk}, nil, true
-	}
 	save := input.Save
 	if saveDenied {
 		save = nil
@@ -265,7 +339,7 @@ func (policy configuredPermission) evaluate(input permissionInput, grants []sess
 			break
 		}
 	}
-	return permissionDecision{Effect: effect}, save, false
+	return permissionEvaluation{decision: permissionDecision{Effect: effect}, save: save, required: requiresApproval}
 }
 
 func opaquePermissionRestricted(rules []permissionRule, action string) bool {

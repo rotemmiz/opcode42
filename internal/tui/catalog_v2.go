@@ -32,9 +32,6 @@ type nativeCommandsMsg struct {
 }
 
 func (m Model) requestModels() tea.Cmd {
-	if !m.nativeMode {
-		return loadProvidersCmd(m.ctx, m.client)
-	}
 	if m.native == nil || m.serverVersion == "" {
 		return nil
 	}
@@ -59,9 +56,6 @@ func (m Model) requestModels() tea.Cmd {
 }
 
 func (m Model) requestAgents() tea.Cmd {
-	if !m.nativeMode {
-		return loadAgentsCmd(m.ctx, m.client)
-	}
 	if m.native == nil || m.serverVersion == "" {
 		return nil
 	}

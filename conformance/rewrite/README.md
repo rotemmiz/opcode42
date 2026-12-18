@@ -56,7 +56,7 @@ python3 -B conformance/rewrite/v2_bootstrap_fixture.py \
 ```
 
 For the Go development listener, set `arguments` to
-`["-experimental-v2", "-host", "127.0.0.1", "-port", "<port>"]`, set
+`["-host", "127.0.0.1", "-port", "<port>"]`, set
 `password_env` to `OPENCODE_PASSWORD`, and set `version` to the value from
 `opcoded -version` in the [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate).
 The paired fixture runs in the conformance workflow. The persistent PTY
@@ -206,7 +206,7 @@ python3 -B conformance/rewrite/v2_prompt_admission_fixture.py \
 
 For these workflows, the Go candidate uses the shared launch arguments
 ~~~json
-["--experimental-v2", "--hostname", "127.0.0.1", "--port", "<port>"]
+["--hostname", "127.0.0.1", "--port", "<port>"]
 ~~~
 
 ## Forms and permissions
@@ -361,7 +361,7 @@ discovery with the released CLI, Basic authentication, and listener cleanup.
 ```sh
 python3 conformance/rewrite/capture_released_transports.py /path/to/archive /path/to/stock-evidence
 python3 conformance/rewrite/capture_released_transports.py /path/to/archive /path/to/candidate-evidence \
-  --candidate /path/to/daemon --candidate-config /path/to/daemon.json
+  --candidate /path/to/daemon --candidate-config /path/to/daemon.json --journey service
 ```
 
 The [shared launch JSON](../../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate)
@@ -418,6 +418,14 @@ the expected ports, rejects any built-in sidecar mutation during the turn,
 and reads the session independently from both daemons. The container and its
 private logs are removed when the run exits.
 
+Add `--workspace` to both commands to verify the working-tree diff and a
+session-owned terminal. For the candidate, point `--candidate` at `opcoded`
+inside the extracted Linux ARM64 release archive so the fixture can use its
+packaged Bun, terminal helper, ripgrep, and plugin host. The renderer shows
+the removed and added Git lines and executes a command through the remote
+terminal. The report checks the workspace receipt, terminal snapshot,
+and remote diff, ticket, and WebSocket requests.
+
 ### Desktop GUI plugin and RPC
 
 The packaged desktop gets GUI extensions and their RPC client from its own
@@ -429,7 +437,7 @@ python3 conformance/rewrite/capture_released_desktop.py /path/to/opencode-deskto
   /path/to/gui-evidence --gui-rpc
 python3 conformance/rewrite/capture_released_desktop.py /path/to/opencode-desktop-linux-arm64.deb \
   /path/to/managed-gui-evidence --gui-rpc --candidate /path/to/linux-arm64-daemon \
-  --candidate-config /path/to/daemon.json
+  --candidate-config /path/to/daemon.json --candidate-bun /path/to/linux-arm64-bun
 ```
 
 The runner configures the local [GUI fixture](fixtures/desktop-gui-rpc/),
@@ -444,5 +452,10 @@ same private state directory the desktop will use. It requires a private
 `opencode/service.json` pointing to the authenticated loopback listener,
 then verifies that the unmodified desktop adopts that exact process and
 binary. The stable 2.4.5 package expects a managed-service version
-matching its bundled CLI on initial startup. The fixture supports checking
-that contract with the released CLI as a control before running it on Go.
+matching its bundled CLI on initial startup. In `--service` mode, Opcode42
+reports the pinned OpenCode version in the registration and `/api/info`.
+The executable still identifies its build with `--version`. The fixture
+also supports the released CLI as a control. For Go, stage the pinned
+worker and its installed dependencies in an `opcode42-plugin-host` directory
+next to the candidate executable. Pass Linux ARM64 Bun 1.4.4 with
+`--candidate-bun` so the runner can copy the runtime into the offline container.

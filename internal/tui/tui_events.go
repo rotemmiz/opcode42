@@ -80,14 +80,11 @@ func (m Model) executeTUICommand(name string) (Model, tea.Cmd) {
 	case "session.list":
 		m = m.openModal(modalSessions, 0)
 		m = m.rerenderChrome()
-		if m.nativeMode {
-			return m, m.refreshNativeSessions()
-		}
-		return m, loadSessionsCmd(m.ctx, m.client)
+		return m, m.refreshNativeSessions()
 	case "session.new":
 		return m, m.createSession()
 	case "session.share":
-		return m.shareOrCopyLink()
+		return m.sessionSharingUnavailable()
 	case "session.interrupt":
 		if m.cfg.SessionID == "" {
 			return m, nil

@@ -36,36 +36,38 @@ type eventSequence struct {
 }
 
 type eventSubscriber struct {
+	id     string
+	spaces map[string]int64
 	filter eventFilter
-	frames chan []byte
-	done   chan struct{}
-	queued int
+	// Overflow is set before done closes.
+	overflow bool
+	frames   chan []byte
+	done     chan struct{}
+	queued   int
 }
 
 type eventFeed struct {
 	mu          sync.Mutex
-	subscribers map[*eventSubscriber]struct{}
+	subscribers map[string]*eventSubscriber
 	stopping    <-chan struct{}
 }
 
 func newEventFeed(stopping <-chan struct{}) *eventFeed {
-	return &eventFeed{stopping: stopping, subscribers: make(map[*eventSubscriber]struct{})}
+	return &eventFeed{stopping: stopping, subscribers: make(map[string]*eventSubscriber)}
 }
 
 func (feed *eventFeed) subscribe(filter eventFilter) *eventSubscriber {
-	sub := &eventSubscriber{filter: filter, frames: make(chan []byte, eventBufferSize), done: make(chan struct{})}
+	sub := &eventSubscriber{id: uuid.NewString(), filter: filter,
+		frames: make(chan []byte, eventBufferSize), done: make(chan struct{})}
 	feed.mu.Lock()
-	feed.subscribers[sub] = struct{}{}
+	feed.subscribers[sub.id] = sub
 	feed.mu.Unlock()
 	return sub
 }
 
 func (feed *eventFeed) unsubscribe(sub *eventSubscriber) {
 	feed.mu.Lock()
-	if _, ok := feed.subscribers[sub]; ok {
-		delete(feed.subscribers, sub)
-		close(sub.done)
-	}
+	feed.drop(sub)
 	feed.mu.Unlock()
 }
 
@@ -100,30 +102,44 @@ func (feed *eventFeed) publishVolatile(kind, directory string, data any) {
 func (feed *eventFeed) publish(event wireEvent) {
 	feed.mu.Lock()
 	defer feed.mu.Unlock()
-	if len(feed.subscribers) == 0 {
-		return
-	}
-	frame, err := eventFrame(event)
-	if err != nil {
-		slog.Error("encode V2 event", "type", event.Type, "error", err)
-		return
-	}
-	for sub := range feed.subscribers {
+	var frame []byte
+	for _, sub := range feed.subscribers {
 		if len(sub.filter) != 0 {
 			if _, includes := sub.filter[event.Type]; !includes {
 				continue
 			}
 		}
-		if sub.queued+len(frame) <= eventBufferBytes {
-			select {
-			case sub.frames <- frame:
-				sub.queued += len(frame)
-				continue
-			default:
+		if frame == nil {
+			var err error
+			frame, err = eventFrame(event)
+			if err != nil {
+				slog.Error("encode V2 event", "type", event.Type, "error", err)
+				return
 			}
 		}
-		// An overflowing subscription reconnects and reads current state.
-		delete(feed.subscribers, sub)
+		feed.enqueue(sub, frame)
+	}
+}
+
+// enqueue and drop are called with the feed locked.
+func (feed *eventFeed) enqueue(sub *eventSubscriber, frame []byte) bool {
+	if sub.queued+len(frame) <= eventBufferBytes {
+		select {
+		case sub.frames <- frame:
+			sub.queued += len(frame)
+			return true
+		default:
+		}
+	}
+	// An overflowing subscription reconnects and reads current state.
+	sub.overflow = true
+	feed.drop(sub)
+	return false
+}
+
+func (feed *eventFeed) drop(sub *eventSubscriber) {
+	if _, ok := feed.subscribers[sub.id]; ok {
+		delete(feed.subscribers, sub.id)
 		close(sub.done)
 	}
 }
@@ -152,7 +168,7 @@ func (feed *eventFeed) serve(w http.ResponseWriter, r *http.Request) {
 		ID: id.Ascending(id.Event), Type: "server.connected",
 		Data: struct {
 			Stream string `json:"stream"`
-		}{Stream: uuid.NewString()},
+		}{Stream: sub.id},
 	})
 	if err != nil {
 		writeUnexpected(w, r, err)
@@ -183,9 +199,7 @@ func (feed *eventFeed) serve(w http.ResponseWriter, r *http.Request) {
 		case <-sub.done:
 			return
 		case frame = <-sub.frames:
-			feed.mu.Lock()
-			sub.queued -= len(frame)
-			feed.mu.Unlock()
+			feed.consume(sub, frame)
 		case <-ticker.C:
 			frame = []byte(heartbeat)
 		}
@@ -193,6 +207,12 @@ func (feed *eventFeed) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+func (feed *eventFeed) consume(sub *eventSubscriber, frame []byte) {
+	feed.mu.Lock()
+	sub.queued -= len(frame)
+	feed.mu.Unlock()
 }
 
 func eventFrame(event any) ([]byte, error) {

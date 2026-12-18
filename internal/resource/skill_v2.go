@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/rotemmiz/opcode42/internal/config"
+	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
 // V2Skill is keyed by its source ID. Display names can repeat.
@@ -76,8 +77,15 @@ func V2SkillSources(dir string, entries []config.Entry) []V2SkillSource {
 		}
 	}
 	// A project .opencode directory can contain resources without a config document.
-	if os.Getenv("OPENCODE_DISABLE_PROJECT_CONFIG") == "" {
+	if os.Getenv("OPENCODE_DISABLE_PROJECT_CONFIG") == "" && dir != "" {
+		hasWorktree := worktree.Root(dir) != "/"
+		local := filepath.Join(dir, ".opencode")
 		for _, directory := range projectConfigDirs(dir) {
+			// Like the config watcher, avoid watching unrelated ancestor
+			// directories when a non-Git location falls back to the filesystem root.
+			if !hasWorktree && directory != local && !isDir(directory) {
+				continue
+			}
 			addDirectory(filepath.Join(directory, "skill"))
 			addDirectory(filepath.Join(directory, "skills"))
 		}
@@ -103,6 +111,49 @@ func V2SkillSources(dir string, entries []config.Entry) []V2SkillSource {
 		seen[source] = true
 		return duplicate
 	})
+}
+
+// externalSkillRoots returns the existing .claude/.agents dirs to scan for
+// `skills/**/SKILL.md`: the global ~/.claude and ~/.agents, then each found-up
+// the project tree from dir to the worktree root (skill/index.ts:185-201).
+func externalSkillRoots(dir string) []string {
+	names := []string{".claude", ".agents"}
+	var roots []string
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, n := range names {
+			if p := filepath.Join(home, n); isDir(p) {
+				roots = append(roots, p)
+			}
+		}
+	}
+	if dir != "" {
+		ancs := ancestors(worktree.Root(dir), dir)
+		for i := len(ancs) - 1; i >= 0; i-- { // nearest first
+			for _, n := range names {
+				if p := filepath.Join(ancs[i], n); isDir(p) {
+					roots = append(roots, p)
+				}
+			}
+		}
+	}
+	return roots
+}
+
+func resolveSkillPath(dir, path string) string {
+	if relative, ok := strings.CutPrefix(path, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, relative)
+		}
+	}
+	if !filepath.IsAbs(path) {
+		return filepath.Join(dir, path)
+	}
+	return path
+}
+
+func isDir(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
 }
 
 // ValidV2SkillFile accepts relative skill file paths and their percent-encoded segments.

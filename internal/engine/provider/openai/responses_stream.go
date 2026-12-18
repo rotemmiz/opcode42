@@ -13,6 +13,7 @@ import (
 )
 
 type responsesError struct {
+	Type    string `json:"type,omitempty"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
@@ -111,6 +112,12 @@ func (frame responsesFrame) failure() llm.Event {
 func (c *ResponsesClient) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.Event) {
 	defer close(ch)
 	defer func() { _ = body.Close() }()
+	c.consumeFrames(ctx, ch, func(yield func(responsesFrame) bool) error {
+		return scanResponses(body, yield)
+	})
+}
+
+func (c *ResponsesClient) consumeFrames(ctx context.Context, ch chan<- llm.Event, scan func(func(responsesFrame) bool) error) {
 	tools := make(map[int]*toolAccum)
 	seenText := make(map[int]bool)
 	var toolOrder []int
@@ -148,7 +155,7 @@ func (c *ResponsesClient) consume(ctx context.Context, body io.ReadCloser, ch ch
 		}
 		return true
 	}
-	err := scanResponses(body, func(frame responsesFrame) bool {
+	err := scan(func(frame responsesFrame) bool {
 		switch frame.Type {
 		case "response.output_text.delta":
 			seenText[frame.Index] = true
@@ -174,9 +181,6 @@ func (c *ResponsesClient) consume(ctx context.Context, body io.ReadCloser, ch ch
 					return false
 				}
 			}
-			if !emitToolCalls(ctx, ch, tools, toolOrder) {
-				return false
-			}
 			reason := "stop"
 			switch {
 			case refused || frame.Response.Incomplete.Reason == "content_filter":
@@ -185,6 +189,9 @@ func (c *ResponsesClient) consume(ctx context.Context, body io.ReadCloser, ch ch
 				reason = "length"
 			case len(toolOrder) != 0:
 				reason = "tool-calls"
+			}
+			if !emitToolCalls(ctx, ch, tools, toolOrder, reason == "length") {
+				return false
 			}
 			if emit(ctx, ch, llm.Event{Type: llm.EventStepFinish, Reason: reason, RawReason: frame.Response.Incomplete.Reason,
 				Usage: frame.Response.Usage.tokens()}) {

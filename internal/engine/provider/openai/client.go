@@ -25,10 +25,13 @@ type Client struct {
 	// HTTPClient defaults to http.DefaultClient.
 	HTTPClient *http.Client
 	// Cap is the capability reported to the tool registry.
-	Cap           llm.Capability
-	requireFinish bool
-	encodePDF     bool
-	encoding      string
+	Cap                    llm.Capability
+	requireFinish          bool
+	encodePDF              bool
+	encoding               string
+	useMaxCompletionTokens bool
+	reasoningField         string
+	requireReasoning       bool
 }
 
 var _ llm.Provider = (*Client)(nil)
@@ -50,6 +53,12 @@ type Options struct {
 	RequireFinish bool
 	// EncodePDF sends PDF attachments as Chat Completions file parts.
 	EncodePDF bool
+	// UseMaxCompletionTokens selects the newer Chat Completions limit field.
+	UseMaxCompletionTokens bool
+	// ReasoningField names a provider-specific Chat Completions delta and replay field.
+	ReasoningField string
+	// RequireReasoning includes the reasoning field on every assistant message.
+	RequireReasoning bool
 }
 
 // New builds a Client with defaults filled in.
@@ -60,16 +69,23 @@ func New(opts Options) *Client {
 	}
 	capability := opts.Capability
 	capability.Streaming = true
+	reasoningField := opts.ReasoningField
+	if !validReasoningField(reasoningField) {
+		reasoningField = ""
+	}
 	return &Client{
-		BaseURL:       opts.BaseURL,
-		APIKey:        opts.APIKey,
-		Model:         opts.Model,
-		Headers:       opts.Headers,
-		HTTPClient:    hc,
-		Cap:           capability,
-		requireFinish: opts.RequireFinish,
-		encodePDF:     opts.EncodePDF,
-		encoding:      opts.Encoding,
+		BaseURL:                opts.BaseURL,
+		APIKey:                 opts.APIKey,
+		Model:                  opts.Model,
+		Headers:                opts.Headers,
+		HTTPClient:             hc,
+		Cap:                    capability,
+		requireFinish:          opts.RequireFinish,
+		encodePDF:              opts.EncodePDF,
+		encoding:               opts.Encoding,
+		useMaxCompletionTokens: opts.UseMaxCompletionTokens,
+		reasoningField:         reasoningField,
+		requireReasoning:       opts.RequireReasoning,
 	}
 }
 

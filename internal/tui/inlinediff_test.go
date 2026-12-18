@@ -527,7 +527,7 @@ func TestNoPatchHint(t *testing.T) {
 }
 
 // itoaSmall is a tiny local int→string helper to avoid colliding with
-// question.go's itoa. Used only by TestInlineDiff_Bypasses20LineCap.
+// the TUI's humanInt. Used only by TestInlineDiff_Bypasses20LineCap.
 func itoaSmall(i int) string {
 	if i == 0 {
 		return "0"

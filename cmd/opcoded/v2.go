@@ -2,17 +2,23 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/rotemmiz/opcode42/internal/auth"
+	"github.com/rotemmiz/opcode42/internal/blob"
 	"github.com/rotemmiz/opcode42/internal/credential"
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 	"github.com/rotemmiz/opcode42/internal/engine/runstate"
@@ -34,6 +40,15 @@ func runV2(opts options) error {
 		return fmt.Errorf("resolve listen host: %w", err)
 	}
 	authCfg := auth.V2FromEnv()
+	if opts.stdio {
+		authCfg.Password = firstNonEmpty(authCfg.Password, os.Getenv("OPENCODE_SERVER_PASSWORD"))
+		// The lease credential must not reach tools or plugin subprocesses.
+		_ = os.Unsetenv("OPENCODE_PASSWORD")
+		_ = os.Unsetenv("OPENCODE_SERVER_PASSWORD")
+	}
+	if (opts.managedService || opts.stdio) && !authCfg.Required() {
+		authCfg.Password = rand.Text()
+	}
 	if !authCfg.Required() {
 		if !address.IsLoopback() {
 			return fmt.Errorf("refusing to bind non-loopback host %q without OPENCODE_PASSWORD", opts.host)
@@ -55,7 +70,12 @@ func runV2(opts options) error {
 	if address.Is4() {
 		network = "tcp4"
 	}
-	ln, err := net.Listen(network, net.JoinHostPort(address.String(), strconv.Itoa(opts.port)))
+	port := opts.port
+	ln, err := net.Listen(network, net.JoinHostPort(address.String(), strconv.Itoa(port)))
+	for opts.stdioFindPort && errors.Is(err, syscall.EADDRINUSE) && port < 65535 {
+		port++
+		ln, err = net.Listen(network, net.JoinHostPort(address.String(), strconv.Itoa(port)))
+	}
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
@@ -86,9 +106,12 @@ func runV2(opts options) error {
 		defer persistentPTY.Close()
 	}
 	pluginScript := os.Getenv("OPCODE42_V2_PLUGIN_HOST")
-	if pluginScript == "" {
-		if executable, err := os.Executable(); err == nil {
-			pluginScript = filepath.Join(filepath.Dir(executable), "opcode42-plugin-host", "worker.ts")
+	pluginRuntime := os.Getenv("OPCODE42_V2_PLUGIN_RUNTIME")
+	if executable, err := os.Executable(); err == nil {
+		directory := filepath.Dir(executable)
+		pluginScript = firstNonEmpty(pluginScript, filepath.Join(directory, "opcode42-plugin-host", "worker.ts"))
+		if pluginRuntime == "" {
+			pluginRuntime, _ = exec.LookPath(filepath.Join(directory, "bun"))
 		}
 	}
 	handler, err := serverv2.New(serverv2.Options{
@@ -103,16 +126,19 @@ func runV2(opts options) error {
 		CORS:              opts.cors,
 		Stopping:          stopping.Done(),
 		PromptContext:     stopping,
-		ResumeInterrupted: opts.resumeInterrupted,
+		ManagedService:    opts.managedService,
+		ResumeInterrupted: opts.resumeInterrupted || opts.managedService,
 		Provider:          v2provider.New(catalog.NewLive(""), nil).WithCredentials(credentials),
 		Credentials:       credentials,
 		ShellStateDir:     filepath.Join(filepath.Dir(dbPath), "shell"),
+		ToolOutputDir:     filepath.Join(filepath.Dir(dbPath), "tool-output"),
 		SnapshotDir:       filepath.Join(filepath.Dir(dbPath), "snapshot"),
 		WorktreeDir:       filepath.Join(filepath.Dir(dbPath), "worktree"),
 		V1SessionExports:  opts.v1SessionExports,
 		PersistentPTY:     persistentPTY,
-		Plugins:           pluginbridge.NewV2Host(db, firstNonEmpty(os.Getenv("OPCODE42_V2_PLUGIN_RUNTIME"), "bun"), pluginScript),
-		MCPDatabase:       db,
+		Plugins:           pluginbridge.NewV2Host(db, firstNonEmpty(pluginRuntime, "bun"), pluginScript),
+		Database:          db,
+		Blobs:             blob.NewStore(db, filepath.Join(filepath.Dir(dbPath), "blobs")),
 	})
 	if err != nil {
 		return err
@@ -121,13 +147,33 @@ func runV2(opts options) error {
 	mdnsSvc := startMDNS(opts, ln, authCfg.Required())
 	defer mdnsSvc.Shutdown()
 	srv := newHTTPServer(handler)
-	serveErr := serveHTTP(srv, ln, func() error {
-		stop()
-		mdnsSvc.Shutdown()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return srv.Shutdown(ctx)
-	})
+	var serveErr error
+	if opts.managedService {
+		var remove func()
+		remove, serveErr = registerManagedService(stopping, stop, ln.Addr().String(), authCfg.Password)
+		if serveErr == nil {
+			defer remove()
+			fmt.Printf("server listening on http://%s\n", ln.Addr())
+		}
+	}
+	if opts.stdio {
+		serveErr = json.NewEncoder(os.Stdout).Encode(map[string]string{"url": "http://" + ln.Addr().String()})
+		if serveErr == nil {
+			go func() {
+				_, _ = io.Copy(io.Discard, os.Stdin)
+				stop()
+			}()
+		}
+	}
+	if serveErr == nil {
+		serveErr = serveHTTP(stopping, srv, ln, func() error {
+			stop()
+			mdnsSvc.Shutdown()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			return srv.Shutdown(ctx)
+		})
+	}
 	stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

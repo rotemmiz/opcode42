@@ -21,6 +21,15 @@ type V2ShellJob struct {
 // TrackV2ShellJobs records detached work and its optional session-wide
 // background note together. An adopted job moves to the new listener.
 func (s *Store) TrackV2ShellJobs(ctx context.Context, jobs []V2ShellJob, note *InboxItem) (int64, error) {
+	return s.trackBackgroundJobs(ctx, jobs, nil, note)
+}
+
+// BackgroundV2Jobs moves the selected jobs and admits the session's notice in one transaction.
+func (s *Store) BackgroundV2Jobs(ctx context.Context, shells []V2ShellJob, scripts []string, note InboxItem) (int64, error) {
+	return s.trackBackgroundJobs(ctx, shells, scripts, &note)
+}
+
+func (s *Store) trackBackgroundJobs(ctx context.Context, jobs []V2ShellJob, scripts []string, note *InboxItem) (int64, error) {
 	tx, err := s.beginV2Mutation(ctx)
 	if err != nil {
 		return 0, err
@@ -45,6 +54,21 @@ func (s *Store) TrackV2ShellJobs(ctx context.Context, jobs []V2ShellJob, note *I
 		}
 		if count != 1 {
 			return 0, ErrInboxIDConflict
+		}
+	}
+	for _, script := range scripts {
+		result, err := tx.ExecContext(ctx, `
+			UPDATE session_v2_codemode_job SET backgrounded = 1
+			WHERE id = ? AND session_id = ? AND status = 'running' AND backgrounded = 0`, script, note.SessionID)
+		if err != nil {
+			return 0, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if count != 1 {
+			return 0, fmt.Errorf("move Code Mode job %s to the background: %w", script, ErrInboxIDConflict)
 		}
 	}
 	var seq int64

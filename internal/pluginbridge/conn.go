@@ -1,3 +1,4 @@
+// Package pluginbridge connects the V2 daemon to its Bun plugin workers.
 package pluginbridge
 
 import (
@@ -10,58 +11,60 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+const shutdownGrace = 5 * time.Second
 
 // errClosed is returned by call/notify once the connection's read loop has
 // terminated (host crashed, socket closed, or Close was invoked).
 var errClosed = errors.New("pluginbridge: connection closed")
 
-// notifyHandler receives an inbound notification from the host (no response).
-type notifyHandler func(method string, params json.RawMessage)
-type requestHandler func(method string, params json.RawMessage) (any, error)
+type requestHandler func(context.Context, string, json.RawMessage) (any, error)
 
 // conn is a JSON-RPC 2.0 client/peer over a single duplex stream (a unix-socket
 // connection or an stdio pipe pair). It multiplexes concurrent requests by
-// numeric id, fans inbound notifications to onNotify, and tears down all
+// numeric ID and tears down all
 // pending calls when the read loop exits so callers never block forever.
 type conn struct {
 	rw        io.ReadWriteCloser
 	log       *slog.Logger
+	ctx       context.Context
 	writeGate chan struct{}
 
 	mu      sync.Mutex
 	nextID  uint64
 	pending map[uint64]chan rpcResponse
+	inbound map[uint64]context.CancelFunc
 	closed  bool
 
-	onNotify  notifyHandler
 	onRequest requestHandler
 	callbacks chan struct{}
+	approvals chan struct{}
 	done      chan struct{}
+
+	stalledWorktree atomic.Bool
 }
 
-// newConn starts the read loop for rw. onNotify may be nil if the caller does
-// not consume host-initiated notifications.
-func newConn(rw io.ReadWriteCloser, log *slog.Logger, onNotify notifyHandler) *conn {
-	return newPeer(rw, log, onNotify, nil)
-}
-
-func newPeer(rw io.ReadWriteCloser, log *slog.Logger, onNotify notifyHandler, onRequest requestHandler) *conn {
+func newPeer(ctx context.Context, rw io.ReadWriteCloser, log *slog.Logger, onRequest requestHandler) *conn {
 	if log == nil {
 		log = slog.Default()
 	}
 	c := &conn{
 		rw:        rw,
 		log:       log,
+		ctx:       ctx,
 		pending:   make(map[uint64]chan rpcResponse),
-		onNotify:  onNotify,
 		onRequest: onRequest,
 		done:      make(chan struct{}),
 		writeGate: make(chan struct{}, 1),
 	}
 	if onRequest != nil {
+		c.inbound = make(map[uint64]context.CancelFunc)
 		c.callbacks = make(chan struct{}, 16)
+		// Human replies may take longer than other callbacks. Reserve a separate bounded pool.
+		c.approvals = make(chan struct{}, 4)
 	}
 	go c.readLoop()
 	return c
@@ -86,31 +89,66 @@ func (c *conn) readLoop() {
 			continue
 		}
 		switch {
-		case msg.Method != "" && msg.ID == nil:
-			// Notification from host → fan out (non-blocking dispatch).
-			if c.onNotify != nil {
-				c.onNotify(msg.Method, msg.Params)
+		case msg.Method == "$/cancelRequest" && msg.ID == nil && c.onRequest != nil:
+			var params struct {
+				ID uint64 `json:"id"`
 			}
-		case msg.Method != "" && msg.ID != nil:
-			if c.onRequest == nil {
-				c.respond(*msg.ID, msg.Method, msg.Params)
-				continue
+			if json.Unmarshal(msg.Params, &params) == nil {
+				c.mu.Lock()
+				cancel := c.inbound[params.ID]
+				c.mu.Unlock()
+				if cancel != nil {
+					cancel()
+				}
 			}
-			select {
-			case c.callbacks <- struct{}{}:
-				go func(request rpcMessage) {
-					defer func() { <-c.callbacks }()
-					c.respond(*request.ID, request.Method, request.Params)
-				}(msg)
-			default:
-				c.reply(rpcResponse{JSONRPC: "2.0", ID: *msg.ID,
-					Error: &rpcError{Code: -32000, Message: "too many concurrent plugin callbacks"}})
+		case msg.Method != "":
+			if msg.ID != nil {
+				c.dispatch(msg)
 			}
 		default:
 			// Response to one of our requests.
 			c.deliver(rpcResponse{ID: idOrZero(msg.ID), Result: msg.Result, Error: msg.Error})
 		}
 	}
+}
+
+func (c *conn) dispatch(msg rpcMessage) {
+	id := *msg.ID
+	if c.onRequest == nil {
+		c.respond(c.ctx, id, msg.Method, msg.Params)
+		return
+	}
+	pool := c.callbacks
+	if msg.Method == "permission.assert" {
+		pool = c.approvals
+	}
+	select {
+	case pool <- struct{}{}:
+	default:
+		c.reply(rpcResponse{JSONRPC: "2.0", ID: id,
+			Error: &rpcError{Code: -32000, Message: "too many concurrent plugin callbacks"}})
+		return
+	}
+	ctx, cancel := context.WithCancel(c.ctx)
+	c.mu.Lock()
+	if _, duplicate := c.inbound[id]; duplicate {
+		c.mu.Unlock()
+		cancel()
+		<-pool
+		c.reply(rpcResponse{JSONRPC: "2.0", ID: id,
+			Error: &rpcError{Code: -32000, Message: "duplicate plugin callback ID"}})
+		return
+	}
+	c.inbound[id] = cancel
+	c.mu.Unlock()
+	go func() {
+		defer func() { <-pool }()
+		defer cancel()
+		c.respond(ctx, id, msg.Method, msg.Params)
+		c.mu.Lock()
+		delete(c.inbound, id)
+		c.mu.Unlock()
+	}()
 }
 
 func idOrZero(p *uint64) uint64 {
@@ -132,12 +170,12 @@ func (c *conn) deliver(resp rpcResponse) {
 	}
 }
 
-func (c *conn) respond(id uint64, method string, params json.RawMessage) {
+func (c *conn) respond(ctx context.Context, id uint64, method string, params json.RawMessage) {
 	response := rpcResponse{JSONRPC: "2.0", ID: id}
 	if c.onRequest == nil {
 		response.Error = &rpcError{Code: -32601, Message: fmt.Sprintf("method not supported: %s", method)}
 	} else {
-		value, err := c.onRequest(method, params)
+		value, err := c.onRequest(ctx, method, params)
 		if err == nil {
 			response.Result, err = json.Marshal(value)
 		}
@@ -164,8 +202,13 @@ func (c *conn) teardown() {
 	c.closed = true
 	pending := c.pending
 	c.pending = make(map[uint64]chan rpcResponse)
+	inbound := c.inbound
+	c.inbound = nil
 	c.mu.Unlock()
 
+	for _, cancel := range inbound {
+		cancel()
+	}
 	for id, ch := range pending {
 		ch <- rpcResponse{ID: id, Error: &rpcError{Code: -32000, Message: errClosed.Error()}}
 	}
@@ -242,6 +285,12 @@ func (c *conn) call(ctx context.Context, method string, params any) (json.RawMes
 				return response.Result, nil
 			}
 		}
+		if method == "rpc.effect" || method == V2PromptHook || method == v2EffectToolExecute ||
+			method == "permission.hook.evaluate" || method == "browser.socket.accept" {
+			_ = c.notify("$/cancelRequest", struct {
+				ID uint64 `json:"id"`
+			}{id})
+		}
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
@@ -270,7 +319,8 @@ func (c *conn) cancelWorktree(id uint64, result <-chan rpcResponse) (rpcResponse
 		case <-ctx.Done():
 		}
 	}
-	// Closing the peer tells the supervisor to terminate an unresponsive worker.
+	// Record which peer forced termination before the other peers lose their streams.
+	c.stalledWorktree.Store(true)
 	_ = c.rw.Close()
 	return rpcResponse{}, false
 }

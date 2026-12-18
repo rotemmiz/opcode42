@@ -12,13 +12,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rotemmiz/opcode42/internal/config"
 	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/project"
 	"github.com/rotemmiz/opcode42/internal/worktree"
 )
 
 type worktreeRoutes struct {
+	config  *configRoutes
 	catalog *project.Catalog
 	events  *eventFeed
 	state   string
@@ -164,7 +164,7 @@ func (routes *worktreeRoutes) recoverWorktree(ctx context.Context, source, direc
 }
 
 func (routes *worktreeRoutes) reserveWorktreeDirectory(info project.Info, request worktreeCreate, reserve bool) (string, error) {
-	cfg, err := config.LoadV2(info.Canonical)
+	cfg, err := routes.config.v2Loader().Load(info.Canonical)
 	if err != nil {
 		return "", err
 	}

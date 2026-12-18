@@ -23,16 +23,15 @@ class SseLiveOpencodeTest {
 
         try {
             manager.start()
-            withTimeout(8_000) {
-                store.state.first { it.connectionState == ConnectionState.Connected }
+            val firstConnection = withTimeout(8_000) {
+                store.state.first { it.connectionState is ConnectionState.Connected }.connectionState
             }
-            // A second start after dropping the socket must also receive a native handshake.
-            manager.stop()
-            store.activateConnection(null)
-            store.activateConnection(provider.active.generation)
+            // Reconnect to the same server and wait for its new native handshake.
             manager.reconnect()
             withTimeout(8_000) {
-                store.state.first { it.connectionState == ConnectionState.Connected }
+                store.state.first {
+                    it.connectionState is ConnectionState.Connected && it.connectionState !== firstConnection
+                }
             }
         } finally {
             manager.stop()

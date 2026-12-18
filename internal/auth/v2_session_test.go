@@ -35,7 +35,7 @@ func TestV2SessionPinnedMACAndExpiry(t *testing.T) {
 	}
 	// JavaScript Number accepts leading zeroes, but the MAC signs their exact spelling.
 	leading := "001702592000"
-	if !cfg.VerifyV2Session(leading+"."+cfg.signV2Session(leading), now) {
+	if !cfg.VerifyV2Session(leading+"."+cfg.signV2Token(v2SessionKey, leading), now) {
 		t.Fatal("rejected signed leading-zero expiry")
 	}
 }

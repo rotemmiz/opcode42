@@ -2,6 +2,7 @@ package serverv2
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 
@@ -36,15 +37,31 @@ func newPermissionRuntime(writer sessionWriter) *permissionRuntime {
 }
 
 func (permissions *permissionRuntime) submit(ctx context.Context, sessionID string, input permissionInput) (permissionReceipt, permissionDecision, *pendingPermission, error) {
-	defer permissions.writer.lockMutations()()
+	receipt, decision, item, err := permissions.submitWithPolicy(ctx, sessionID, input)
+	if !errors.Is(err, errAgentProjectionUnavailable) {
+		return receipt, decision, item, err
+	}
+	// Activation makes workers visible before the watcher publishes their
+	// agent projection. Retry admission only after refreshing outside the writer lock.
 	row, err := permissions.session(ctx, sessionID)
+	if err == nil {
+		directory := resolveLocationPath(permissions.writer.cwd, row.Directory)
+		err = permissions.writer.config.refreshAgentSnapshot(directory, false)
+	}
 	if err != nil {
 		return permissionReceipt{}, permissionDecision{}, nil, err
 	}
-	decision, save, required, err := permissions.evaluate(ctx, row, input)
+	return permissions.submitWithPolicy(ctx, sessionID, input)
+}
+
+func (permissions *permissionRuntime) submitWithPolicy(ctx context.Context, sessionID string, input permissionInput) (permissionReceipt, permissionDecision, *pendingPermission, error) {
+	state, unlock, err := permissions.lockEvaluation(ctx, sessionID, input)
 	if err != nil {
 		return permissionReceipt{}, permissionDecision{}, nil, err
 	}
+	defer unlock()
+	row := state.row
+	decision, save, required := state.evaluation.settle()
 	if err := ctx.Err(); err != nil {
 		return permissionReceipt{}, permissionDecision{}, nil, err
 	}
@@ -94,6 +111,9 @@ func (permissions *permissionRuntime) submit(ctx context.Context, sessionID stri
 // human reply when needed. Cancellation withdraws the pending request; no
 // writer lock is held while waiting.
 func (permissions *permissionRuntime) authorize(ctx context.Context, sessionID string, input permissionInput) (permissionDecision, error) {
+	if unattended, ok := ctx.Value(automationPermissionKey{}).(automationPermission); ok {
+		return permissions.authorizeUnattended(ctx, sessionID, input, unattended)
+	}
 	_, decision, item, err := permissions.submit(ctx, sessionID, input)
 	if err != nil {
 		return permissionDecision{}, err
@@ -112,20 +132,32 @@ func (permissions *permissionRuntime) authorize(ctx context.Context, sessionID s
 }
 
 func (permissions *permissionRuntime) resolve(ctx context.Context, sessionID, requestID string, input permissionReply) error {
-	defer permissions.writer.lockMutations()()
-	item, err := permissions.ownedRequest(ctx, sessionID, requestID)
+	items, err := permissions.resolveReply(ctx, sessionID, requestID, input)
 	if err != nil {
 		return err
 	}
+	// A plugin hook can call session services while reconsidering a saved grant.
+	for _, item := range items {
+		permissions.resolveAllowed(context.WithoutCancel(ctx), item)
+	}
+	return nil
+}
+
+func (permissions *permissionRuntime) resolveReply(ctx context.Context, sessionID, requestID string, input permissionReply) ([]*pendingPermission, error) {
+	defer permissions.writer.lockMutations()()
+	item, err := permissions.ownedRequest(ctx, sessionID, requestID)
+	if err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	// Finish one reply after it starts even if the HTTP caller disconnects.
 	// In particular, saved grants and the requests they cover must agree.
 	ctx = context.WithoutCancel(ctx)
 	if input.Decision == "always" && item.Save != nil {
 		if err := permissions.writer.sessions.AddV2SavedPermissions(ctx, item.projectID, item.Action, *item.Save); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	decision := permissionDecision{Effect: permissionAllow}
@@ -146,31 +178,31 @@ func (permissions *permissionRuntime) resolve(ctx context.Context, sessionID, re
 		}
 	case "always":
 		if item.Save != nil && len(*item.Save) > 0 {
-			permissions.resolveAllowed(ctx, item.directory)
+			return slices.Clone(permissions.pending[item.directory]), nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
-func (permissions *permissionRuntime) resolveAllowed(ctx context.Context, directory string) {
-	for _, item := range slices.Clone(permissions.pending[directory]) {
-		if item.Metadata != nil && (*item.Metadata)["required"] == true {
-			continue
-		}
-		row, err := permissions.session(ctx, item.SessionID)
-		if err != nil {
-			continue
-		}
-		input := permissionInput{
-			Action: item.Action, Resources: item.Resources, Save: item.Save, Source: item.Source, Agent: item.agent,
-		}
-		if item.Metadata != nil {
-			input.Metadata = *item.Metadata
-		}
-		decision, _, _, err := permissions.evaluate(ctx, row, input)
-		if err == nil && decision.Effect == permissionAllow {
-			permissions.finish(item, "always", decision)
-		}
+func (permissions *permissionRuntime) resolveAllowed(ctx context.Context, item *pendingPermission) {
+	if item.Metadata != nil && (*item.Metadata)["required"] == true {
+		return
+	}
+	input := permissionInput{
+		Action: item.Action, Resources: item.Resources, Save: item.Save, Source: item.Source, Agent: item.agent,
+		location: resolveLocationPath(permissions.writer.cwd, item.directory),
+	}
+	if item.Metadata != nil {
+		input.Metadata = *item.Metadata
+	}
+	state, unlock, err := permissions.lockEvaluation(ctx, item.SessionID, input)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	decision, _, _ := state.evaluation.settle()
+	if decision.Effect == permissionAllow && slices.Contains(permissions.pending[item.directory], item) {
+		permissions.finish(item, "always", decision)
 	}
 }
 
@@ -276,17 +308,32 @@ func (permissions *permissionRuntime) ownedRequest(ctx context.Context, sessionI
 }
 
 func (permissions *permissionRuntime) evaluate(ctx context.Context, row session.ReadRow, input permissionInput) (permissionDecision, *[]string, bool, error) {
-	directory := resolveLocationPath(permissions.writer.cwd, row.Directory)
-	policy, err := readConfiguredPermission(directory, row, input.Agent)
-	if err != nil {
-		return permissionDecision{}, nil, false, err
+	if row.ID != "" && len(permissions.hooks(row.Directory)) != 0 {
+		input.location = resolveLocationPath(permissions.writer.cwd, row.Directory)
+		state, unlock, err := permissions.lockEvaluation(ctx, row.ID, input)
+		if err != nil {
+			return permissionDecision{}, nil, false, err
+		}
+		defer unlock()
+		decision, save, required := state.evaluation.settle()
+		return decision, save, required, ctx.Err()
 	}
-	grants, err := permissions.writer.sessions.ListV2SavedPermissions(ctx, row.ProjectID)
+	policy, grants, err := permissions.configured(ctx, row, input.Agent)
 	if err != nil {
 		return permissionDecision{}, nil, false, err
 	}
 	decision, save, required := policy.evaluate(input, grants)
 	return decision, save, required, nil
+}
+
+func (permissions *permissionRuntime) configured(ctx context.Context, row session.ReadRow, agent *string) (configuredPermission, []session.V2SavedPermission, error) {
+	directory := resolveLocationPath(permissions.writer.cwd, row.Directory)
+	policy, err := permissions.writer.config.agentPermission(directory, row, agent)
+	if err != nil {
+		return configuredPermission{}, nil, err
+	}
+	grants, err := permissions.writer.sessions.ListV2SavedPermissions(ctx, row.ProjectID)
+	return policy, grants, err
 }
 
 func (permissions *permissionRuntime) session(ctx context.Context, id string) (session.ReadRow, error) {

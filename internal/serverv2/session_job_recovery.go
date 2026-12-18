@@ -13,6 +13,9 @@ import (
 func (runtime *promptRuntime) recoverShellJobs(shells []v2shell.RecoveredToolShell, resumeInterrupted bool) error {
 	// Bootstrap settles all adopted tool calls before starting any watcher or turn.
 	ctx := runtime.parent
+	if err := runtime.writer.sessions.ReconcileV2SubagentJobs(ctx); err != nil {
+		return err
+	}
 	jobs, err := runtime.writer.sessions.ListV2ShellJobs(ctx)
 	if err != nil {
 		return err
@@ -77,6 +80,9 @@ func (runtime *promptRuntime) recoverShellJobs(shells []v2shell.RecoveredToolShe
 	}
 	defer runtime.writer.lockMutations()()
 	if resumeInterrupted {
+		if err := runtime.restorePendingWakes(ctx, resumes); err != nil {
+			return err
+		}
 		recovered, err := runtime.recoverExecutions(ctx)
 		if err != nil {
 			return err
@@ -100,6 +106,10 @@ func (runtime *promptRuntime) recoverShellJobs(shells []v2shell.RecoveredToolShe
 }
 
 func (runtime *promptRuntime) adoptShellJob(ctx context.Context, shell v2shell.RecoveredToolShell) (*toolShellJob, *session.ReadRow, error) {
+	if shell.Owner.Automation {
+		shell.Process.Stop()
+		return nil, nil, nil
+	}
 	row, err := runtime.writer.sessions.GetV2(ctx, shell.SessionID)
 	if err != nil {
 		return nil, nil, err
@@ -176,4 +186,45 @@ func (runtime *promptRuntime) reportLostShellJob(ctx context.Context, job sessio
 		inbox.publishAdmission(inbox.sessionDirectory(row), item, seq)
 	}
 	return err
+}
+
+func (runtime *promptRuntime) restorePendingWakes(ctx context.Context, rows map[string]session.ReadRow) error {
+	store := runtime.writer.sessions
+	wakes, err := store.V2PendingInboxWakes(ctx)
+	if err != nil {
+		return err
+	}
+	jobs, err := store.ListV2SubagentJobs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		claim, err := store.GetV2ExecutionClaim(ctx, job.ChildID)
+		if err != nil {
+			return err
+		}
+		if claim == nil {
+			wakes = append(wakes, job.ChildID)
+		}
+	}
+	for _, id := range wakes {
+		if _, found := rows[id]; found {
+			continue
+		}
+		row, err := store.GetV2(ctx, id)
+		if errors.Is(err, session.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		inactive, err := runtime.inactiveSubagentParent(ctx, row)
+		if err != nil {
+			return err
+		}
+		if !inactive {
+			rows[id] = row
+		}
+	}
+	return nil
 }

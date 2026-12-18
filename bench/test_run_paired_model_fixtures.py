@@ -13,13 +13,14 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from run_paired_model_fixtures import (
-    LoopbackProvider, create_run_directory, digest_settings, effective_settings, freeze_plan, verify_loopback_responses,
+    LocalModel, LoopbackProvider, create_run_directory, digest_settings, effective_settings, freeze_plan,
+    verify_local_model, verify_loopback_responses,
 )
 from model_pair_cases import build_case, build_profile
 from model_pair_provider import (
     COMPLETIONS, INPUT_TOKENS, OUTPUT_TOKENS, InvalidRequest, MODEL_ID, ModelStep, call_id, scripted_provider, verify_stage,
 )
-from model_pair_session import PAGE_SIZE, TurnTimeout, collect_history, wait_for_turn
+from model_pair_session import PAGE_SIZE, SessionAPI, TurnTimeout, collect_history, wait_for_turn
 from model_pair_recorder import loopback_port
 from model_provider_usage import read_usage_journal, response_record
 
@@ -110,6 +111,27 @@ class FrozenPlanTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in sync.call_args_list], [output, output.parent, self.root])
 
 
+    def test_local_model_plan_binds_digest_and_inference_limits(self):
+        model = LocalModel("a" * 64, "0.40.22", 120, 300)
+        provider = LoopbackProvider("http://127.0.0.1:42003/v1", "local-fixture:latest", local_model=model)
+        workspace = self.root / "workspace"
+        case = build_profile("recovery", "pilot", workspace, self.root)
+        settings = effective_settings(case, workspace, self.root, provider.url, loopback=provider)
+        self.assertEqual(settings["admitted_model"]["id"], provider.model_id)
+        self.assertEqual(settings["model_snapshot"], f"{provider.model_id}@sha256:{model.manifest_sha256}")
+        self.assertEqual(settings["provider_transport"]["timeout_seconds"], 120)
+        self.assertEqual(settings["turn_timeout_seconds"], 300)
+        self.assertEqual(settings["provider_request_options"]["max_tokens"], 4096)
+        self.assertNotIn("max_completion_tokens", settings["provider_request_options"])
+        configured = settings["daemon_config"]["providers"]["fixture"]["models"][provider.model_id]
+        self.assertEqual(configured["compatibility"], {"maxTokensField": "max_tokens"})
+        for drift in (replace(model, manifest_sha256="b" * 64), replace(model, ollama_version="new"),
+                      replace(model, request_timeout=60), replace(model, turn_timeout=301)):
+            changed = effective_settings(case, workspace, self.root, provider.url,
+                                         loopback=replace(provider, local_model=drift))
+            self.assertNotEqual(digest_settings(settings), digest_settings(changed))
+
+
 class LoopbackEvidenceTests(unittest.TestCase):
     def test_upstream_must_be_an_explicit_local_origin(self):
         self.assertEqual(loopback_port("http://127.0.0.1:42001/v1"), 42001)
@@ -117,6 +139,32 @@ class LoopbackEvidenceTests(unittest.TestCase):
                     "http://user@127.0.0.1:42001/v1", "http://127.0.0.1:42001/v1\n"):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 loopback_port(url)
+
+    def test_local_manifest_rejects_remote_models_and_version_drift(self):
+        model = LocalModel("a" * 64, "0.40.22", 120, 300)
+        provider = LoopbackProvider("http://127.0.0.1:42003/v1", "local-fixture:latest", local_model=model)
+        row = {"name": provider.model_id, "digest": model.manifest_sha256, "size": 1024}
+        with patch("run_paired_model_fixtures.http.client.HTTPConnection") as connect:
+            client = connect.return_value
+            response = client.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.headers.get_content_type.return_value = "application/json"
+
+            def metadata(version, entry):
+                response.read.side_effect = [json.dumps({"version": version}), json.dumps({"models": [entry]})]
+
+            metadata(model.ollama_version, row)
+            self.assertEqual(verify_local_model(provider)["manifest_sha256"], model.manifest_sha256)
+            self.assertEqual([call.args for call in client.request.call_args_list],
+                             [("GET", "/api/version"), ("GET", "/api/tags")])
+            for version, entry, error in (("other", row, "version"),
+                                          (model.ollama_version, {**row, "digest": "b" * 64}, "manifest"),
+                                          (model.ollama_version, {**row, "size": 0}, "local weights"),
+                                          (model.ollama_version, {**row, "remote_host": "unused"}, "local weights")):
+                with self.subTest(version=version, entry=entry):
+                    metadata(version, entry)
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        verify_local_model(provider)
 
     def test_loopback_model_confirmation_retains_http_failure_and_rejects_other_models(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -213,6 +261,11 @@ class HistoryPaginationTests(unittest.TestCase):
 
 
 class WaitForTurnTests(unittest.TestCase):
+    def test_local_turn_deadline_reaches_the_wait_request(self):
+        with patch.object(SessionAPI, "call") as call:
+            wait_for_turn(SessionAPI(42001, "fixture-password"), "ses_fixture", 300)
+        call.assert_called_once_with("POST", "/api/experimental/session/ses_fixture/wait", status=204, timeout=300)
+
     def test_native_socket_timeout_keeps_timeout_status(self):
         class TimedOutAPI:
             def call(self, method, route, **options):

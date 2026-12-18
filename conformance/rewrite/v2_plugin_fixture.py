@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare native V2 plugin activation, commands, skills, and RPC with OpenCode 2.4.5."""
+"""Compare native V2 plugin activation, commands, skills, GUI bundles, and RPC with OpenCode 2.4.5."""
 
 import argparse
 from contextlib import ExitStack, closing
@@ -7,6 +7,7 @@ from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
+from shutil import copytree
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from urllib.parse import urlencode
 sys.dont_write_bytecode = True
 from capture import PASSWORD, sha256
 from capture_event_filters import event_path, read_event, subscribe
+from capture_v2_persistent_restart import until
 from capture_released_sdk_smoke import BUN_VERSION, PLUGIN, PLUGIN_ID, activate_fixture_plugin, initialize_workspace, server
 from v2_bootstrap_fixture import HOST, credential, request as fixture_request
 from v2_daemon import select_daemon
@@ -33,6 +35,9 @@ AUTHORIZATION = f"Basic {credential(password=PASSWORD)}"
 SKILL_PLUGIN = Path(__file__).resolve().parent / "fixtures" / "plugin-skills"
 SKILL_RPC = "/api/rpc/opcode42-skill-fixture"
 SKILL_FILE = "/api/experimental/skill/virtual/file/SKILL.md"
+GUI_PLUGIN = SKILL_PLUGIN.parent / "desktop-gui-rpc"
+GUI_ID = "opcode42-desktop-gui-rpc-fixture"
+GUI_BUNDLE = "gui-experimental.cjs"
 
 
 def scoped(path, directory):
@@ -114,6 +119,132 @@ def check_skill_plugin(port, directory, neighbor, environment, check):
     check("skill-evict", get("/api/debug/location", method="DELETE"), {"status": 204, "media_type": None})
     check("skill-cold-after-eviction", get("/api/skill"), cold)
     ready("reactivated", active, revision=1)
+
+
+def check_gui_plugins(port, directory, neighbor, environment, check):
+    initialize_workspace(directory, environment)
+    package = copytree(GUI_PLUGIN, directory.parent / "GUI package λ")
+    only = directory.parent / "GUI-only package"
+    only.mkdir()
+    only_id = "opcode42-gui-only-fixture"
+    (only / "package.json").write_text(json.dumps({
+        "name": only_id, "exports": {"./gui-experimental": "./widget.cjs"},
+    }))
+    file = package / GUI_BUNDLE
+    original = file.read_text()
+    server_file = package / "server.js"
+    dependency = package / "marker.js"
+    dependency.write_text('export const marker = "DESKTOP42";\n')
+    server_file.write_text('import { marker } from "./marker.js";\n'
+                           + server_file.read_text().replace('marker: "DESKTOP42"', "marker"))
+    (only / "widget.cjs").write_text(original)
+    options = {"label": "Desktop λ", "settings": {"enabled": True}}
+    config = directory / "opencode.json"
+    config.write_text(json.dumps({"plugins": [{"package": str(package), "options": options}, str(only)]}))
+    config_digest = sha256(config)
+
+    def replace(path, text):
+        replacement = path.with_suffix(".tmp")
+        replacement.write_text(text)
+        replacement.replace(path)
+
+    def bundle(plugin=GUI_ID, scope=directory, auth=AUTHORIZATION):
+        path = scoped("/api/plugin/gui", scope) + "&" + urlencode({"id": plugin})
+        return fixture_request(port, path, auth)
+
+    def missing(ident):
+        return response({"_tag": "PluginNotFoundError", "pluginID": ident,
+                         "message": f"No active plugin with a ./gui-experimental bundle: {ident}"}, 404)
+
+    unauthorized = bundle(auth=None)
+    check("gui-authentication", (unauthorized["status"], unauthorized["body"]), (401, {
+        "_tag": "UnauthorizedError", "message": "Authentication required",
+    }))
+    check("gui-required-id", fixture_request(port, scoped("/api/plugin/gui", directory), AUTHORIZATION),
+          response(invalid('Missing key\n  at ["id"]', "Query"), 400))
+    check("gui-cold-scope", bundle(), missing(GUI_ID))
+    activate_fixture_plugin(port, directory)
+    check("gui-neighbor-scope", bundle(scope=neighbor), missing(GUI_ID))
+    check("gui-server-only-missing", bundle(PLUGIN_ID), missing(PLUGIN_ID))
+    listing = fixture_request(port, scoped(CATALOG, directory), AUTHORIZATION)["body"]["data"]
+    check("gui-catalog-features", {row["id"]: row["features"] for row in listing
+                                  if row.get("id") in (GUI_ID, only_id)},
+          {GUI_ID: {"server": True, "gui": True}, only_id: {"gui": True}})
+
+    def match(label, reply, code, expected_options):
+        body = reply.get("body", {})
+        actual = body.get("data", {})
+        revision = actual.get("revision")
+        check(label, (reply["status"], reply["media_type"], body.get("location"),
+                      actual.get("code") == code, actual.get("options"), isinstance(revision, str) and bool(revision)),
+              (200, "application/json", {"directory": str(directory)}, True, expected_options, True))
+        return revision
+
+    previous = match("gui-exact-bundle-options", bundle(), original, options)
+    match("gui-only-package", bundle(only_id), original, {})
+    match("gui-repeat", bundle(), original, options)
+    check("gui-repeat-revision", bundle()["body"]["data"]["revision"] == previous, True)
+    rpc = scoped(f"/api/rpc/{GUI_ID}/record", directory)
+    check("gui-server-rpc", post(port, rpc, {"input": {}}, AUTHORIZATION),
+          response({"output": {"marker": "DESKTOP42", "count": 1}}))
+    updated_code = original + "\n// Fixture bundle revision λ\n"
+    with ExitStack() as stack:
+        stream, _ = subscribe(stack, port, event_path(urlencode({"types": UPDATED})))
+        replace(file, updated_code)
+        event = read_event(stream)
+        check("gui-reload-event", (event["type"], event.get("location"), "durable" in event),
+              (UPDATED, {"directory": str(directory)}, False))
+    def reloaded_bundle():
+        reply = bundle()
+        data = reply.get("body", {}).get("data", {})
+        if data.get("code") == updated_code and data.get("revision") != previous:
+            return reply
+
+    reloaded = until(reloaded_bundle, "new GUI bundle revision", timeout=5)
+    revision = match("gui-reloaded-bundle", reloaded, updated_code, options)
+    check("gui-revision-changed", revision != previous, True)
+    check("gui-rpc-after-bundle-reload", post(port, rpc, {"input": {}}, AUTHORIZATION),
+          response({"output": {"marker": "DESKTOP42", "count": 2}}))
+
+    def failed_source():
+        rows = fixture_request(port, scoped(CATALOG, directory), AUTHORIZATION)["body"]["data"]
+        return next((row for row in rows if row["source"].get("path") == str(package)
+                     and row["state"]["status"] == "failed"), None)
+
+    replace(dependency, 'throw new Error("fixture dependency rejected"); export const marker = "";\n')
+    failed = until(failed_source, "plugin dependency failure", timeout=8)
+    check("source-failed-import", (failed.get("id"), failed["features"], bool(failed["state"].get("error"))),
+          (None, {"server": True}, True))
+    check("source-last-good-rpc", post(port, rpc, {"input": {}}, AUTHORIZATION),
+          response({"output": {"marker": "DESKTOP42", "count": 3}}))
+
+    def wait_marker(marker):
+        def observed():
+            reply = post(port, rpc, {"input": {}}, AUTHORIZATION)
+            if reply.get("body", {}).get("output", {}).get("marker") == marker:
+                return reply
+
+        return until(observed, "plugin RPC marker " + marker, timeout=8)["status"]
+
+    replace(dependency, 'export const marker = "DESKTOP43";\n')
+    check("source-repaired-rpc", wait_marker("DESKTOP43"), 200)
+    check("source-failure-cleared",
+          until(lambda: failed_source() is None, "cleared dependency failure", timeout=8), True)
+
+    incoming = copytree(package, package.with_name("GUI incoming"))
+    (incoming / dependency.name).write_text('export const marker = "DESKTOP44";\n')
+    package.rename(package.with_name("GUI retired"))
+    incoming.rename(package)
+    check("source-directory-replaced", wait_marker("DESKTOP44"), 200)
+    replace(dependency, 'export const marker = "DESKTOP45";\n')
+    check("source-directory-watch-rearmed", wait_marker("DESKTOP45"), 200)
+    check("source-config-untouched", sha256(config) == config_digest, True)
+
+    check("gui-eviction", fixture_request(port, scoped("/api/debug/location", directory), AUTHORIZATION, method="DELETE"),
+          {"status": 204, "media_type": None})
+    check("gui-evicted-scope", bundle(), missing(GUI_ID))
+    activate_fixture_plugin(port, directory)
+    match("gui-reopened-scope", bundle(), updated_code, options)
 
 
 def collect(daemon, state, report):
@@ -267,6 +398,7 @@ def collect(daemon, state, report):
             request(label + "-rpc-after-reload", scoped(RPC + "/status", directory), method="POST",
                     body={"input": {}}, expected=(200, {"output": {"command": COMMAND, "last": last}}))
         check_skill_plugin(port, primary.parent / "Plugin skill λ", primary, environment, check)
+        check_gui_plugins(port, primary.parent / "Plugin GUI λ", primary, environment, check)
 
 
 def main():
@@ -305,6 +437,7 @@ def main():
             failures.extend(f"{label}: {problem}" for problem in report.get("expectation_failures", []))
     report = {**results, "fixture_sha256": {name: sha256(PLUGIN / name) for name in ("package.json", "server.js")},
               "skill_fixture_sha256": {name: sha256(SKILL_PLUGIN / name) for name in ("package.json", "server.js")},
+              "gui_fixture_sha256": {path.name: sha256(path) for path in GUI_PLUGIN.iterdir() if path.is_file()},
               "comparison": "Checks typed HTTP responses, scoped plugin registration, command admission, and skill transforms. The skill check covers the built-in IDs and their order. Generated event fields and transcripts from full model turns are outside this comparison.",
               "failures": failures}
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -313,8 +446,10 @@ def main():
         print("\n".join(failures), file=sys.stderr)
         return 1
     skill_checks = sum(name.startswith("skill-") for name in results["oracle"]["normalized"])
-    print(f"Native plugin fixture passed {len(results['oracle']['http'])} paired HTTP probes and "
-          f"{skill_checks} skill checks. Evidence: {args.output}")
+    gui_checks = sum(name.startswith("gui-") for name in results["oracle"]["normalized"])
+    source_checks = sum(name.startswith("source-") for name in results["oracle"]["normalized"])
+    print(f"Native plugin fixture passed {len(results['oracle']['http'])} paired HTTP probes, "
+          f"{skill_checks} skill, {gui_checks} GUI, and {source_checks} source reload checks. Evidence: {args.output}")
     return 0
 
 

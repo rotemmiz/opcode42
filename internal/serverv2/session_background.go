@@ -24,6 +24,7 @@ type toolShellJob struct {
 	stopWait     context.CancelFunc
 	backgrounded bool
 	cancelledAt  int64
+	inCodeMode   bool
 }
 
 func (runtime *promptRuntime) background(w http.ResponseWriter, r *http.Request) {
@@ -33,10 +34,10 @@ func (runtime *promptRuntime) background(w http.ResponseWriter, r *http.Request)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
-	writeMutationResult(w, r, sessionID, runtime.backgroundShells(ctx, sessionID))
+	writeMutationResult(w, r, sessionID, runtime.backgroundWork(ctx, sessionID))
 }
 
-func (runtime *promptRuntime) backgroundShells(ctx context.Context, sessionID string) error {
+func (runtime *promptRuntime) backgroundWork(ctx context.Context, sessionID string) error {
 	defer runtime.writer.lockMutations()()
 	row, err := runtime.writer.sessions.GetV2(ctx, sessionID)
 	if err != nil {
@@ -48,7 +49,7 @@ func (runtime *promptRuntime) backgroundShells(ctx context.Context, sessionID st
 	}
 	var blocking []blockingShell
 	for _, job := range runtime.shellJobs {
-		if job.backgrounded || job.cancelledAt != 0 || job.owner.ID != sessionID ||
+		if job.inCodeMode || job.backgrounded || job.cancelledAt != 0 || job.owner.ID != sessionID ||
 			job.owner.Slug != row.Slug || job.owner.Time.Created != row.Time.Created {
 			continue
 		}
@@ -56,13 +57,25 @@ func (runtime *promptRuntime) backgroundShells(ctx context.Context, sessionID st
 			blocking = append(blocking, blockingShell{job, info})
 		}
 	}
-	if len(blocking) == 0 {
+	var scripts []string
+	if runtime.codeModeJobs != nil {
+		for id, run := range runtime.codeModeJobs.active {
+			if run.info.SessionID == sessionID && !run.backgrounded() && runtime.codeModeJobs.current(run) {
+				scripts = append(scripts, id)
+			}
+		}
+		slices.Sort(scripts)
+	}
+	if len(blocking) == 0 && len(scripts) == 0 {
 		return nil
 	}
 	slices.SortFunc(blocking, func(a, b blockingShell) int { return strings.Compare(a.info.ID, b.info.ID) })
 	note := []string{"User requested that active blocking work be moved to the background.", "", "Backgrounded work:"}
 	for _, shell := range blocking {
 		note = append(note, "- shell: "+shell.info.Command)
+	}
+	for range scripts {
+		note = append(note, "- codemode: "+codeModeJobTitle)
 	}
 	note = append(note, "", "The backgrounded work is still unfinished. Move on to other work if you can. If there is nothing else useful to do, finish your response. Do not wait, sleep, poll, or report the backgrounded work as complete until a later completion notification is added to the conversation.")
 	payload, err := json.Marshal(map[string]string{"text": strings.Join(note, "\n")})
@@ -76,7 +89,7 @@ func (runtime *promptRuntime) backgroundShells(ctx context.Context, sessionID st
 	for _, shell := range blocking {
 		jobs = append(jobs, shell.job.record(shell.info))
 	}
-	seq, err := runtime.writer.sessions.TrackV2ShellJobs(ctx, jobs, &item)
+	seq, err := runtime.writer.sessions.BackgroundV2Jobs(ctx, jobs, scripts, item)
 	if err != nil {
 		return err
 	}
@@ -85,6 +98,9 @@ func (runtime *promptRuntime) backgroundShells(ctx context.Context, sessionID st
 	for _, shell := range blocking {
 		runtime.watchToolShell(shell.job, "")
 		shell.job.stopWait()
+	}
+	for _, id := range scripts {
+		runtime.codeModeJobs.publishDetach(runtime.codeModeJobs.active[id], inbox.sessionDirectory(row))
 	}
 	return nil
 }

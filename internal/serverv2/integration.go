@@ -15,6 +15,8 @@ import (
 )
 
 type integrationRoutes struct {
+	config      *configRoutes
+	sources     *wellKnownSources
 	cwd         string
 	provider    *v2provider.Resolver
 	credentials *credentialRoutes
@@ -68,7 +70,7 @@ func (routes integrationRoutes) read(w http.ResponseWriter, r *http.Request, one
 	if !ok {
 		return
 	}
-	documents, err := config.LoadV2Documents(directory)
+	documents, err := routes.config.v2Loader().Documents(directory)
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return
@@ -168,6 +170,7 @@ func (routes integrationRoutes) registry(ctx context.Context, directory string, 
 	}
 	cfg := config.MergeDocuments(documents)
 	entries := routes.provider.Integrations(ctx, cfg)
+	routes.sources.integrations(entries)
 	for _, worker := range workers {
 		if !worker.EditsIntegrations() {
 			continue
@@ -190,7 +193,7 @@ func (routes integrationRoutes) registry(ctx context.Context, directory string, 
 }
 
 func (routes integrationRoutes) connectCatalog(w http.ResponseWriter, r *http.Request, directory, id string) (integrationRegistry, bool) {
-	documents, err := config.LoadV2Documents(directory)
+	documents, err := routes.config.v2Loader().Documents(directory)
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return integrationRegistry{}, false
@@ -225,7 +228,7 @@ func (routes integrationRoutes) connectable(w http.ResponseWriter, r *http.Reque
 }
 
 func (routes integrationRoutes) exists(w http.ResponseWriter, r *http.Request, directory, id string) bool {
-	documents, err := config.LoadV2Documents(directory)
+	documents, err := routes.config.v2Loader().Documents(directory)
 	if err != nil {
 		writeUnexpected(w, r, err)
 		return false

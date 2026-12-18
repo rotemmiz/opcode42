@@ -67,7 +67,8 @@ def background_tool_command(mode):
 
 
 @contextmanager
-def provider(held, release, summary_started, summary_release, *, authorization=None, wire=None):
+def provider(held, release, summary_started, summary_release, *, authorization=None, wire=None,
+             chat_override=None, chat_failure=None):
     requests, hook_requests = [], []
     rate_limited = False
 
@@ -102,6 +103,11 @@ def provider(held, release, summary_started, summary_release, *, authorization=N
             if path == "/v1/messages":
                 return self.anthropic_stream(value["model"])
             prompt = message_text(value["messages"][-1])
+            if chat_failure is not None:
+                failure = chat_failure(prompt)
+                if failure is not None:
+                    status, body = failure
+                    return self.reply(json.dumps(body).encode(), "application/json", status)
             if prompt.startswith(OVERFLOW_PROMPT) or ("<conversation-checkpoint>" in prompt and OVERFLOW_PROMPT + "repeat" in prompt):
                 body = {"error": {"code": "context_length_exceeded", "message": "Maximum context length exceeded",
                                   "type": "invalid_request_error"}}
@@ -163,6 +169,10 @@ def provider(held, release, summary_started, summary_release, *, authorization=N
                 delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_automatic_compaction", "type": "function",
                                                              "function": {"name": "shell", "arguments": json.dumps(args)}}]}
                 finish = "tool_calls"
+            if chat_override is not None:
+                override = chat_override(prompt, value)
+                if override is not None:
+                    delta, finish = override
             chunks = [
                 [{"index": 0, "delta": delta, "finish_reason": None}],
                 [{"index": 0, "delta": {}, "finish_reason": finish}],
@@ -262,7 +272,10 @@ def provider(held, release, summary_started, summary_release, *, authorization=N
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # Interruption probes deliberately close the model connection.
 
     with ThreadingHTTPServer((HOST, 0), Handler) as listener:
         worker = Thread(target=listener.serve_forever, daemon=True)

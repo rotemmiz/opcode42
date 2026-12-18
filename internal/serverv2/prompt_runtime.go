@@ -36,8 +36,11 @@ type promptRuntime struct {
 	runs      map[string]*promptRun
 	workers   map[<-chan struct{}]struct{}
 	summaries map[string]*backgroundSummary
+	sockets   map[string]sessionModelSocket
 	// The session mutation lock covers the tool-shell job lifecycle.
-	shellJobs map[string]*toolShellJob
+	shellJobs    map[string]*toolShellJob
+	codeModeJobs *codeModeJobs
+	jobWake      chan struct{}
 }
 
 var errPromptStopped = errors.New("prompt stopped by caller")
@@ -47,6 +50,7 @@ type promptRun struct {
 	done     chan struct{}
 	next     promptWake
 	active   bool
+	started  bool
 	span     livePromptSpan
 	recovery *session.V2ExecutionClaim
 }
@@ -81,6 +85,7 @@ func newPromptRuntime(parent context.Context, writer sessionWriter, history *tra
 		writer: writer, history: history, resolver: resolver, parent: parent, runs: make(map[string]*promptRun),
 		workers: make(map[<-chan struct{}]struct{}), summaries: make(map[string]*backgroundSummary),
 		shellJobs: make(map[string]*toolShellJob),
+		jobWake:   make(chan struct{}, 1),
 	}
 }
 
@@ -150,6 +155,9 @@ func (runtime *promptRuntime) worker(ctx context.Context, sessionID string, run 
 
 // Called while the session mutation lock still covers the committed delete.
 func (runtime *promptRuntime) removeSession(sessionID string) {
+	if runtime.codeModeJobs != nil {
+		runtime.codeModeJobs.removeSession(sessionID)
+	}
 	for id, job := range runtime.shellJobs {
 		if job.owner.ID == sessionID {
 			delete(runtime.shellJobs, id)
@@ -157,6 +165,10 @@ func (runtime *promptRuntime) removeSession(sessionID string) {
 	}
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
+	if socket, ok := runtime.sockets[sessionID]; ok {
+		socket.owner.Close()
+		delete(runtime.sockets, sessionID)
+	}
 	if run := runtime.runs[sessionID]; run != nil {
 		delete(runtime.runs, sessionID)
 		run.cancel(errPromptStopped)
@@ -252,30 +264,58 @@ func (runtime *promptRuntime) interrupt(w http.ResponseWriter, r *http.Request) 
 		resume = value == "true"
 		break
 	}
-	if _, err := runtime.writer.sessions.GetV2(r.Context(), sessionID); err != nil {
+	row, err := runtime.writer.sessions.GetV2(r.Context(), sessionID)
+	if err != nil {
 		writeInboxError(w, r, sessionID, "", err)
 		return
 	}
-	runtime.mu.Lock()
-	active := runtime.runs[sessionID]
-	interrupted := active != nil && active.active
-	if interrupted {
-		// Discard wake requests from before the interrupt unless the caller asked
-		// to resume. A later admission can request a fresh worker while this one drains.
-		active.next = wakeNone
-		if resume {
-			active.next = wakeControls
-		}
-		active.cancel(errPromptStopped)
+	unlock := runtime.writer.lockMutations()
+	if err := runtime.writer.sessions.RetireV2InboxWakes(r.Context(), sessionID); err != nil {
+		unlock()
+		writeUnexpected(w, r, err)
+		return
 	}
-	runtime.mu.Unlock()
-	if resume && !interrupted {
-		runtime.schedule(sessionID, wakeControls)
+	var tracked bool
+	if row.ParentID != "" {
+		tracked, err = runtime.markSubagentCancelled(r.Context(), sessionID)
+		if err != nil {
+			unlock()
+			writeUnexpected(w, r, err)
+			return
+		}
+	}
+	interrupted := runtime.stopPrompt(sessionID, resume, tracked)
+	unlock()
+	if !interrupted {
+		if tracked {
+			runtime.wake(sessionID)
+		} else if resume {
+			runtime.schedule(sessionID, wakeControls)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, struct {
 		Interrupted bool `json:"interrupted"`
 	}{interrupted})
+}
+
+func (runtime *promptRuntime) stopPrompt(sessionID string, resume, tracked bool) bool {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	active := runtime.runs[sessionID]
+	if active == nil || !active.active {
+		return false
+	}
+	// A tracked child stopped before execution starts still has to settle
+	// its durable job. It observes the stop before calling the model.
+	active.next = wakeNone
+	if resume {
+		active.next = wakeControls
+	}
+	if active.started || !tracked {
+		active.cancel(errPromptStopped)
+	}
+	return true
 }
 
 func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run *promptRun, mode promptWake) error {
@@ -299,6 +339,7 @@ func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run
 		return errors.New("prompt execution requires a resolved directory")
 	}
 	if recovery != nil && recovery.Attempts > maxExecutionRecoveryAttempts {
+		turn.claimID = recovery.ID
 		if err := turn.recoverUnfinished(startCtx, errExecutionRestart); err != nil {
 			return err
 		}
@@ -308,6 +349,13 @@ func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run
 	if err != nil {
 		return err
 	}
+	var job *session.V2SubagentJob
+	if row.ParentID != "" {
+		job, err = sessions.V2SubagentJob(startCtx, row.ID)
+		if err != nil {
+			return err
+		}
+	}
 	standalone := recovery != nil
 	if mode == wakeSkill {
 		standalone, err = runtime.history.HasUnansweredSkill(ctx, sessionID)
@@ -315,7 +363,7 @@ func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run
 			return err
 		}
 	}
-	if _, found := nextInboxItem(pending, mode); !found && !standalone {
+	if _, found := nextInboxItem(pending, mode); !found && !standalone && job == nil {
 		return nil
 	}
 	claim, previous, err := runtime.claimForStart(startCtx, sessionID, recovery)
@@ -331,7 +379,19 @@ func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run
 		}
 		return err
 	}
-	err = turn.run(ctx, mode, standalone)
+	runtime.mu.Lock()
+	run.started = true
+	runtime.mu.Unlock()
+	if row.ParentID != "" {
+		job, err = sessions.V2SubagentJob(startCtx, row.ID)
+	}
+	if err == nil {
+		if job != nil && job.CancelledAt != nil {
+			err = context.Canceled
+		} else {
+			err = turn.run(ctx, mode, standalone)
+		}
+	}
 	if errors.Is(err, errShellHandoff) {
 		return nil
 	}
@@ -339,7 +399,7 @@ func (runtime *promptRuntime) execute(ctx context.Context, sessionID string, run
 		err = ctx.Err()
 	}
 	runtime.mu.Lock()
-	run.active = false
+	run.active, run.started = false, false
 	runtime.mu.Unlock()
 	// Finalization must commit even if the HTTP client or daemon stopped the stream.
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -360,7 +420,12 @@ type promptExecution struct {
 	environment         string
 	modelReady          bool
 	claimID             string
+	lastAssistant       *string
 	recovering          bool
+	codeRun             *codeModeRun
+	codeModeFileChanged func(vcsFileDiff)
+	snapshotTree        *snapshotIndexTree
+	automation          context.Context
 }
 
 type promptModelSelector func(ctx context.Context, preflight bool) (v2provider.Selection, error)
@@ -532,6 +597,7 @@ func (turn *promptExecution) deliverMove(ctx context.Context, item session.Inbox
 	if err != nil {
 		return err
 	}
+	turn.runtime.closeModelSocket(turn.row.ID)
 	writer.publishMutations(events)
 	turn.row.Directory = move.Location.Directory
 	turn.row.ProjectID = move.ProjectID
@@ -554,7 +620,7 @@ func (turn *promptExecution) deliverPrompt(ctx context.Context, item session.Inb
 	if err != nil {
 		return err
 	}
-	delivered, seq, err := writer.sessions.DeliverInboxV2(ctx, turn.row.ID, item.ID, native)
+	delivered, seq, err := writer.sessions.DeliverInboxV2(writer.mediaContext(ctx, turn.directory()), turn.row.ID, item.ID, native)
 	if err != nil || !delivered {
 		return err
 	}
@@ -595,6 +661,16 @@ func nextInboxItem(items []session.InboxItem, mode promptWake) (session.InboxIte
 // current is checked under the shared session mutation lock so a worker
 // removed with its session cannot write into a recreated session of the same ID.
 func (turn promptExecution) current() bool {
+	if turn.automation != nil {
+		if turn.automation.Err() != nil {
+			return false
+		}
+		current, err := turn.runtime.writer.sessions.GetV2(turn.automation, turn.row.ID)
+		return err == nil && sameSessionOwner(current, turn.row)
+	}
+	if turn.codeRun != nil {
+		return turn.runtime.codeModeJobs.current(turn.codeRun)
+	}
 	turn.runtime.mu.Lock()
 	defer turn.runtime.mu.Unlock()
 	return turn.runtime.runs[turn.row.ID] == turn.runState
@@ -628,6 +704,12 @@ func (turn promptExecution) commitVersion(ctx context.Context, kind string, vers
 }
 
 func (turn promptExecution) commitEvent(ctx context.Context, event wireEvent, version int, directory string, fields map[string]any, change session.V2TurnChange) error {
+	return turn.commitEventAndReport(ctx, event, version, directory, fields, change, nil)
+}
+
+func (turn promptExecution) commitEventAndReport(ctx context.Context, event wireEvent, version int, directory string,
+	fields map[string]any, change session.V2TurnChange, report *subagentResult,
+) error {
 	writer := turn.runtime.writer
 	defer writer.lockMutations()()
 	if !turn.current() {
@@ -644,7 +726,22 @@ func (turn promptExecution) commitEvent(ctx context.Context, event wireEvent, ve
 		}
 		writer.publishMutations(events)
 	}
-	seq, err := writer.sessions.CommitV2TurnEvent(ctx, turn.row.ID, change)
+	var notice *session.V2ParentNotice
+	var update *jobInfo
+	var err error
+	if change.Completed != nil {
+		notice, update, err = turn.parentNotice(ctx, event.Created, report)
+		if err != nil {
+			return err
+		}
+	}
+	var seq, noticeSeq int64
+	ctx = writer.mediaContext(ctx, turn.directory())
+	if notice != nil {
+		seq, noticeSeq, err = writer.sessions.CommitV2TurnAndNotify(ctx, turn.row.ID, change, *notice)
+	} else {
+		seq, err = writer.sessions.CommitV2TurnEvent(ctx, turn.row.ID, change)
+	}
 	if err != nil {
 		return err
 	}
@@ -654,6 +751,16 @@ func (turn promptExecution) commitEvent(ctx context.Context, event wireEvent, ve
 	fields["sessionID"] = turn.row.ID
 	event.Data = fields
 	writer.events.publishDurable(event, turn.row.ID, seq, version, directory)
+	if update != nil {
+		turn.runtime.publishJob(*update, "")
+	}
+	if noticeSeq != 0 {
+		inbox := promptInbox{writer: writer, wake: turn.runtime.wake}
+		inbox.publishAdmission(inbox.sessionDirectory(notice.Parent), notice.Item, noticeSeq)
+		if notice.Wake {
+			inbox.resumeSynthetic(notice.Parent)
+		}
+	}
 	return nil
 }
 
@@ -674,7 +781,8 @@ func (turn promptExecution) finish(ctx context.Context, cause error, shuttingDow
 			fields["error"] = promptFailure(cause)
 		}
 	}
-	idle := map[string]any{"id": id.Ascending(id.Message), "type": "idle", "time": session.InboxTime{Created: now}, "outcome": outcome}
+	event := wireEvent{ID: id.Ascending(id.Event), Type: kind, Created: now}
+	idle := map[string]any{"id": messageIDForEvent(event.ID), "type": "idle", "time": session.InboxTime{Created: now}, "outcome": outcome}
 	if fault, ok := fields["error"]; ok {
 		idle["error"] = fault
 	}
@@ -682,7 +790,11 @@ func (turn promptExecution) finish(ctx context.Context, cause error, shuttingDow
 	if err != nil {
 		return fmt.Errorf("encode V2 idle record: %w", err)
 	}
-	return turn.commit(ctx, kind, "", now, fields, session.V2TurnChange{
+	return turn.commitEventAndReport(ctx, event, 1, "", fields, session.V2TurnChange{
 		Append: []json.RawMessage{record}, Completed: &now, Outcome: outcome,
-	})
+	}, turn.subagentResult(cause))
+}
+
+func messageIDForEvent(eventID string) string {
+	return "msg_" + strings.TrimPrefix(eventID, "evt_")
 }

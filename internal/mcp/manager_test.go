@@ -12,9 +12,6 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
-
-	"github.com/rotemmiz/opcode42/internal/engine/processor"
-	"github.com/rotemmiz/opcode42/internal/engine/registry"
 )
 
 // inProcessServer builds an in-process MCP server exposing one tool.
@@ -35,6 +32,37 @@ func dialInProcess(srv *server.MCPServer) func(context.Context, Server) (conn, b
 	return func(context.Context, Server) (conn, bool, error) {
 		c, err := mcpgo.NewInProcessClient(srv)
 		return c, false, err
+	}
+}
+
+type catalogDeadlineConn struct {
+	conn
+	deadline time.Time
+}
+
+func (c *catalogDeadlineConn) ListTools(ctx context.Context, request mcp.ListToolsRequest) (*mcp.ListToolsResult, error) {
+	c.deadline, _ = ctx.Deadline()
+	return c.conn.ListTools(ctx, request)
+}
+
+func TestNativeCatalogTimeoutIsSeparateFromStartup(t *testing.T) {
+	dial := dialInProcess(inProcessServer())
+	var startup time.Time
+	var observed *catalogDeadlineConn
+	m := NewNativeManager(nil)
+	m.dial = func(ctx context.Context, s Server) (conn, bool, error) {
+		startup, _ = ctx.Deadline()
+		c, ready, err := dial(ctx, s)
+		observed = &catalogDeadlineConn{conn: c}
+		return observed, ready, err
+	}
+	c, _, _, _, err := m.dialAndList(context.Background(), "echo", Server{NativeV2: true, Timeout: 5000, CatalogTimeout: 12000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if startup.IsZero() || observed.deadline.Sub(startup) < 7*time.Second {
+		t.Fatalf("startup deadline %v, catalog deadline %v", startup, observed.deadline)
 	}
 }
 
@@ -84,28 +112,6 @@ func TestManager_ToolsAndCallTool(t *testing.T) {
 	}
 	if _, found, _ := m.CallTool(ctx, "no_such_tool", nil); found {
 		t.Fatal("unknown tool should report found=false")
-	}
-	m.Close()
-}
-
-// TestExecutorDispatchesMCPTool is the end-to-end proof: the registry executor,
-// on a name that isn't a built-in, dispatches to the MCP manager and returns the
-// server's result. (In package mcp so the in-process dial can be injected;
-// registry doesn't import mcp, so there's no cycle.)
-func TestExecutorDispatchesMCPTool(t *testing.T) {
-	m := NewManager(map[string]Server{"echo": {Type: "local", Command: []string{"x"}}})
-	m.dial = dialInProcess(inProcessServer())
-	ex := &registry.Executor{Registry: registry.New(), MCP: m}
-	res, err := ex.Execute(context.Background(), processor.ToolCall{Name: "echo_ping", Input: map[string]any{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Output != "pong" {
-		t.Fatalf("executor MCP dispatch output = %q, want pong", res.Output)
-	}
-	// A genuinely-unknown name still errors.
-	if _, err := ex.Execute(context.Background(), processor.ToolCall{Name: "nope"}); err == nil {
-		t.Fatal("unknown tool should error")
 	}
 	m.Close()
 }

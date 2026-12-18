@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"strconv"
 	"strings"
 
@@ -10,7 +9,6 @@ import (
 	"github.com/hinshun/vt10x"
 
 	"github.com/rotemmiz/opcode42/internal/tui/theme"
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
@@ -35,8 +33,7 @@ type ptyState struct {
 	focused    bool // keystrokes go to the shell
 	connecting bool
 	err        error
-	id         string // pty id (POST /pty)
-	conn       *opcode42client.PTYConn
+	id         string
 	term       vt10x.Terminal // the virtual screen (shared pointer across Model copies)
 	cols, rows int
 	gen        int // monotonic open generation; stamps async msgs so stale ones drop
@@ -50,56 +47,7 @@ type ptyState struct {
 	persistent persistentPTYPane
 }
 
-// PTY lifecycle messages. gen identifies the pane open they belong to, so a
-// frame or close from a previous (closed) connection is ignored after reopen.
-type (
-	ptyConnectedMsg struct {
-		gen  int
-		id   string
-		conn *opcode42client.PTYConn
-		err  error
-	}
-	ptyOutputMsg struct {
-		gen  int
-		data []byte
-	}
-	ptyClosedMsg struct {
-		gen int
-		err error
-	}
-	ptyResizedMsg struct{ gen int }
-)
-
-// openPTYCmd creates a pseudo-terminal in the session directory and dials its
-// WebSocket (replaying from the start so the grid reflects full state).
-func openPTYCmd(ctx context.Context, c *opcode42client.Opcode42Client, cwd string, cols, rows, gen int) tea.Cmd {
-	return func() tea.Msg {
-		info, err := c.CreatePTY(ctx, opcode42client.PTYCreate{Cwd: cwd})
-		if err != nil {
-			return ptyConnectedMsg{gen: gen, err: err}
-		}
-		_ = c.ResizePTY(ctx, info.ID, cols, rows) // best-effort initial size
-		conn, err := c.ConnectPTY(ctx, info.ID, 0)
-		return ptyConnectedMsg{gen: gen, id: info.ID, conn: conn, err: err}
-	}
-}
-
-// ptyReadCmd waits for the next output chunk (re-issued after each, like the SSE
-// listen loop). When the stream closes it surfaces the terminal error.
-func ptyReadCmd(conn *opcode42client.PTYConn, gen int) tea.Cmd {
-	return func() tea.Msg {
-		b, ok := <-conn.Output()
-		if !ok {
-			var err error
-			select {
-			case err = <-conn.Err():
-			default:
-			}
-			return ptyClosedMsg{gen: gen, err: err}
-		}
-		return ptyOutputMsg{gen: gen, data: b}
-	}
-}
+type ptyResizedMsg struct{ gen int }
 
 // ptyGridSize computes the terminal grid for the current layout (the gutter-
 // reduced left column width — plan 18 §B1: the PTY pane renders at innerW via
@@ -128,11 +76,7 @@ func (m Model) focusOrOpenPTY() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.beginPTYPane()
-	cols, rows := m.pty.cols, m.pty.rows
-	if m.nativeMode {
-		return m, m.openNativePTY(m.promptDirectory(), cols, rows, m.ptyGen)
-	}
-	return m, openPTYCmd(m.ctx, m.client, m.cfg.Directory, cols, rows, m.ptyGen)
+	return m, m.openNativePTY(m.promptDirectory(), m.pty.cols, m.pty.rows, m.ptyGen)
 }
 
 func (m *Model) beginPTYPane() {
@@ -172,22 +116,15 @@ func (m *Model) flushPTYResize() tea.Cmd {
 	if m.pty.persistent.owner != "" {
 		return m.flushPersistentPTYResize()
 	}
-	if !m.pendingPTYRemote || m.resizePending || m.pty.resizing || !m.pty.open || m.pty.id == "" {
+	if !m.pendingPTYRemote || m.resizePending || m.pty.resizing || !m.pty.open || m.pty.id == "" || m.native == nil {
 		return nil
 	}
 	m.pendingPTYRemote = false
 	m.pty.resizing = true
-	ctx, client := m.ctx, m.client
+	ctx, client, directory := m.ctx, m.native, m.pty.directory
 	id, cols, rows, gen := m.pty.id, m.pty.cols, m.pty.rows, m.pty.gen
-	if m.native != nil {
-		server, directory := m.native, m.pty.directory
-		return func() tea.Msg {
-			_, _ = server.ResizePTY(ctx, directory, id, openv2.PTYSize{Rows: rows, Cols: cols})
-			return ptyResizedMsg{gen: gen}
-		}
-	}
 	return func() tea.Msg {
-		_ = client.ResizePTY(ctx, id, cols, rows)
+		_, _ = client.ResizePTY(ctx, directory, id, openv2.PTYSize{Rows: rows, Cols: cols})
 		return ptyResizedMsg{gen: gen}
 	}
 }
@@ -206,9 +143,6 @@ func (m *Model) closePTY() tea.Cmd {
 	cleanup := nativePTYDeleteCmd(m.native, m.pty.directory, m.pty.id)
 	if m.pty.nativeConn != nil {
 		_ = m.pty.nativeConn.Close()
-	}
-	if m.pty.conn != nil {
-		m.pty.conn.Close()
 	}
 	m.pty = ptyState{}
 	m.pendingPTYRemote = false
@@ -243,22 +177,12 @@ func (m Model) handlePTYKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		command := m.queuePersistentPTYInput(keyToBytes(msg))
 		return m, command
 	}
-	if m.nativeMode {
-		if m.pty.nativeConn != nil {
-			if input := keyToBytes(msg); len(input) > 0 {
-				command := m.queueNativePTYInput(input)
-				return m, command
-			}
-		}
-		return m, nil
-	}
-	if m.pty.conn == nil {
+	if m.pty.nativeConn == nil {
 		return m, nil // still connecting; drop input
 	}
-	if b := keyToBytes(msg); len(b) > 0 {
-		conn := m.pty.conn
-		ctx := m.ctx
-		return m, func() tea.Msg { _ = conn.Write(ctx, b); return nil }
+	if input := keyToBytes(msg); len(input) > 0 {
+		command := m.queueNativePTYInput(input)
+		return m, command
 	}
 	return m, nil
 }

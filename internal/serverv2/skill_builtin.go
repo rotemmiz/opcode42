@@ -39,11 +39,13 @@ func builtinSkills(version string, entries []config.Entry) (core, browser []reso
 				"add user-specific reproduction context, and publish the issue with GitHub CLI.",
 			reportSkill+reportSkillDiagnostics(version, entries)),
 	}
-	browser = []resource.V2Skill{
-		builtin("browser", "Browser",
-			"Use the in-app browser: open and read pages, click and fill forms, take screenshots, "+
-				"check console and network logs, and profile performance and memory. Load it before your first browser tool call.",
-			browserSkill),
+	if !config.ExcludesBuiltinPlugin(entries, "opencode.browser") {
+		browser = []resource.V2Skill{
+			builtin("browser", "Browser",
+				"Use the in-app browser: open and read pages, click and fill forms, take screenshots, "+
+					"check console and network logs, and profile performance and memory. Load it before your first browser tool call.",
+				browserSkill),
+		}
 	}
 	return core, browser
 }

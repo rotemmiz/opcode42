@@ -205,7 +205,8 @@ def collect(daemon, state, report):
                   {"linked": True, "reply": "once", "volatile": True, "scoped": True})
         process = [json.loads(line) for line in logs[label].read_text().splitlines()]
         report.setdefault("mcp_jsonl", {})[label] = process
-        check(label + "-one-scoped-child", [(row["method"], row["cwd"] == str(directory), row["pid"] == process[0]["pid"]) for row in process],
+        cwd = directory / "legacy-cwd" if label == "ask" else directory
+        check(label + "-one-scoped-child", [(row["method"], row["cwd"] == str(cwd), row["pid"] == process[0]["pid"]) for row in process],
               [("initialize", True, True), ("tools/call", True, True)])
         check(label + "-input", [row.get("arguments") for row in process if row["method"] == "tools/call"], [INPUT])
         results = [message for response in provider_requests[label] for message in response["messages"] if message["role"] == "tool"]
@@ -266,7 +267,29 @@ def collect(daemon, state, report):
             }
             if label == "denied":
                 config["policies"] = [{"action": "mcp.use", "resource": "fixture", "effect": "deny"}]
+            if label == "ask":
+                (directory / "legacy-cwd").mkdir()
+                native_provider = config.pop("providers")["fixture"]
+                config["provider"] = {"fixture": {
+                    "npm": "@ai-sdk/openai-compatible", "options": native_provider["settings"],
+                    "models": {"echo": {"name": "Echo", "tool_call": True,
+                                        "limit": native_provider["models"]["echo"]["limit"]}},
+                }}
+                config["experimental"] = {"mcp_timeout": 12000}
+                config["policies"] = [{"action": "mcp.use", "resource": "remote", "effect": "deny"}]
+                config["mcp"] = {
+                    "fixture": {"type": "local", "command": servers["fixture"]["command"], "cwd": "legacy-cwd",
+                                "enabled": True, "timeout": 6000, "codemode": False},
+                    "disabled": {"type": "local", "enabled": False, "command": [str(state / "never-executed")]},
+                    "remote": {"type": "remote", "url": "http://127.0.0.1:1/mcp", "enabled": False,
+                               "oauth": {"clientId": "fixture-client", "client_secret": "fixture-secret",
+                                         "callbackPort": 19093, "scope": "fixture"}},
+                    "resources": {"type": "local", "enabled": False, "command": [str(state / "never-executed")]},
+                    "servers": {"resources": servers["resources"]},
+                }
             (directory / "opencode.json").write_text(json.dumps(config))
+        ask_config = locations["ask"] / "opencode.json"
+        ask_original = ask_config.read_bytes()
         with server(daemon, state, workspace, env) as (port, _pid, _ready), ExitStack() as stack:
             types = (STATUS, RESOURCES, ASKED, REPLIED, DONE, "session.execution.failed", "location.shutdown",
                      "session.tool.failed", "session.step.failed")
@@ -308,7 +331,38 @@ def collect(daemon, state, report):
             catalog("managed-deny-inventory", denied, [
                 {"name": "resources", "status": {"status": "connected"}, "title": "Fixture resources"},
             ])
+            records = call("legacy-config", scoped("/api/config", locations["ask"]))["body"]
+            migrated = next(row["info"]["mcp"] for row in records if row.get("path") == str(ask_config))
+            check("legacy-config-timeout", migrated.get("timeout"), {"catalog": 12000, "execution": 12000})
+            normalized, original = migrated.get("servers", {}), json.loads(ask_original)["mcp"]
+            check("legacy-local-settings", normalized.get("fixture"), {
+                "type": "local", "command": original["fixture"]["command"], "cwd": "legacy-cwd", "disabled": False, "codemode": False,
+                "timeout": {phase: 6000 for phase in ("startup", "catalog", "execution")},
+            })
+            check("legacy-remote-settings", normalized.get("remote"), {
+                "type": "remote", "url": "http://127.0.0.1:1/mcp", "disabled": True,
+                "oauth": {"client_id": "fixture-client", "client_secret": "fixture-secret",
+                          "callback_port": 19093, "scope": "fixture"},
+            })
+            check("native-server-wins", normalized.get("resources"), original["servers"]["resources"])
+
+            main = locations["allow"]
+            configured = json.loads((main / "opencode.json").read_text())["mcp"]["servers"]["fixture"]
+            for label, entry, expected in (
+                ("without-type", {"disabled": True, "codemode": False}, echo_connected),
+                ("without-command", {"type": "local", "disabled": True}, echo_connected),
+                ("disabled-override", {**configured, "disabled": True}, {"name": "fixture", "status": {"status": "disabled"}}),
+            ):
+                directory = main / label
+                directory.mkdir()
+                overlay = directory / "opencode.json"
+                overlay.write_text(json.dumps({"mcp": {"servers": {"fixture": entry}}}))
+                catalog("layered-" + label, directory, [expected])
+                documents = call("layered-config-" + label, scoped("/api/config", directory))["body"]
+                info = next((row.get("info", {}) for row in documents if row.get("path") == str(overlay)), {})
+                check("layered-config-" + label, "mcp" in info, label == "disabled-override")
         check("managed-deny-no-child-log", not logs["denied"].exists(), True)
+        check("legacy-source-unchanged", ask_config.read_bytes() == ask_original, True)
 
 
 def main():

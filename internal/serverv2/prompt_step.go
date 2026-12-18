@@ -11,6 +11,7 @@ import (
 	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 	"github.com/rotemmiz/opcode42/internal/engine/llm"
 	"github.com/rotemmiz/opcode42/internal/engine/message"
+	"github.com/rotemmiz/opcode42/internal/engine/provider/openai"
 	"github.com/rotemmiz/opcode42/internal/id"
 	"github.com/rotemmiz/opcode42/internal/session"
 	"github.com/rotemmiz/opcode42/internal/transcript"
@@ -85,6 +86,11 @@ type assistantSpan struct {
 	Name     string              `json:"name,omitempty"`
 	Executed *bool               `json:"executed,omitempty"`
 	State    *assistantToolState `json:"state,omitempty"`
+	Native   *reasoningNative    `json:"native,omitempty"`
+}
+
+type reasoningNative struct {
+	Field string `json:"reasoningField"`
 }
 
 type assistantSpanTime struct {
@@ -94,18 +100,28 @@ type assistantSpanTime struct {
 }
 
 type promptStep struct {
-	turn      promptExecution
-	assistant assistantTurnRecord
-	open      *openPromptSpan
-	toolCalls []promptToolCall
-	checkout  snapshotCheckout
-	mcp       *mcpLocation
-	started   bool
+	turn        promptExecution
+	assistant   assistantTurnRecord
+	open        *openPromptSpan
+	toolCalls   []promptToolCall
+	checkout    snapshotCheckout
+	mcp         *mcpLocation
+	codeTools   *codeModeToolCatalog
+	effectTools effectPromptTools
+	started     bool
 }
 
 type openPromptSpan struct {
 	index int
 }
+
+type promptStepNext uint8
+
+const (
+	promptStepDone promptStepNext = iota
+	promptStepContinue
+	promptStepRetry
+)
 
 func (turn *promptExecution) step(ctx context.Context, selectModel promptModelSelector, batchSize int) error {
 	for {
@@ -113,9 +129,13 @@ func (turn *promptExecution) step(ctx context.Context, selectModel promptModelSe
 		if err != nil {
 			return err
 		}
-		continued, err := turn.runStep(ctx, selected, batchSize, true)
-		if !continued || err != nil {
+		next, err := turn.runStep(ctx, selected, batchSize, true)
+		if next == promptStepDone || err != nil {
 			return err
+		}
+		if next == promptStepRetry {
+			batchSize = 1
+			continue
 		}
 		delivered, err := turn.prepareStep(ctx, wakeSteer, selectModel)
 		if err != nil {
@@ -129,16 +149,19 @@ func (turn *promptExecution) step(ctx context.Context, selectModel promptModelSe
 	}
 }
 
-func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Selection, batchSize int, allowRecovery bool) (bool, error) {
+func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Selection, batchSize int, allowRecovery bool) (promptStepNext, error) {
+	if turn.snapshotTree == nil {
+		turn.snapshotTree = new(snapshotIndexTree)
+	}
 	step := &promptStep{turn: *turn}
 	window, request, requestErr := step.prepareRequest(ctx, selected, batchSize)
 	if allowRecovery && requestErr == nil && compactionDue(window, selected, request) {
 		fault, err := turn.compactBeforeStep(ctx, selected, 0)
 		if err != nil {
-			return false, err
+			return promptStepDone, err
 		}
 		if fault != nil {
-			return false, *fault
+			return promptStepDone, *fault
 		}
 		step.turn = *turn
 		window, request, requestErr = step.prepareRequest(ctx, selected, batchSize)
@@ -154,7 +177,7 @@ func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Se
 		err = step.stream(ctx, selected, request)
 	}
 	if errors.Is(err, errShellHandoff) || (err != nil && turn.shuttingDown(ctx)) {
-		return false, err
+		return promptStepDone, err
 	}
 	if err != nil {
 		if allowRecovery && !step.started && ctx.Err() == nil && request != nil && automaticCompactionEnabled(selected) {
@@ -162,7 +185,7 @@ func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Se
 				input := max(1, primaryPromptTokens(window, selected, request))
 				fault, compactErr := turn.compactBeforeStep(ctx, selected, input)
 				if compactErr != nil {
-					return false, compactErr
+					return promptStepDone, compactErr
 				}
 				if fault == nil {
 					return turn.runStep(ctx, selected, batchSize, false)
@@ -174,14 +197,43 @@ func (turn *promptExecution) runStep(ctx context.Context, selected v2provider.Se
 		}
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		return false, errors.Join(err, step.flushAndFail(finishCtx, err))
+		return promptStepDone, errors.Join(err, step.flushAndFail(finishCtx, err))
+	}
+	if turn.row.ParentID != "" && step.assistant.Time.Completed != nil && step.assistant.Error == nil {
+		turn.lastAssistant = new(subagentReply(step.assistant.Content))
+	}
+	if step.assistant.Finish == "length" {
+		exhausted, err := turn.runtime.history.OutputLimitExhausted(ctx, turn.row.ID)
+		if err != nil {
+			return promptStepDone, err
+		}
+		if exhausted {
+			return promptStepDone, promptFault{Type: "output-limit", Message: "Response still truncated after two output token limit continuations"}
+		}
+		if len(step.toolCalls) > 0 {
+			return promptStepContinue, nil
+		}
+		return promptStepRetry, turn.recordOutputLimitContinuation(ctx)
 	}
 	interrupted := step.assistant.Error != nil && step.assistant.Error.Type == "aborted"
-	continued := (step.assistant.Finish == "tool-calls" || interrupted) && len(step.toolCalls) > 0
-	if !continued {
-		step.precomputeAfterStep(ctx, selected, request)
+	if (step.assistant.Finish == "tool-calls" || interrupted) && len(step.toolCalls) > 0 {
+		return promptStepContinue, nil
 	}
-	return continued, nil
+	step.precomputeAfterStep(ctx, selected, request)
+	return promptStepDone, nil
+}
+
+func (turn promptExecution) recordOutputLimitContinuation(ctx context.Context) error {
+	const text = "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
+	now := time.Now().UnixMilli()
+	event := wireEvent{ID: id.Ascending(id.Event), Type: "session.synthetic", Created: now}
+	row, err := json.Marshal(map[string]any{
+		"id": messageIDForEvent(event.ID), "type": "synthetic", "time": session.InboxTime{Created: now}, "text": text,
+	})
+	if err != nil {
+		return err
+	}
+	return turn.commitEvent(ctx, event, 1, turn.directory(), map[string]any{"text": text}, session.V2TurnChange{Append: []json.RawMessage{row}})
 }
 
 // Start the durable assistant only once response output or a terminal
@@ -211,7 +263,7 @@ func (step *promptStep) prepareRequest(ctx context.Context, selected v2provider.
 	if err != nil {
 		return window, nil, err
 	}
-	history, err := modelMessages(window, batchSize, false)
+	history, err := modelMessages(window, selected, batchSize, false)
 	if err != nil {
 		return window, nil, err
 	}
@@ -232,7 +284,13 @@ func (step *promptStep) prepareRequest(ctx context.Context, selected v2provider.
 			}
 			step.mcp = scope
 		}
-		request.Tools = tools.definitions(ctx, step.mcp)
+		request.Tools = tools.definitions(ctx, step.mcp, resolveLocationPath(step.turn.runtime.writer.cwd, step.turn.directory()))
+		if err := step.prepareToolPolicy(ctx, selected.Agent, request); err != nil {
+			return window, nil, err
+		}
+		if err := step.prepareCodeMode(ctx, selected.Agent, request); err != nil {
+			return window, nil, err
+		}
 	}
 	return window, request, nil
 }
@@ -243,7 +301,7 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 	}
 	upstream, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := selected.Provider.Stream(upstream, request)
+	stream, err := step.turn.runtime.streamModel(upstream, step.turn.row, step.turn.directory(), selected, request)
 	if err != nil {
 		return err
 	}
@@ -256,11 +314,12 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 		}
 		switch event.Type {
 		case llm.EventTextDelta:
-			if err := step.delta(ctx, "text", event.Text); err != nil {
+			if err := step.delta(ctx, "text", event.Text, ""); err != nil {
 				return err
 			}
 		case llm.EventReasoningDelta:
-			if err := step.delta(ctx, "reasoning", event.Text); err != nil {
+			field, _ := event.ProviderMetadata["reasoningField"].(string)
+			if err := step.delta(ctx, "reasoning", event.Text, field); err != nil {
 				return err
 			}
 		case llm.EventTextEnd, llm.EventReasoningEnd:
@@ -292,7 +351,7 @@ func (step *promptStep) stream(ctx context.Context, selected v2provider.Selectio
 	if err := step.markStreamed(ctx); err != nil {
 		return err
 	}
-	switch err := step.runTools(ctx, selected.Agent); {
+	switch err := step.runTools(ctx, selected.Agent, finish); {
 	case errors.Is(err, locationInteractionCancelled):
 		fault := promptFailure(context.Canceled)
 		step.assistant.Error = &fault
@@ -318,7 +377,7 @@ func (step *promptStep) firstToken(ctx context.Context) error {
 	return nil
 }
 
-func (step *promptStep) delta(ctx context.Context, kind, text string) error {
+func (step *promptStep) delta(ctx context.Context, kind, text, reasoningField string) error {
 	if err := step.firstToken(ctx); err != nil {
 		return err
 	}
@@ -332,6 +391,9 @@ func (step *promptStep) delta(ctx context.Context, kind, text string) error {
 		span := assistantSpan{Type: kind, Text: new("")}
 		if kind == "reasoning" {
 			span.Time = &assistantSpanTime{Created: now}
+			if reasoningField != "" {
+				span.Native = &reasoningNative{Field: reasoningField}
+			}
 		}
 		step.open = &openPromptSpan{index: len(step.assistant.Content)}
 		step.assistant.Content = append(step.assistant.Content, span)
@@ -359,7 +421,11 @@ func (step *promptStep) endSpan(ctx context.Context) error {
 	if span.Time != nil {
 		span.Time.Completed = &now
 	}
-	if err := step.project(ctx, "session."+span.Type+".ended", now, map[string]any{"ordinal": index, "text": span.Text}); err != nil {
+	fields := map[string]any{"ordinal": index, "text": span.Text}
+	if span.Native != nil {
+		fields["native"] = span.Native
+	}
+	if err := step.project(ctx, "session."+span.Type+".ended", now, fields); err != nil {
 		span.Text = previousText
 		if span.Time != nil {
 			span.Time.Completed = nil
@@ -502,8 +568,13 @@ func (turn promptExecution) recoverUnfinished(ctx context.Context, cause error) 
 	return nil
 }
 
-func modelMessages(history transcript.ContextWindow, batchSize int, settledOnly bool) ([]llm.ModelMessage, error) {
+func modelMessages(history transcript.ContextWindow, selected v2provider.Selection, batchSize int, settledOnly bool) ([]llm.ModelMessage, error) {
 	messages := make([]llm.ModelMessage, 0, len(history.Entries))
+	_, chatCompletions := selected.Provider.(*openai.Client)
+	var capability llm.Capability
+	if selected.Provider != nil {
+		capability = selected.Provider.Capability()
+	}
 	synthetic := make(map[int]bool)
 	lastInput := -1
 	for index, entry := range history.Entries {
@@ -530,6 +601,7 @@ func modelMessages(history transcript.ContextWindow, batchSize int, settledOnly 
 			Text     string          `json:"text"`
 			Content  []assistantSpan `json:"content"`
 			Error    *promptFault    `json:"error"`
+			Model    writeModel      `json:"model"`
 			Metadata json.RawMessage `json:"metadata"`
 			Location sessionLocation `json:"location"`
 			Time     struct {
@@ -594,7 +666,8 @@ func modelMessages(history transcript.ContextWindow, batchSize int, settledOnly 
 			}
 		case "assistant":
 			if record.Error == nil || record.Error.Type == "aborted" {
-				for _, assistant := range assistantModelMessages(record.Content) {
+				replayReasoning := chatCompletions && record.Model.ProviderID == selected.ProviderID
+				for _, assistant := range assistantModelMessages(record.Content, replayReasoning, capability) {
 					assistant.SourceID = entry.ID
 					messages = append(messages, assistant)
 				}

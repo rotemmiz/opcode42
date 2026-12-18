@@ -25,7 +25,7 @@ func TestInstallWritePreservesChangesMadeDuringApproval(t *testing.T) {
 		if err := root.WriteFile(existing, []byte("user edit"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := installWrite(root, existing, "model write", before); err == nil || !strings.Contains(err.Error(), "changed before approval") {
+		if err := installFile(root, existing, strings.NewReader("model write"), before, true, nil); err == nil || !strings.Contains(err.Error(), "changed before approval") {
 			t.Fatalf("%s: expected a changed file error, got %v", existing, err)
 		}
 		data, err := root.ReadFile(existing)

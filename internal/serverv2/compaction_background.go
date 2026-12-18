@@ -64,7 +64,7 @@ func (step *promptStep) precomputeAfterStep(ctx context.Context, selected v2prov
 	if err != nil {
 		return
 	}
-	messages, err := modelMessages(window, 1, true)
+	messages, err := modelMessages(window, selected, 1, true)
 	if err == nil {
 		settled := *request
 		settled.Messages = messages

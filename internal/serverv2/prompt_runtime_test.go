@@ -23,6 +23,7 @@ import (
 type gatedPromptProvider struct {
 	started chan string
 	release chan struct{}
+	finish  func(*llm.Request) string
 }
 
 func (provider *gatedPromptProvider) Resolve(context.Context, string, string, string, string, string) (v2provider.Selection, error) {
@@ -48,11 +49,48 @@ func (provider *gatedPromptProvider) Stream(ctx context.Context, request *llm.Re
 			close(events)
 		}()
 	} else {
+		finish := "stop"
+		if provider.finish != nil {
+			finish = provider.finish(request)
+		}
 		events <- llm.Event{Type: llm.EventTextDelta, Text: "done: " + text}
-		events <- llm.Event{Type: llm.EventStepFinish, Reason: "stop"}
+		events <- llm.Event{Type: llm.EventStepFinish, Reason: finish}
 		close(events)
 	}
 	return events, nil
+}
+
+func TestPromptOutputLimitContinuesTwiceAndResetsOnUserInput(t *testing.T) {
+	handler, provider := newPromptRuntimeServer(t)
+	const route = "/api/session/ses_output_limit"
+	callPromptAPI(t, handler, "POST", "/api/session", `{"id":"ses_output_limit","title":"output limit"}`, http.StatusOK)
+	provider.finish = func(request *llm.Request) string {
+		last := request.Messages[len(request.Messages)-1].Content[0].Text
+		if strings.Contains(last, "hit the output token limit") {
+			for _, m := range request.Messages {
+				if m.Role == llm.RoleUser && m.Content[0].Text == "finish after retry" {
+					return "stop"
+				}
+			}
+		}
+		return "length"
+	}
+	callPromptAPI(t, handler, "POST", route+"/prompt", `{"text":"always truncate"}`, http.StatusOK)
+	waitPromptIdle(t, handler)
+	if got := len(provider.started); got != 3 {
+		t.Fatalf("provider made %d calls before failing, want 3", got)
+	}
+	history := callPromptAPI(t, handler, "GET", route+"/message?order=asc", "", http.StatusOK)
+	if strings.Count(history, `"type":"synthetic"`) != 2 || !strings.Contains(history, `"type":"output-limit"`) {
+		t.Fatalf("truncated turn did not fail after two continuations: %s", history)
+	}
+	callPromptAPI(t, handler, "POST", route+"/prompt", `{"text":"finish after retry"}`, http.StatusOK)
+	waitPromptIdle(t, handler)
+	history = callPromptAPI(t, handler, "GET", route+"/message?order=asc", "", http.StatusOK)
+	if len(provider.started) != 5 || strings.Count(history, `"type":"synthetic"`) != 3 ||
+		!strings.Contains(history, `"outcome":"succeeded"`) {
+		t.Fatalf("new input did not reset the output limit: %s", history)
+	}
 }
 
 func newPromptRuntimeServer(t *testing.T) (*Server, *gatedPromptProvider) {
@@ -252,5 +290,53 @@ func TestDirectShellNotificationWaitsForPromptAndSteersAsSynthetic(t *testing.T)
 	history := callPromptAPI(t, handler, "GET", route+"/message?order=asc", "", http.StatusOK)
 	if !strings.Contains(history, `"type":"synthetic"`) || !strings.Contains(history, `"source":"shell"`) {
 		t.Fatalf("notification lost native type or metadata: %s", history)
+	}
+}
+
+func TestManagedStartupResumesCommittedChildNotice(t *testing.T) {
+	handler, provider := newPromptRuntimeServer(t)
+	const parentID, childID = "ses_report_recovery_parent", "ses_report_recovery_child"
+	callPromptAPI(t, handler, "POST", "/api/session", `{"id":"ses_report_recovery_parent","title":"Parent"}`, http.StatusOK)
+	callPromptAPI(t, handler, "POST", "/api/session",
+		`{"id":"ses_report_recovery_child","parentID":"ses_report_recovery_parent","title":"Child"}`, http.StatusOK)
+	store := handler.prompts.writer.sessions
+	parent, err := store.GetV2(t.Context(), parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UnixMilli()
+	claim := newExecutionClaim(childID)
+	if _, err := store.CommitV2TurnEvent(t.Context(), childID, session.V2TurnChange{Started: &now, Claim: &claim}); err != nil {
+		t.Fatal(err)
+	}
+	notice := session.V2ParentNotice{
+		ClaimID: claim.ID, Parent: parent, Wake: true,
+		Item: session.InboxItem{
+			ID: "msg_recovered_child_report", SessionID: parentID, Type: "synthetic", Delivery: inboxSteer,
+			Time: session.InboxTime{Created: now}, Payload: json.RawMessage(`{"text":"Recovered child result"}`),
+		},
+	}
+	if _, _, err := store.CommitV2TurnAndNotify(t.Context(), childID, session.V2TurnChange{
+		Completed: &now, Outcome: "succeeded",
+	}, notice); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash between the child settlement commit and its in-memory wake.
+	if err := handler.prompts.recoverShellJobs(nil, false); err != nil {
+		t.Fatal(err)
+	}
+	waitPromptIdle(t, handler)
+	select {
+	case text := <-provider.started:
+		t.Fatalf("unmanaged startup ran the parent for %q", text)
+	default:
+	}
+	if err := handler.prompts.recoverShellJobs(nil, true); err != nil {
+		t.Fatal(err)
+	}
+	waitPromptCall(t, provider, "Recovered child result")
+	waitPromptIdle(t, handler)
+	if wakes, err := store.V2PendingInboxWakes(t.Context()); err != nil || len(wakes) != 0 {
+		t.Fatalf("delivering the child notice left a pending wake: %v, %v", wakes, err)
 	}
 }

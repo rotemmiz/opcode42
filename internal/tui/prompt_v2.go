@@ -138,7 +138,7 @@ func (m Model) nativePromptResult(msg nativePromptMsg) (tea.Model, tea.Cmd) {
 	}
 	user := openv2.Message{ID: msg.admitted.ID, Type: "user", Text: msg.attempt.text, Agent: msg.applied.agent}
 	user.Time.Created = msg.admitted.Time.Created
-	m.store = m.store.ingestHistory(sessionID, []wireWithParts{nativeMessage(sessionID, user)})
+	m.store.ingestNativePrompt(sessionID, nativeMessage(sessionID, user))
 	m.store.version++
 	m.status = "V2 · " + m.serverVersion
 	m = m.pushHistory(msg.attempt.text)

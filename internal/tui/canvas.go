@@ -288,7 +288,7 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 	//    centeredCardPos so the session body stays visible underneath
 	//    (opencode DialogSelect).
 	//  - Full-screen diff: placed at (0,0); body skipped via modalClassActive.
-	//  - Footer panels (permission, question): plan 17 §B1 — bottom of screen
+	//  - Footer panels (permission, form): plan 17 §B1 — bottom of screen
 	//    with the stream still visible above. Placed at X(streamGutter) so the
 	//    panel surface aligns with the stream (plan 18 §B2) and
 	//    Y = m.height - panelH.
@@ -306,15 +306,6 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 		if form := m.nativeFormView(); form != "" {
 			y := max(0, m.height-lipgloss.Height(form))
 			layers = append(layers, lipgloss.NewLayer(form).X(streamGutter).Y(y).Z(zModal))
-		}
-	case m.pendingQuestion() != nil:
-		if q := m.questionView(); q != "" {
-			panelH := lipgloss.Height(q)
-			y := m.height - panelH
-			if y < 0 {
-				y = 0
-			}
-			layers = append(layers, lipgloss.NewLayer(q).X(streamGutter).Y(y).Z(zModal))
 		}
 	case m.diff.open:
 		// The diff reviewer is full-screen, not centered — it renders at
@@ -348,21 +339,15 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 // modalClassActive reports whether a full-screen overlay is active and the
 // session body should be skipped. Only the diff reviewer is full-screen —
 // command palette / sessions / models / agents / themes float as a card over
-// the live session (opencode DialogSelect). Permission/question stay footer
+// the live session (opencode DialogSelect). Permissions and forms stay in footer
 // panels (footerPanelActive). Used by composeCanvas and the which-key guard.
 func (m Model) modalClassActive() bool {
 	return m.diff.open
 }
 
-// footerPanelActive reports whether a footer-region panel (permission or
-// question) is currently active. Plan 17 §A4: these are NOT centered modals
-// — opencode renders them as a footer panel with the stream still visible
-// above it, so composeCanvas keeps the body layers when only a footer panel
-// is up. This is a prerequisite for Workstream B (the footer-panel render of
-// permission/question); for now the overlayLayers path still places them at
-// (0,0) via centerScreen, but the body is no longer hidden behind them.
+// footerPanelActive reports whether a pending permission or form owns the footer.
 func (m Model) footerPanelActive() bool {
-	return m.pendingPermission() != nil || m.pendingNativeForm() != nil || m.pendingQuestion() != nil
+	return m.pendingPermission() != nil || m.pendingNativeForm() != nil
 }
 
 // sessionLayers returns the layers for the session screen: an optional right
@@ -569,8 +554,6 @@ func (m Model) bodyContent() string {
 		return m.permissionView()
 	case m.pendingNativeForm() != nil:
 		return m.nativeFormView()
-	case m.pendingQuestion() != nil:
-		return m.questionView()
 	case m.diff.open:
 		return m.diffView()
 	case m.modal != modalNone:
@@ -605,7 +588,6 @@ func (m Model) acPopupY() int {
 		h = lipgloss.Height(m.composerView())
 	}
 	for _, extra := range []string{
-		m.tasksDockView(m.leftColumnWidth()),
 		m.subagentFooterView(m.leftColumnWidth()),
 		m.ptyPaneView(m.leftColumnWidth()),
 	} {

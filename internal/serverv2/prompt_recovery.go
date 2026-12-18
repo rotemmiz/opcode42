@@ -85,7 +85,11 @@ func (runtime *promptRuntime) takeOverExecution(ctx context.Context, previous se
 	claim := newExecutionClaim(row.ID)
 	claim.Attempts = min(previous.Attempts, maxExecutionRecoveryAttempts) + 1
 	var notice *session.InboxItem
-	if claim.Attempts <= maxExecutionRecoveryAttempts {
+	job, err := runtime.writer.sessions.V2SubagentJob(ctx, row.ID)
+	if err != nil {
+		return nil, err
+	}
+	if claim.Attempts <= maxExecutionRecoveryAttempts && (job == nil || job.CancelledAt == nil) {
 		item, err := runtime.nextRestartNotice(ctx, previous)
 		if err != nil {
 			return nil, err

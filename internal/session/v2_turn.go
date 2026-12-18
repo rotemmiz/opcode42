@@ -28,11 +28,66 @@ type V2TurnChange struct {
 
 // CommitV2TurnEvent is called before publishing each durable turn event.
 func (s *Store) CommitV2TurnEvent(ctx context.Context, sessionID string, change V2TurnChange) (int64, error) {
+	seq, _, err := s.commitV2TurnEvent(ctx, sessionID, change, nil)
+	return seq, err
+}
+
+// V2ParentNotice binds an inbox item to the child execution and original parent.
+type V2ParentNotice struct {
+	ClaimID    string
+	JobReceipt string
+	Parent     ReadRow
+	Item       InboxItem
+	Wake       bool
+}
+
+// CommitV2TurnAndNotify releases the child and admits its parent notice together.
+func (s *Store) CommitV2TurnAndNotify(ctx context.Context, sessionID string, change V2TurnChange, notice V2ParentNotice) (int64, int64, error) {
+	return s.commitV2TurnEvent(ctx, sessionID, change, &notice)
+}
+
+func (s *Store) commitV2TurnEvent(ctx context.Context, sessionID string, change V2TurnChange, notice *V2ParentNotice) (int64, int64, error) {
 	tx, err := s.beginV2Mutation(ctx)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if notice != nil {
+		var owns bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM session_v2_execution_claim WHERE session_id = ? AND id = ?)`,
+			sessionID, notice.ClaimID).Scan(&owns)
+		if err != nil {
+			return 0, 0, err
+		}
+		if !owns {
+			return 0, 0, ErrV2ExecutionClaimChanged
+		}
+	}
+	seq, err := projectV2TurnEvent(ctx, tx, sessionID, change)
+	if err != nil {
+		return 0, 0, err
+	}
+	var noticeSeq int64
+	if notice != nil {
+		if notice.JobReceipt != "" {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM session_v2_subagent_job WHERE child_id = ? AND receipt_id = ?", sessionID, notice.JobReceipt); err != nil {
+				return 0, 0, err
+			}
+		}
+		if notice.Item.ID != "" {
+			noticeSeq, err = enqueueV2ParentNotice(ctx, tx, sessionID, *notice)
+			if err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return seq, noticeSeq, nil
+}
+
+func projectV2TurnEvent(ctx context.Context, tx *sql.Tx, sessionID string, change V2TurnChange) (int64, error) {
 	var exists bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM session WHERE id = ?)", sessionID).Scan(&exists); err != nil {
 		return 0, err
@@ -109,9 +164,6 @@ func (s *Store) CommitV2TurnEvent(ctx context.Context, sessionID string, change 
 		}
 	}
 	if err := recordV2Sequence(ctx, tx, sessionID, seq); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return seq, nil

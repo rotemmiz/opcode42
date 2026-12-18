@@ -16,33 +16,32 @@
 
 A personal project to reimplement opencode in Go and bring coding sessions to Android.
 Opcode42 includes a daemon, a Go terminal client, and a native Android app. They communicate
-over the opencode HTTP, SSE, and WebSocket protocol.
+over the OpenCode V2 HTTP, SSE, and WebSocket protocol.
 
 ## Features
 
 **Daemon**
-- HTTP/REST, SSE event bus, and WebSocket PTY. See the [pinned opencode contract](conformance/openapi-reference.json).
-- Basic auth + `?auth_token=`, per-directory instance routing (`x-opencode-directory`)
+- HTTP/REST, SSE event bus, and WebSocket PTY. See the [pinned opencode contract](conformance/rewrite/openapi/v2.4.5.json).
+- Basic auth and per-location project routing
 - SQLite store (sessions / messages / parts), single static **CGO-free** binary
-- Agent engine: LLM stream + tool loop, 14 built-in tools, permissions & questions
+- Streaming agent engine with built-in tools, permissions, and questions
 - Providers: Anthropic, OpenAI
 
 **Ecosystem (opencode format)**
 - MCP clients — stdio + StreamableHTTP/SSE + OAuth
-- LSP servers (go.lsp.dev / jsonrpc2)
-- Agents, commands, rules, skills, providers, plugins loaders
-- Opt-in Node/Bun host for opencode-format TypeScript plugins
+- Loaders for agents, commands, rules, skills, providers, and plugins
+- Bun host for OpenCode V2 plugins
 
 **Mobile (Android, primary client)**
 - mDNS LAN discovery · streaming chat (markdown + syntax highlight + word-level diff)
 - Embedded PTY terminal over WebSocket · FCM push notifications
 - Adaptive triptych: phone → foldable → tablet
 
-**SDKs** — generated from the OpenAPI contract: Go · Kotlin · Swift
+**Go client** — native OpenCode V2 in [`sdk/go/v2`](sdk/go/v2/)
 
 **TUI** — Go Bubble Tea client for native OpenCode 2.4.5 REST, SSE and terminal WebSocket workflows
 
-**Conformance** — self-diff gate vs real opencode; required-green on every API change
+**Conformance** — paired fixtures against released OpenCode 2.4.5
 
 ## Compatibility
 
@@ -79,52 +78,71 @@ Select any image to open the full-resolution WebP.
                 ┌───────────────────────────────────────┐
 Android ────────┤ Opcode42 daemon (Go)                  ├── SQLite sessions and messages
 Go TUI ─────────┤ HTTP, SSE, and WebSocket PTY          ├── Git and built-in tools
-                │ Auth and directory routing            ├── MCP and LSP servers
+                │ Auth and directory routing            ├── MCP servers
                 │ Model provider and tool loop          │
-                │ Opt-in plugin host (Node/Bun)         ├── opencode-format plugins
+                │ Bun plugin host                        ├── OpenCode V2 plugins
                 └───────────────────────────────────────┘
 ```
 
-The Go daemon targets the [pinned opencode OpenAPI contract](conformance/openapi-reference.json).
-The [conformance suite](conformance/) checks behavior against that baseline.
+The Go daemon targets the [pinned opencode OpenAPI contract](conformance/rewrite/openapi/v2.4.5.json).
+The [conformance suite](conformance/rewrite/) checks behavior against that baseline.
 
 ## Quick Start
 
-**Prerequisite:** Go 1.26.3 or newer
+Verify the release archive for your platform against the matching entry in `checksums.txt`. Extract it into its own directory and start the packaged daemon from there.
+
+```sh
+./opcoded
+```
+
+The daemon serves OpenCode V2 on `127.0.0.1:4096` by default. Set `OPENCODE_PASSWORD` to enable HTTP Basic authentication with the username `opencode`. The daemon requires a password when listening on a non-loopback address, including the default address selected by `--mdns`.
+
+### Build from source
+
+Use Go 1.26.3 or newer.
 
 ```sh
 git clone https://github.com/rotemmiz/opcode42
 cd opcode42
 make build          # outputs bin/opcoded
 bash scripts/stage-pty-helper.sh "$(go env GOOS)_$(go env GOARCH)" bin  # persistent terminals
-./bin/opcoded       # flags: --host, --port, --mdns, --version, ...
+./bin/opcoded
 ```
-
-The daemon listens on `localhost:4096` by default. Clients authenticate via HTTP Basic or `?auth_token=base64(user:pass)` and route to per-directory instances using the `x-opencode-directory` header.
-
-By default the daemon binds loopback only. Binding a non-loopback interface (`--host 0.0.0.0`, or `--mdns` which implies it) **requires** a password — set `OPENCODE_SERVER_PASSWORD` or the daemon refuses to start.
 
 ## Deployment & Packaging
 
-Each tagged GitHub release includes a signed Android APK and daemon archives for macOS and Linux on amd64 and arm64. Extract the archive and keep the executable `opencode-pty` beside `opcoded` when installing. The helper is bundled for persistent terminals. The `release` workflow also builds multi-arch container images. PR CI verifies the Android release build and GoReleaser snapshot packaging. [Android release configuration](android/BUILD.md#github-release-apk)
+The version-tag release workflow builds a signed Android APK, multi-arch images, and archives for macOS and Linux on amd64 and arm64. Keep the extracted files together so `opcoded` can find `opencode-pty` for persistent terminals, `rg` for text search, and `bun` plus `opcode42-plugin-host` for V2 plugins and Code Mode. The bundled Linux Bun uses glibc. Linux arm64 ripgrep also needs `libgcc_s.so.1`. The macOS Bun runtime requires macOS 13 or later. [Android release configuration](android/BUILD.md#github-release-apk)
 
 ```sh
-# Container (binds 0.0.0.0, so a password is required):
-docker run -d -p 4096:4096 -e OPENCODE_SERVER_PASSWORD=secret \
-  ghcr.io/rotemmiz/opcode42:latest --host 0.0.0.0 --port 4096
+docker run -d -p 4096:4096 \
+  --mount type=volume,source=opcode42-data,target=/home/nonroot \
+  --workdir /home/nonroot \
+  -e OPENCODE_PASSWORD=secret \
+  ghcr.io/rotemmiz/opcode42:latest --hostname 0.0.0.0 --port 4096
 ```
 
+Reuse the `opcode42-data` volume when replacing the container to preserve the daemon’s database, blobs, and configuration.
 The container uses a shell-free image. To create a persistent terminal in a container, specify an executable available inside that container.
 
-Service unit templates live under [`packaging/`](packaging/): a hardened systemd unit (`packaging/systemd/opcoded.service`) and a macOS launchd agent (`packaging/launchd/dev.opcode42.daemon.plist`). For remote access, prefer Tailscale, an SSH tunnel, or a TLS-terminating reverse proxy (SSE needs unbuffered proxying) over an open port — see [`plans/13-remote-ops.md`](plans/13-remote-ops.md).
+Point the systemd or launchd template at `opcoded` in the extracted directory. The systemd template keeps the daemon’s data and configuration under `/var/lib/opcode42`. To give the system service write access to a project outside `/home`, grant the `opcode42` user filesystem access and add the project path to `ReadWritePaths` in a service drop-in. [systemd template](packaging/systemd/opcoded.service) · [launchd template](packaging/launchd/dev.opcode42.daemon.plist)
+
+For remote access, keep the daemon on loopback behind an SSH tunnel or HTTPS reverse proxy, or bind it to a private VPN address. Set `OPENCODE_PASSWORD` for clients connecting over the network.
+
+### Upgrade and rollback
+
+Stop the daemon and back up its data directory and configuration before switching releases. The database defaults to `$XDG_DATA_HOME/opcode42/opcode42.db`, or `~/.local/share/opcode42/opcode42.db` when `XDG_DATA_HOME` is unset. If you set `OPCODE_DB`, back up the directory containing that database, including its `blobs` directory. Keep the previous archive extracted separately.
+
+Start the new daemon with the same database path, URL, and password to keep saved client connections usable. To restore a backup, open a writable copy in its own data directory with the matching prior daemon and verify session history before reconnecting clients. The migration guide covers V1 export imports and converting V2 media before a downgrade. [Migration and rollback guide](conformance/rewrite/MIGRATION_BASELINE.md)
 
 ## Run Opcode TUI with OpenCode V2
 
-With a released OpenCode 2.4.5 server listening on port 4096, launch the TUI from the repository root.
+With Opcode42 or OpenCode 2.4.5 listening on port 4096, launch the TUI from the extracted archive.
 
 ```sh
-go run ./cmd/opcode-tui --url http://127.0.0.1:4096
+./opcode-tui --url http://127.0.0.1:4096
 ```
+
+From the repository root, the equivalent command is `go run ./cmd/opcode-tui --url http://127.0.0.1:4096`.
 
 Use the password prompt or `OPENCODE_PASSWORD` for authentication. `/workspaces` selects a project or worktree, and `/sessions` opens saved history. The terminal capture guide has the released-server verification commands. [TUI capture guide](tools/tui-shots/README.md)
 
@@ -145,17 +163,11 @@ The loader accepts the flat OpenCode `defs` and `theme` format and maps the main
 ## Testing
 
 ```sh
-make test                 # unit tests
-make conformance          # conformance suite against TARGET= (default: localhost:4096)
-make selfdiff             # opencode-vs-opencode self-diff gate
+make test                 # Go tests
+make conformance          # pinned V2 contract and operation ledger
 ```
 
-Or directly:
-
-```sh
-go test ./...
-scripts/run-conformance.sh self
-```
+Run the paired fixture for an API change against the pinned release and the local Go daemon. [V2 conformance guide](conformance/rewrite/README.md)
 
 For Android unit tests and emulator journeys, see the [Android testing guide](android/BUILD.md#running-tests).
 
@@ -164,12 +176,9 @@ For Android unit tests and emulator journeys, see the [Android testing guide](an
 | Works | In progress |
 |---|---|
 | Daemon transport, auth, instance routing | Plugin host hardening |
-| Agent engine + 14 built-in tools | Perf head-to-head vs opencode |
-| MCP (stdio/HTTP/SSE) + LSP | Additional providers |
+| Agent engine and built-in tools | Performance comparison with OpenCode |
+| MCP (stdio/HTTP/SSE) | Additional providers |
 | Android client (6 feature modules) | TUI visual-parity finish |
-| Conformance self-diff gate | |
-
-Passing `make selfdiff` clean is required before merging any change that touches an API endpoint.
 
 ## License
 

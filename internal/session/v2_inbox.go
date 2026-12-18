@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/rotemmiz/opcode42/internal/media"
 	"github.com/rotemmiz/opcode42/internal/transcript"
 )
 
@@ -34,6 +35,12 @@ type InboxItem struct {
 // EnqueueV2 inserts an item and reserves the enqueue event sequence atomically.
 // Retrying the ID of a pending item or a delivered input returns its receipt.
 func (s *Store) EnqueueV2(ctx context.Context, item InboxItem) (InboxItem, bool, int64, error) {
+	return s.EnqueueV2WithUpdate(ctx, item, nil)
+}
+
+// EnqueueV2WithUpdate performs a related update in the transaction that admits
+// an inbox item. The update also runs if the item already has a receipt.
+func (s *Store) EnqueueV2WithUpdate(ctx context.Context, item InboxItem, update func(*sql.Tx) error) (InboxItem, bool, int64, error) {
 	tx, err := s.beginV2Mutation(ctx)
 	if err != nil {
 		return InboxItem{}, false, 0, err
@@ -41,13 +48,18 @@ func (s *Store) EnqueueV2(ctx context.Context, item InboxItem) (InboxItem, bool,
 	defer func() { _ = tx.Rollback() }()
 
 	receipt, changed, seq, err := enqueueV2(ctx, tx, item)
-	if err != nil || !changed {
+	if err != nil || !changed && update == nil {
 		return receipt, changed, seq, err
+	}
+	if update != nil {
+		if err := update(tx); err != nil {
+			return InboxItem{}, false, 0, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return InboxItem{}, false, 0, fmt.Errorf("commit V2 inbox admission: %w", err)
 	}
-	return receipt, true, seq, nil
+	return receipt, changed, seq, nil
 }
 
 // EnqueueV2Command commits the configured selection and command input together.
@@ -97,11 +109,18 @@ func enqueueV2(ctx context.Context, tx *sql.Tx, item InboxItem) (InboxItem, bool
 	if err != nil || found {
 		return receipt, false, 0, err
 	}
+	payload, blobs, err := media.SplitSessionPayload(ctx, item.Payload, item.Type)
+	if err != nil {
+		return InboxItem{}, false, 0, err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO session_v2_inbox (id, session_id, type, created, payload, delivery)
 		VALUES (?, ?, ?, ?, ?, ?)`, item.ID, item.SessionID, item.Type, item.Time.Created,
-		string(item.Payload), item.Delivery); err != nil {
+		string(payload), item.Delivery); err != nil {
 		return InboxItem{}, false, 0, fmt.Errorf("insert V2 inbox item: %w", err)
+	}
+	if err := media.SaveSessionRefs(ctx, tx, media.SessionOwner{ID: item.ID, Inbox: true}, blobs, false); err != nil {
+		return InboxItem{}, false, 0, err
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE session SET time_updated = MAX(time_updated, ?) WHERE id = ?", item.Time.Created, item.SessionID); err != nil {
 		return InboxItem{}, false, 0, fmt.Errorf("touch V2 prompt session: %w", err)
@@ -129,6 +148,11 @@ func findV2InboxReceipt(ctx context.Context, tx *sql.Tx, item InboxItem) (InboxI
 	if err == nil {
 		if receipt.SessionID != item.SessionID || receipt.Type != item.Type {
 			return InboxItem{}, false, false, ErrInboxIDConflict
+		}
+		owner := media.SessionOwner{ID: receipt.ID, Inbox: true}
+		receipt.Payload, err = media.ProjectSessionPayload(ctx, tx, owner, receipt.Payload, receipt.Type, false)
+		if err != nil {
+			return InboxItem{}, false, false, err
 		}
 		return receipt, true, true, nil
 	}
@@ -169,7 +193,11 @@ func v2InboxTranscriptReceipt(ctx context.Context, tx *sql.Tx, item InboxItem) (
 		Time InboxTime `json:"time"`
 		inputPayload
 	}
-	if err := json.Unmarshal([]byte(native.String), &record); err != nil {
+	payload, err := media.ProjectSessionPayload(ctx, tx, media.SessionOwner{ID: item.ID}, json.RawMessage(native.String), recordType, false)
+	if err != nil {
+		return InboxItem{}, err
+	}
+	if err := json.Unmarshal(payload, &record); err != nil {
 		return InboxItem{}, fmt.Errorf("decode transcript for V2 inbox receipt: %w", err)
 	}
 	if recordType == "user" || (len(record.Description) != 0 && record.Description[0] != '"') {
@@ -178,7 +206,7 @@ func v2InboxTranscriptReceipt(ctx context.Context, tx *sql.Tx, item InboxItem) (
 	if recordType == "synthetic" {
 		record.Files, record.Agents, record.Skills = nil, nil, nil
 	}
-	payload, err := json.Marshal(record.inputPayload)
+	payload, err = json.Marshal(record.inputPayload)
 	if err != nil {
 		return InboxItem{}, fmt.Errorf("encode V2 inbox receipt payload: %w", err)
 	}
@@ -189,6 +217,11 @@ func v2InboxTranscriptReceipt(ctx context.Context, tx *sql.Tx, item InboxItem) (
 
 // ListInboxV2 returns the pending items in admission order.
 func (s *Store) ListInboxV2(ctx context.Context, sessionID string) ([]InboxItem, error) {
+	return s.ListInboxMediaV2(ctx, sessionID, false)
+}
+
+// ListInboxMediaV2 optionally leaves media refs in the pending inbox items.
+func (s *Store) ListInboxMediaV2(ctx context.Context, sessionID string, refs bool) ([]InboxItem, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
@@ -220,6 +253,14 @@ func (s *Store) ListInboxV2(ctx context.Context, sessionID string) ([]InboxItem,
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list V2 inbox: %w", err)
+	}
+	for i := range items {
+		item := &items[i]
+		owner := media.SessionOwner{ID: item.ID, Inbox: true}
+		item.Payload, err = media.ProjectSessionPayload(ctx, tx, owner, item.Payload, item.Type, refs)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return items, tx.Commit()
 }
@@ -289,8 +330,13 @@ func (s *Store) finishInboxV2(ctx context.Context, sessionID, inboxID string, re
 		return false, 0, err
 	}
 	var itemType string
+	var files sql.NullString
 	err = tx.QueryRowContext(ctx, `
-		DELETE FROM session_v2_inbox WHERE session_id = ? AND id = ? RETURNING type`, sessionID, inboxID).Scan(&itemType)
+		SELECT type, CASE WHEN ? = 'user' AND EXISTS (
+			SELECT 1 FROM session_v2_media_ref WHERE inbox_id = item.id
+		) THEN json_extract(payload, '$.files') END
+		FROM session_v2_inbox AS item WHERE session_id = ? AND id = ?`,
+		recordType, sessionID, inboxID).Scan(&itemType, &files)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, 0, nil
 	}
@@ -302,6 +348,18 @@ func (s *Store) finishInboxV2(ctx context.Context, sessionID, inboxID string, re
 		if itemType != recordType {
 			return false, 0, ErrInboxIDConflict
 		}
+		// A delivered input keeps its stored media even if the flag has since changed.
+		if files.Valid {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(record, &fields); err != nil {
+				return false, 0, err
+			}
+			fields["files"] = json.RawMessage(files.String)
+			record, err = json.Marshal(fields)
+			if err != nil {
+				return false, 0, err
+			}
+		}
 		// Compaction also reserves a start event for the running checkpoint.
 		if recordType == "compaction" {
 			seq++
@@ -312,6 +370,14 @@ func (s *Store) finishInboxV2(ctx context.Context, sessionID, inboxID string, re
 			}
 			return false, 0, err
 		}
+		if files.Valid {
+			if err := media.CopySessionRefs(ctx, tx, media.SessionOwner{ID: inboxID, Inbox: true}, inboxID); err != nil {
+				return false, 0, fmt.Errorf("transfer V2 inbox media: %w", err)
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM session_v2_inbox WHERE session_id = ? AND id = ?", sessionID, inboxID); err != nil {
+		return false, 0, fmt.Errorf("delete V2 inbox item: %w", err)
 	}
 	if err := commitV2InboxChange(ctx, tx, sessionID, seq); err != nil {
 		return false, 0, err

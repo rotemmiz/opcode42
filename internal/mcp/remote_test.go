@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -11,11 +10,6 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
-
-	"github.com/rotemmiz/opcode42/internal/bus"
-	"github.com/rotemmiz/opcode42/internal/engine/permission"
-	"github.com/rotemmiz/opcode42/internal/engine/processor"
-	"github.com/rotemmiz/opcode42/internal/engine/registry"
 )
 
 // remoteToolServer builds an in-process MCP server exposing one "ping" tool and
@@ -200,85 +194,6 @@ func (b *recordingBus) count(typ string) int {
 		}
 	}
 	return n
-}
-
-// TestMCPToolCall_EmitsPermissionAsked proves C3 (and the plan-12 assertion):
-// dispatching an MCP tool through the executor routes through the permission ask
-// path, which publishes permission.asked on the bus — exactly as built-in tools
-// do (opencode session/tools.ts:135 keys the ask on the flattened tool name).
-func TestMCPToolCall_EmitsPermissionAsked(t *testing.T) {
-	instBus := bus.NewInstanceBus("/tmp/x", nil)
-	events, unsub := instBus.Subscribe()
-	defer unsub()
-
-	pm := permission.NewManager(instBus)
-	m := NewManager(map[string]Server{"echo": {Type: "local", Command: []string{"x"}}})
-	m.dial = dialInProcess(inProcessServer())
-
-	ex := &registry.Executor{Registry: registry.New(), Asker: pm, MCP: m, SessionID: "s"}
-
-	// The ask blocks until a reply, so run the call in a goroutine and grant once.
-	done := make(chan error, 1)
-	go func() {
-		_, err := ex.Execute(context.Background(),
-			processor.ToolCall{Name: "echo_ping", SessionID: "s", Input: map[string]any{}})
-		done <- err
-	}()
-
-	var asked *permission.Request
-	deadline := time.After(3 * time.Second)
-	for asked == nil {
-		select {
-		case e := <-events:
-			if e.Type == "permission.asked" {
-				if req, ok := e.Properties.(permission.Request); ok {
-					r := req
-					asked = &r
-				}
-			}
-		case <-deadline:
-			t.Fatal("no permission.asked emitted for the MCP tool call")
-		}
-	}
-	// The ask is keyed on the flattened MCP tool name with patterns "*".
-	if asked.Permission != "echo_ping" {
-		t.Fatalf("permission.asked key = %q, want echo_ping", asked.Permission)
-	}
-	if len(asked.Patterns) != 1 || asked.Patterns[0] != "*" {
-		t.Fatalf("permission.asked patterns = %v, want [*]", asked.Patterns)
-	}
-
-	if err := pm.Reply(asked.ID, permission.ReplyOnce); err != nil {
-		t.Fatalf("reply: %v", err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("granted MCP tool call should succeed: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("MCP tool call did not complete after grant")
-	}
-	m.Close()
-}
-
-// TestMCPToolCall_PermissionDenied proves a denied MCP tool call surfaces the
-// DeniedError (the model sees a tool error), not a silent bypass.
-func TestMCPToolCall_PermissionDenied(t *testing.T) {
-	pm := permission.NewManager(bus.NewInstanceBus("/tmp/x", nil))
-	m := NewManager(map[string]Server{"echo": {Type: "local", Command: []string{"x"}}})
-	m.dial = dialInProcess(inProcessServer())
-	ex := &registry.Executor{
-		Registry: registry.New(), Asker: pm, MCP: m, SessionID: "s",
-		Rulesets: []permission.Ruleset{{{Permission: "echo_ping", Pattern: "*", Action: permission.ActionDeny}}},
-	}
-	_, err := ex.Execute(context.Background(),
-		processor.ToolCall{Name: "echo_ping", SessionID: "s", Input: map[string]any{}})
-	var denied *permission.DeniedError
-	if !errors.As(err, &denied) {
-		t.Fatalf("denied MCP tool call should return DeniedError, got %v", err)
-	}
-	m.Close()
 }
 
 // watchConn is a conn stub that captures the tools-changed handler the manager

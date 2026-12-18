@@ -22,6 +22,7 @@ import (
 
 // Resolver selects and configures the provider for a session location.
 type Resolver struct {
+	config       config.V2Loader
 	catalog      catalog.Source
 	oauth        credresolve.Accessor
 	credentials  *credential.Store
@@ -37,6 +38,12 @@ func New(source catalog.Source, oauth credresolve.Accessor) *Resolver {
 // WithCredentials connects the native store before the resolver serves requests.
 func (r *Resolver) WithCredentials(store *credential.Store) *Resolver {
 	r.credentials = store
+	return r
+}
+
+// WithConfigLoader supplies the daemon's V2 configuration before serving requests.
+func (r *Resolver) WithConfigLoader(loader config.V2Loader) *Resolver {
+	r.config = loader
 	return r
 }
 
@@ -56,6 +63,7 @@ type Selection struct {
 	CacheTTL         string
 	RequestScoped    bool
 	Codex            bool
+	WebSocket        bool
 }
 
 // ModelResolveHook may replace the catalog model or variant for one request.
@@ -82,18 +90,29 @@ func (r *Resolver) Resolve(ctx context.Context, directory, chosenAgent, provider
 // ResolveWithModelHook applies the hook before configuring the provider client.
 func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAgent, providerID, modelID, variant string,
 	hook ModelResolveHook) (Selection, error) {
-	cfg, err := config.LoadV2(directory)
+	cfg, err := r.config.Load(directory)
 	if err != nil {
 		return Selection{}, err
 	}
-	agent, agentConfig, err := selectAgent(directory, chosenAgent, cfg)
-	if err != nil {
-		return Selection{}, err
+	return r.resolve(ctx, directory, cfg, chosenAgent, modelRef{providerID, modelID, variant}, hook, false)
+}
+
+func (r *Resolver) resolve(ctx context.Context, directory string, cfg map[string]any, chosenAgent string, ref modelRef,
+	hook ModelResolveHook, stateless bool,
+) (Selection, error) {
+	var agent resource.Agent
+	var agentConfig map[string]any
+	var err error
+	if !stateless {
+		agent, agentConfig, err = SelectAgent(directory, chosenAgent, cfg)
+		if err != nil {
+			return Selection{}, err
+		}
 	}
-	ref := modelRef{providerID, modelID, variant}
-	if (providerID == "") != (modelID == "") {
+	if (ref.provider == "") != (ref.model == "") {
 		return Selection{}, fmt.Errorf("both provider ID and model ID are required")
 	}
+	variant := ref.variant
 	if ref.provider == "" {
 		ref = agentModel(agent, agentConfig)
 		if ref.provider == "" {
@@ -136,9 +155,12 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 		return Selection{}, fmt.Errorf("no model configured for this location")
 	}
 	if !providerEnabled(cfg, ref.provider) {
+		if stateless {
+			return Selection{}, GenerationModelError{Ref: ref.sessionRef(), Capability: "chat"}
+		}
 		return Selection{}, fmt.Errorf("provider %q is disabled", ref.provider)
 	}
-	if boolean(modelConfig["disabled"]) {
+	if !stateless && boolean(modelConfig["disabled"]) {
 		return Selection{}, fmt.Errorf("model %q is disabled for provider %q", ref.model, ref.provider)
 	}
 
@@ -149,7 +171,25 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 	if usingCodex {
 		catalogProvider.Models = codexModels().models
 		if !codexAllows(ref.model, modelConfig) {
+			if stateless {
+				return Selection{}, GenerationModelError{Ref: ref.sessionRef(), Capability: "chat"}
+			}
 			return Selection{}, modelUnavailable(ref)
+		}
+	}
+	if stateless {
+		if pinned, mediaModel := mediaCatalog()[canonical].Models[ref.model]; mediaModel && text(modelConfig["type"]) == "" {
+			return Selection{}, GenerationModelError{Ref: ref.sessionRef(), Type: pinned.Type, Capability: "chat"}
+		}
+		_, known := catalogProvider.Models[ref.model]
+		if modelConfig == nil && !known {
+			return Selection{}, GenerationModelError{Ref: ref.sessionRef(), Capability: "chat"}
+		}
+		if kind := text(modelConfig["type"]); kind != "" && kind != "chat" {
+			if boolean(modelConfig["disabled"]) || (kind != "image" && kind != "video" && kind != "decision") {
+				kind = ""
+			}
+			return Selection{}, GenerationModelError{Ref: ref.sessionRef(), Type: kind, Capability: "chat"}
 		}
 	}
 	original := ref
@@ -202,7 +242,7 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 	}
 	modelMeta = withModelConfig(modelMeta, ref.model, modelConfig)
 	variantConfig := findVariant(modelConfig["variants"], ref.variant)
-	if ref != original && ref.variant != "" && ref.variant != "default" && variantConfig == nil {
+	if (stateless || ref != original) && ref.variant != "" && ref.variant != "default" && variantConfig == nil {
 		return Selection{}, ModelRouteError(fmt.Sprintf("Variant unavailable for %s/%s: %s", ref.provider, ref.model, ref.variant))
 	}
 	request := object(agentConfig["request"])
@@ -218,9 +258,12 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 		return Selection{}, fmt.Errorf("invalid base URL for provider %q", ref.provider)
 	}
 
-	system := resource.SystemInstructions(directory, cfg)
-	if prompt := firstNonempty(text(agentConfig["system"]), text(agentConfig["prompt"]), agent.Prompt); prompt != "" {
-		system = append([]string{prompt}, system...)
+	var system []string
+	if !stateless {
+		system = resource.SystemInstructions(directory, cfg)
+		if prompt := firstNonempty(text(agentConfig["system"]), text(agentConfig["prompt"]), agent.Prompt); prompt != "" {
+			system = append([]string{prompt}, system...)
+		}
 	}
 	body := map[string]any{}
 	var compaction string
@@ -252,6 +295,7 @@ func (r *Resolver) ResolveWithModelHook(ctx context.Context, directory, chosenAg
 		NativeCompaction: compaction == "native",
 		RequestScoped:    hook != nil,
 		Codex:            usingCodex,
+		WebSocket:        usesResponsesSocket(client, ref.provider, entry),
 		CacheTTL: firstNonempty(text(object(object(modelConfig["settings"])["cache"])["ttl"]),
 			text(object(object(entry["settings"])["cache"])["ttl"])),
 	}, nil
@@ -268,7 +312,8 @@ func (r *Resolver) loadCatalog(ctx context.Context) catalog.Catalog {
 	return catalog.Fixture()
 }
 
-func selectAgent(directory, chosen string, cfg map[string]any) (resource.Agent, map[string]any, error) {
+// SelectAgent resolves a native agent and its configured request settings.
+func SelectAgent(directory, chosen string, cfg map[string]any) (resource.Agent, map[string]any, error) {
 	name := firstNonempty(chosen, text(cfg["default_agent"]), "build")
 	entry := AgentSettings(cfg, name)
 	if boolean(entry["disabled"]) || boolean(entry["disable"]) {
@@ -415,7 +460,7 @@ func defaultCatalogModel(cat catalog.Catalog, credentials map[string]bool, provi
 }
 
 func findVariant(raw any, id string) map[string]any {
-	if id == "" {
+	if id == "" || id == "default" {
 		return nil
 	}
 	for _, item := range list(raw) {

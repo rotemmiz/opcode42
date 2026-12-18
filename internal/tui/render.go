@@ -64,7 +64,7 @@ func (m Model) renderSession() string {
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, sidebar)
 }
 
-// buildFooter stacks the pinned bottom chrome: the tasks dock, sub-agent strip,
+// buildFooter stacks the pinned bottom chrome: the sub-agent strip,
 // embedded PTY pane, and composer — bottom-up. Plan 08g folds the old separate
 // statusBarView into the composer (mode line + hint row), matching opencode's
 // prompt stack (prompt/index.tsx) so the session route has no second chrome
@@ -81,9 +81,6 @@ func (m Model) buildFooter(leftW int) string {
 	// opencode hides Prompt when session.parentID is set (visible=false).
 	if m.composerVisible() {
 		footerParts = append(footerParts, m.composerView())
-	}
-	if dock := m.tasksDockView(leftW); dock != "" {
-		footerParts = append([]string{dock}, footerParts...)
 	}
 	if sf := m.subagentFooterView(leftW); sf != "" {
 		footerParts = append([]string{sf}, footerParts...)
@@ -117,28 +114,12 @@ const sessionBottomMargin = 0
 // sessionLayers reads the pre-rendered string directly — no View-time
 // rendering.
 
-// sessionStreamBlocks builds the chat-stream block list for a session: the
-// per-message blocks (user/assistant parts) followed by the in-stream
-// answered-question cards (plan 08e §E4, plan 17 §B6). Plan 17 §B6 drops the
-// pending-question in-stream card — opencode has no pending card
-// (run/tool.ts:827-829 scrollQuestionStart returns ""); the blocking footer
-// panel is the only pending-question affordance. Finalized questions
-// (answered or skipped) are appended as collapsed cards that stay in the
-// history. Shared by renderSession (the pre-resize fallback / test path) and
-// sessionLayers (the v2 canvas path).
+// sessionStreamBlocks renders the messages in a session's chat stream.
 func (m Model) sessionStreamBlocks(sid string) []string {
 	var blocks []string
 	for _, msg := range m.store.messages[sid] {
 		if b := m.renderMessage(msg, m.store.parts[msg.ID]); b != "" {
 			blocks = append(blocks, b)
-		}
-	}
-	// Answered/skipped question cards (plan 08e §E4): collapsed cards that
-	// stay in the history so the question is visible in the conversation
-	// record, not just a transient modal.
-	for _, aq := range m.store.answeredQuestions[sid] {
-		if c := m.answeredQuestionCardView(aq); c != "" {
-			blocks = append(blocks, c)
 		}
 	}
 	return blocks
@@ -623,7 +604,12 @@ func (m Model) composerModeLine(width int) string {
 		}
 	}
 	if !m.sidebarVisible() {
-		left += m.renderNativeBuildBadge(elev)
+		build := m.renderNativeBuildBadge(elev)
+		if width >= 8 && build != "" {
+			build = truncate(build, width-lipgloss.Width(mode))
+			left = truncate(left, width-lipgloss.Width(build))
+		}
+		left += build
 	}
 	if width < 8 {
 		return left

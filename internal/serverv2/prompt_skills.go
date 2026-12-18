@@ -19,28 +19,15 @@ func (routes *configRoutes) preparePromptSkills(ctx context.Context, directory s
 	if err != nil {
 		return invalidPromptField("skills", "Unable to load skills")
 	}
-	snapshot := catalog.snapshot
 	seen := make(map[string]bool, len(requested))
 	for _, entry := range requested {
 		item := entry.(map[string]any)
 		reference := item["id"].(string)
-		skill, found := snapshot.skill(reference)
-		remote := snapshot.mcp[reference]
-		if !found && catalog.mcpEnabled {
-			var invalid *promptFieldError
-			remote, invalid = routes.resolvePromptSkillURI(ctx, directory, reference, catalog.allows)
-			if invalid != nil {
-				return invalid
-			}
-			if remote.ID != "" && !snapshot.hasMCPSkill(remote) {
-				routes.refreshSkillSnapshot(directory)
-				snapshot = catalog.scope.skills.Load()
-			}
-			if remote.ID != "" && snapshot.hasMCPSkill(remote) {
-				skill, found = snapshot.skill(remote.ID)
-			}
+		skill, invalid := routes.resolveSessionSkill(ctx, directory, &catalog, reference)
+		if invalid != nil {
+			return invalid
 		}
-		if !found || !catalog.allows(skill.ID) {
+		if skill.ID == "" {
 			return invalidPromptField("skills", "Skill not found: "+reference)
 		}
 		id := skill.ID
@@ -50,22 +37,18 @@ func (routes *configRoutes) preparePromptSkills(ctx context.Context, directory s
 			continue
 		}
 		seen[id] = true
-		content, invalid := routes.skillInstructions(ctx, directory, skill, remote)
+		text, invalid := routes.sessionSkillText(ctx, directory, skill)
 		if invalid != nil {
 			return invalid
 		}
-		skill.Content = content
-		var files []string
-		if remote.ID != "" {
-			for _, file := range remote.Files() {
-				if file != "SKILL.md" {
-					files = append(files, "skill://"+id+"/"+file)
-				}
-			}
-		}
-		item["text"] = promptSkillText(ctx, skill, files)
+		item["text"] = text
 	}
 	return nil
+}
+
+type resolvedSessionSkill struct {
+	resource.V2Skill
+	remote mcp.Skill
 }
 
 type sessionSkillCatalog struct {
@@ -91,6 +74,48 @@ func (routes *configRoutes) sessionSkills(ctx context.Context, directory string)
 	documents := config.EntryDocuments(*scope.entries.Load())
 	permission, err := loadPermissionConfig(documents)
 	return sessionSkillCatalog{scope, snapshot, permission.policies, mcpSkillFlag(documents)}, err
+}
+
+func (routes *configRoutes) resolveSessionSkill(ctx context.Context, directory string, catalog *sessionSkillCatalog, reference string) (resolvedSessionSkill, *promptFieldError) {
+	skill, found := catalog.snapshot.skill(reference)
+	remote := catalog.snapshot.mcp[reference]
+	if !found && catalog.mcpEnabled {
+		var invalid *promptFieldError
+		remote, invalid = routes.resolvePromptSkillURI(ctx, directory, reference, catalog.allows)
+		if invalid != nil {
+			return resolvedSessionSkill{}, invalid
+		}
+		if remote.ID != "" {
+			if !catalog.snapshot.hasMCPSkill(remote) {
+				routes.refreshSkillSnapshot(directory)
+				catalog.snapshot = catalog.scope.skills.Load()
+			}
+			if catalog.snapshot.hasMCPSkill(remote) {
+				skill, found = catalog.snapshot.skill(remote.ID)
+			}
+		}
+	}
+	if !found || !catalog.allows(skill.ID) {
+		return resolvedSessionSkill{}, nil
+	}
+	return resolvedSessionSkill{skill, remote}, nil
+}
+
+func (routes *configRoutes) sessionSkillText(ctx context.Context, directory string, skill resolvedSessionSkill) (string, *promptFieldError) {
+	content, invalid := routes.skillInstructions(ctx, directory, skill.V2Skill, skill.remote)
+	if invalid != nil {
+		return "", invalid
+	}
+	skill.Content = content
+	var files []string
+	if skill.remote.ID != "" {
+		for _, file := range skill.remote.Files() {
+			if file != "SKILL.md" {
+				files = append(files, "skill://"+skill.ID+"/"+file)
+			}
+		}
+	}
+	return promptSkillText(ctx, skill.V2Skill, files), nil
 }
 
 func (routes *configRoutes) skillInstructions(ctx context.Context, directory string, skill resource.V2Skill, remote mcp.Skill) (string, *promptFieldError) {
@@ -179,10 +204,8 @@ func (routes *configRoutes) promptSkillSnapshot(ctx context.Context, directory s
 }
 
 func promptSkillText(ctx context.Context, skill resource.V2Skill, files []string) string {
-	directory := filepath.Dir(skill.Path)
-	if strings.HasPrefix(skill.Path, "skill://") {
-		directory = "skill://" + skill.ID
-	} else if filepath.Base(skill.Path) == "SKILL.md" {
+	directory := promptSkillDirectory(skill)
+	if !strings.HasPrefix(skill.Path, "skill://") && filepath.Base(skill.Path) == "SKILL.md" {
 		files = promptSkillFiles(ctx, directory)
 	}
 	lines := []string{
@@ -196,6 +219,13 @@ func promptSkillText(ctx context.Context, skill resource.V2Skill, files []string
 		lines = append(lines, "<file>"+file+"</file>")
 	}
 	return strings.Join(append(lines, "</skill_files>", "</skill_content>"), "\n")
+}
+
+func promptSkillDirectory(skill resource.V2Skill) string {
+	if strings.HasPrefix(skill.Path, "skill://") {
+		return "skill://" + skill.ID
+	}
+	return filepath.Dir(skill.Path)
 }
 
 func promptSkillFiles(ctx context.Context, directory string) []string {

@@ -20,7 +20,7 @@ func nativeScrollModel(t *testing.T) Model {
 	m.nativeStream = &openv2.EventStream{}
 
 	items := make([]wireWithParts, 0, 24)
-	for i := 1; i <= 24; i++ {
+	for i := 24; i >= 1; i-- {
 		items = append(items, nativeScrollMessage(m.cfg.SessionID, i, fmt.Sprintf("Stored transcript row %02d", i)))
 	}
 	m, _ = step(t, m, nativeHistoryMsg{client: m.native, session: m.cfg.SessionID, items: items})

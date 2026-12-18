@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the V2 job API and event stream for live shell tools."""
+"""Compare V2 shell jobs and child completion notices with stock OpenCode."""
 
 import argparse
 from contextlib import ExitStack
@@ -20,7 +20,8 @@ from released_process_fixture import isolated_environment
 from v2_bootstrap_fixture import PASSWORD, prepare, server
 from v2_daemon import select_daemon
 from v2_event_bootstrap_fixture import Stream
-from v2_instruction_fixture import BACKGROUND_TOOL_OUTPUT, BACKGROUND_TOOL_PROMPT, background_tool_command, provider
+from v2_subagent_job_fixture import exercise_model_subagent
+from v2_instruction_fixture import BACKGROUND_TOOL_OUTPUT, BACKGROUND_TOOL_PROMPT, background_tool_command, message_text, provider
 
 
 JOB = "/api/experimental/job"
@@ -187,6 +188,95 @@ def exercise(daemon, state, report):
             listed("empty-after", [])
 
 
+def exercise_subagent_reports(daemon, state, observations):
+    env = isolated_environment(state)
+    workspace, *_ = prepare(state, env)
+    parent, child = "ses_report_parent", "ses_report_child"
+    description = "Scoped review"
+    held, release, summary, finish_summary = (Event() for _ in range(4))
+
+    def call(method, route, status, data=None):
+        reply = probe(port, method, route, "opencode", data, password=PASSWORD)
+        require(reply["status"] == status, f"{method} {route}: expected {status}, got {reply!r}")
+        return reply.get("body")
+
+    def wait(sid):
+        call("POST", f"/api/experimental/session/{sid}/wait", 204)
+
+    def reports(path):
+        rows = call("GET", path, 200)["data"]
+        return [row for row in rows if (row.get("payload") or row).get("metadata", {}).get("source") == "subagent"]
+
+    def prompt(sid, text):
+        call("POST", f"/api/session/{sid}/prompt", 200, {"text": text})
+
+    def report_view(row, status, body):
+        expected = {
+            "description": description,
+            "metadata": {"source": "subagent", "childID": child, "agent": "explore", "state": status},
+            "text": (f'<background-result kind="subagent" sessionID="{child}" state="{status}"'
+                     f' description="{description}">\n{body}\n</background-result>'),
+        }
+        got = {key: row.get(key) for key in expected}
+        require(got == expected, f"unexpected {status} child report {got!r}")
+        return got
+
+    history = f"/api/session/{parent}/message?order=asc"
+    pending = f"/api/session/{parent}/inbox"
+    with provider(held, release, summary, finish_summary) as (config, seen, _):
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
+        with server(daemon, state, workspace, env) as (port, _, _):
+            model = {"providerID": "fixture", "id": "scripted"}
+            call("POST", "/api/session", 200, {"id": parent, "title": "Parent", "agent": "build", "model": model})
+            call("POST", "/api/session", 200, {
+                "id": child, "parentID": parent, "title": description, "agent": "explore", "model": model,
+            })
+
+            for count, (text, status, body) in enumerate((
+                ("First direct child turn.", "completed", "Fixture response."),
+                ("Hold before compaction.", "cancelled", "Subagent cancelled"),
+                ("Reject this generation.", "error", "Fixture rejected"),
+                ("Follow up on the direct child.", "completed", "Fixture response."),
+            ), start=1):
+                prompt(child, text)
+                if status == "cancelled":
+                    require(held.wait(8), "child provider did not begin its held request")
+                    require(call("GET", JOB + "?kind=subagent", 200)["data"] == [],
+                            "direct child execution became a background job")
+                    call("POST", f"{JOB}/{child}/cancel", 204)
+                    result = call("POST", f"/api/session/{child}/interrupt", 200)
+                    require(result["interrupted"], "job cancel stopped a directly prompted child")
+                    release.set()
+                wait(child)
+                until(lambda: len(reports(history)) == count, f"parent to get child report {count}")
+                wait(parent)
+                settled = reports(history)
+                require(len(settled) == len({row["id"] for row in settled}) == count, "duplicate child report")
+                view = report_view(settled[-1], status, body)
+                require(any(view["text"] == message_text(req["messages"][-1]) for req in seen if req.get("messages")),
+                        "parent was not resumed with the child report")
+                observations[f"subagent-report-{count}"] = view
+
+            first = reports(history)[0]["id"]
+            call("POST", f"/api/session/{parent}/revert/stage", 200, {"messageID": first, "files": False})
+            prompt(child, "Report to a parent with a staged revert.")
+            wait(child)
+            queued = until(lambda: reports(pending), "parked parent report")
+            require(len(queued) == 1 and len(reports(history)) == 4, "report woke a parent with a staged revert")
+            parked_id = queued[0]["id"]
+            observations["subagent-parked-report"] = report_view(queued[0]["payload"], "completed", "Fixture response.")
+
+        with server(daemon, state, workspace, env) as (port, _, _):
+            require([item["id"] for item in reports(pending)] == [parked_id] and len(reports(history)) == 4,
+                    "restart lost, replayed, or woke the parked report")
+            call("DELETE", f"/api/session/{parent}/revert", 204)
+            prompt(parent, "Pick up waiting reports.")
+            wait(parent)
+            delivered = [item for item in reports(history) if item["id"] == parked_id]
+            require(len(delivered) == 1 and not reports(pending), "parked report did not deliver exactly once")
+            observations["subagent-parked-report-after-restart"] = report_view(delivered[0], "completed", "Fixture response.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oracle", type=Path, required=True)
@@ -202,6 +292,8 @@ def main():
             report[label] = daemon.evidence()
             try:
                 exercise(daemon, root / label, report[label])
+                exercise_subagent_reports(daemon, root / (label + "-subagent"), report[label]["observations"])
+                exercise_model_subagent(daemon, root / (label + "-model-subagent"), report[label]["observations"])
             except (OSError, RuntimeError, ValueError, KeyError) as error:
                 failures.append(f"{label}: {error}")
     if not failures:
@@ -212,7 +304,7 @@ def main():
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(f"V2 jobs matched stock for {len(left)} shell observations. Evidence: {args.output}")
+    print(f"V2 jobs matched stock for {len(left)} shell and subagent observations. Evidence: {args.output}")
     return 0
 
 

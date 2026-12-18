@@ -16,6 +16,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	whatwgurl "github.com/nlnwa/whatwg-url/url"
@@ -199,8 +201,27 @@ func runLocationGit(ctx context.Context, directory string, arguments ...string) 
 	return string(output), err
 }
 
+var developerGit = sync.OnceValue(func() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "/usr/bin/xcrun", "--find", "git").Output()
+	path := strings.TrimSuffix(string(output), "\n")
+	if err != nil || !filepath.IsAbs(path) {
+		return ""
+	}
+	return path
+})
+
 func locationGitCommand(ctx context.Context, directory string, arguments ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", arguments...)
+	if runtime.GOOS == "darwin" && cmd.Path == "/usr/bin/git" {
+		// Resolve Apple's developer-tools launcher once. Git selected by PATH still wins.
+		if path := developerGit(); path != "" {
+			if selected, err := exec.LookPath(path); err == nil {
+				cmd.Path = selected
+			}
+		}
+	}
 	cmd.Dir = directory
 	// History lookup uses local objects even in a partial clone. An empty allowlist
 	// also blocks transport helpers on Git versions without GIT_NO_LAZY_FETCH.

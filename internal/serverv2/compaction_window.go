@@ -212,21 +212,30 @@ func compactionMessageTokens(messages []llm.ModelMessage) int {
 			case llm.ContentText, llm.ContentReasoning:
 				size += compactionTokens(part.Text)
 			case llm.ContentFile:
-				switch {
-				case strings.HasPrefix(strings.ToLower(part.MediaType), "image/"):
-					size += 1500
-				case strings.EqualFold(part.MediaType, "application/pdf"):
-					size += 2000
-				}
+				size += compactionMediaTokens(part.MediaType)
 			case llm.ContentToolCall:
 				input, _ := json.Marshal(part.Input)
 				size += compactionTokens(part.ToolName + string(input))
 			case llm.ContentToolResult:
 				size += compactionTokens(part.Output)
+				for _, file := range part.ToolFiles {
+					size += compactionMediaTokens(file.MediaType)
+				}
 			}
 		}
 	}
 	return size
+}
+
+func compactionMediaTokens(mime string) int {
+	switch {
+	case strings.HasPrefix(strings.ToLower(mime), "image/"):
+		return 1500
+	case strings.EqualFold(mime, "application/pdf"):
+		return 2000
+	default:
+		return 0
+	}
 }
 
 func automaticCompactionEnabled(selected v2provider.Selection) bool {
