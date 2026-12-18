@@ -189,7 +189,7 @@ func TestCatalogDiscoveryRollsBackOnCheckoutFailure(t *testing.T) {
 	found := Discovered{ID: "git", Directory: dir, Canonical: dir, VCS: "git"}
 	execSQL(t, db.DB, `CREATE TRIGGER fail_checkout BEFORE INSERT ON project_checkout
 		BEGIN SELECT RAISE(ABORT, 'failed to record checkout'); END`)
-	if err := catalog.Discover(t.Context(), found); err == nil {
+	if _, err := catalog.Discover(t.Context(), found); err == nil {
 		t.Fatal("discovery succeeded despite checkout failure")
 	}
 	var count int
@@ -225,7 +225,7 @@ func execSQL(t *testing.T, db *sql.DB, query string) {
 
 func discover(t *testing.T, catalog *Catalog, found Discovered) {
 	t.Helper()
-	if err := catalog.Discover(t.Context(), found); err != nil {
+	if _, err := catalog.Discover(t.Context(), found); err != nil {
 		t.Fatal(err)
 	}
 }

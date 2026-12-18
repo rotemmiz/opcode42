@@ -1,5 +1,7 @@
 package llm
 
+import "time"
+
 // EventType is the discriminator for a streamed Event. The taxonomy mirrors
 // @opencode-ai/llm's Event (plan 02 §Provider Abstraction) so the processor
 // (M4) consumes one provider-neutral event stream regardless of the underlying
@@ -60,12 +62,15 @@ type Event struct {
 	Delta string `json:"delta,omitempty"`
 
 	// step-finish
-	Reason string      `json:"reason,omitempty"`
-	Usage  *TokenUsage `json:"usage,omitempty"`
+	Reason    string      `json:"reason,omitempty"`
+	RawReason string      `json:"rawReason,omitempty"`
+	Usage     *TokenUsage `json:"usage,omitempty"`
 
 	// provider-error
-	StatusCode int    `json:"statusCode,omitempty"`
-	Message    string `json:"message,omitempty"`
+	StatusCode int           `json:"statusCode,omitempty"`
+	RetryAfter time.Duration `json:"-"`
+	NoRetry    bool          `json:"-"`
+	Message    string        `json:"message,omitempty"`
 
 	// Provider-specific passthrough (e.g. Anthropic reasoning signature).
 	ProviderMetadata map[string]any `json:"providerMetadata,omitempty"`

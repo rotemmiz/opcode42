@@ -11,13 +11,14 @@ import socket
 import threading
 from urllib.parse import urlsplit
 
-from model_pair_provider import COMPLETIONS, MAX_BODY_BYTES, MAX_REQUESTS, append_record
-from model_provider_usage import response_record
+from model_pair_provider import COMPLETIONS, MAX_BODY_BYTES, MAX_REQUESTS, append_record, same_json
+from model_provider_usage import parse_json, response_record
 
 
 CHUNK_SIZE = 65536
 MEDIA_JSON = "application/json"
 RECORDER_TIMEOUT = 15
+MAX_RECORDER_TIMEOUT = 120
 
 
 @dataclass
@@ -67,17 +68,23 @@ def loopback_port(upstream_url):
     return port
 
 
+def request_options(request):
+    if not isinstance(request, dict):
+        raise ValueError("provider request must be an object")
+    return {key: value for key, value in request.items() if key not in ("messages", "tools")}
+
+
 @contextmanager
 def recording_provider(upstream_url, evidence_dir, access_key, *, upstream_key=None,
                        max_requests=MAX_REQUESTS, max_response_bytes=MAX_BODY_BYTES, timeout=RECORDER_TIMEOUT,
-                       reserve=None):
+                       reserve=None, required_options=None):
     """Forward to one fixed loopback origin and save independent upstream receipts."""
     port = loopback_port(upstream_url)
     for key in (access_key,) if upstream_key is None else (access_key, upstream_key):
         if not key or any(not 33 <= ord(char) <= 126 for char in key):
             raise ValueError("invalid recorder capability or upstream credential")
     if (not 0 < max_requests <= MAX_REQUESTS or not 0 < max_response_bytes <= MAX_BODY_BYTES
-            or not 0 < timeout <= 120):
+            or not 0 < timeout <= MAX_RECORDER_TIMEOUT):
         raise ValueError("invalid recorder limits")
 
     evidence_dir = Path(evidence_dir)
@@ -151,7 +158,11 @@ def recording_provider(upstream_url, evidence_dir, access_key, *, upstream_key=N
                 return
             try:
                 body = self.read_request()
-            except (OSError, ValueError):
+                if required_options is not None:
+                    options = request_options(parse_json(body))
+                    if not same_json(options, required_options):
+                        raise ValueError("provider options differ from the frozen local model limits")
+            except (OSError, ValueError, RecursionError):
                 self.reject(400)
                 return
             index = trace.round_trips + 1

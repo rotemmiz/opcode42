@@ -50,23 +50,29 @@ class _RestartModel:
         self.blocked = threading.Event()
         self._released = threading.Event()
         self._lock = threading.Lock()
-        self._calls = []
+        self._requests = []
         self._blocked_prompt = blocked_prompt
         self._claimed = False
+        self._complete = False
 
     def calls(self):
         """Snapshot the last user text of each request in observed order."""
-        with self._lock:
-            return list(self._calls)
+        return [_last_user_text(request) for request in self.requests()]
 
-    def release(self):
-        """Drop the held response without forwarding any more frames."""
+    def requests(self):
+        """Snapshot the provider requests in observed order."""
+        with self._lock:
+            return list(self._requests)
+
+    def release(self, *, complete=False):
+        """Release the held response, optionally forwarding its remaining frames."""
+        self._complete = complete
         self._released.set()
 
-    def _observe(self, prompt):
+    def _observe(self, request):
         with self._lock:
-            self._calls.append(prompt)
-            if prompt == self._blocked_prompt and not self._claimed:
+            self._requests.append(request)
+            if not self._claimed and _last_user_text(request) == self._blocked_prompt:
                 self._claimed = True
                 return True
             return False
@@ -74,6 +80,7 @@ class _RestartModel:
     def _hold(self):
         self.blocked.set()
         self._released.wait()
+        return self._complete
 
 
 @contextmanager
@@ -81,7 +88,7 @@ def restart_model(state, log, blocked_prompt):
     """Proxy the scripted model and hold only the first call with this exact prompt.
 
     All requests are recorded, including repeated calls with the same prompt.
-    Cleanup and release both close the held response without a completion frame.
+    Cleanup and default release close the held response without a completion frame.
     """
     if not isinstance(blocked_prompt, str) or not blocked_prompt:
         raise ValueError("The blocked prompt must be a nonempty string")
@@ -110,7 +117,7 @@ def restart_model(state, log, blocked_prompt):
                     body = self.rfile.read(size)
                     if len(body) != size:
                         raise ValueError("Incomplete request body")
-                    hold = model._observe(_last_user_text(json.loads(body)))
+                    hold = model._observe(json.loads(body))
                 except (ValueError, AttributeError, TypeError):
                     self.send_error(400, "Invalid chat completion request")
                     return
@@ -133,17 +140,12 @@ def restart_model(state, log, blocked_prompt):
                         self.send_header("Content-Type", response.headers.get_content_type())
                         self.send_header("Connection", "close")
                         self.end_headers()
-                        if hold and response.headers.get_content_type() == "text/event-stream":
-                            if self._forward_first_text(response):
-                                # The Go provider may already have sent further frames upstream.
-                                # Drop that connection and keep only the downstream response open.
-                                response.close()
-                                connection.close()
-                                model._hold()
-                        else:
-                            while chunk := response.read1(65536):
-                                self.wfile.write(chunk)
-                                self.wfile.flush()
+                        if hold and response.headers.get_content_type() == "text/event-stream" and \
+                                self._forward_first_text(response) and not model._hold():
+                            return
+                        while chunk := response.read1(65536):
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
                 except (OSError, HTTPException):
                     # The daemon may disconnect any active provider request when killed.
                     pass

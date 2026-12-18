@@ -64,8 +64,8 @@ func TestParseConfig_OAuthField(t *testing.T) {
 	got := ParseConfig(map[string]any{"mcp": map[string]any{
 		"off": map[string]any{"type": "remote", "url": "https://a", "oauth": false},
 		"obj": map[string]any{"type": "remote", "url": "https://b", "oauth": map[string]any{
-			"clientId": "cid", "clientSecret": "sec", "scope": "read write",
-			"callbackPort": float64(12345), "redirectUri": "https://cb",
+			"clientId": "cid", "client_secret": "sec", "scope": "read write",
+			"callback_port": float64(12345), "redirect_uri": "https://cb",
 		}},
 		"auto": map[string]any{"type": "remote", "url": "https://c"},
 	}})

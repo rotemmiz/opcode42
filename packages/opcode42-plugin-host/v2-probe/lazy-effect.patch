@@ -1,0 +1,78 @@
+--- a/node_modules/@opencode/plugin/dist/host.js
++++ b/node_modules/@opencode/plugin/dist/host.js
+@@ -1,7 +1,6 @@
+ export * as Host from "./host.js";
+ import { existsSync, readFileSync } from "node:fs";
+ import path from "node:path";
+-import { Option, Schema } from "effect";
+ import { importModule, resolveModule } from "@opencode/util/runtime-import";
+ export function resolve(input) {
+     // A local directory whose package.json names the package and maps `exports` resolves through them, like the
+@@ -53,13 +52,17 @@
+     const name = packageManifest(target.directory)?.name;
+     return typeof name === "string" && name ? name : path.basename(target.directory);
+ }
+-// The fields resolution reads from a local directory's package.json.
+-const Manifest = Schema.fromJsonString(Schema.Struct({ name: Schema.optional(Schema.Unknown), exports: Schema.optional(Schema.Unknown) }));
+ // A package.json that is not a JSON object counts as missing, so one broken plugin directory never stops the rest
+ // from resolving: it falls back to the conventional root file names.
+ function packageManifest(directory) {
+     const file = path.join(directory, "package.json");
+     if (!existsSync(file))
+         return undefined;
+-    return Option.getOrUndefined(Schema.decodeUnknownOption(Manifest)(readFileSync(file, "utf8")));
++    const encoded = readFileSync(file, "utf8");
++    try {
++        const result = JSON.parse(encoded);
++        return result && typeof result === "object" && !Array.isArray(result) ? result : undefined;
++    } catch {
++        return undefined;
++    }
+ }
+--- a/node_modules/@opencode/plugin/dist/runtime.js
++++ b/node_modules/@opencode/plugin/dist/runtime.js
+@@ -1,4 +1,5 @@
+-import { loadRuntimeModules, resolveHostPackageRoots } from "./runtime-modules.js";
++import { pathToFileURL } from "node:url";
++import { discoverPluginRuntimeSpecifiers, loadRuntimeModules, resolveHostPackageRoots } from "./runtime-modules.js";
+ const foreignPkgSuffix = String.raw `(?:node_modules[/\\](@opencode[/\\]plugin|effect)|(@opencode[/\\]plugin|effect)@[^/\\]+@@@\d+)`;
+ const foreignPkgPattern = new RegExp(String.raw `^(.*[/\\]${foreignPkgSuffix})[/\\](.+)$`);
+ let installed;
+@@ -10,12 +11,21 @@
+         return {};
+     if (installed)
+         return installed;
+-    const modules = loadRuntimeModules();
++    const entries = discoverPluginRuntimeSpecifiers();
++    const modules = loadRuntimeModules(entries);
+     installed = modules;
+     Bun.plugin({
+         name: "opencode-plugin-runtime",
+         setup(build) {
+             for (const [specifier, load] of Object.entries(modules)) {
++                // Let Bun link Effect in its own module graph, including cold require() calls.
++                if (specifier === "effect" || specifier.startsWith("effect/")) {
++                    build.module(specifier, () => ({
++                        contents: `export * from ${JSON.stringify(pathToFileURL(entries.get(specifier)).href)};`,
++                        loader: "js",
++                    }));
++                    continue;
++                }
+                 build.module(specifier, () => {
+                     const exports = load();
+                     return exports instanceof Promise
+--- a/node_modules/@opencode/plugin/dist/runtime-modules.js
++++ b/node_modules/@opencode/plugin/dist/runtime-modules.js
+@@ -8,11 +8,7 @@
+         return [dir, findNodeModulesDir(pkgName, from, dir)];
+     });
+ }
+-export function loadRuntimeModules() {
+-    const entries = discoverPluginRuntimeSpecifiers();
+-    const effectEntry = entries.get("effect");
+-    if (effectEntry)
+-        require(effectEntry);
++export function loadRuntimeModules(entries = discoverPluginRuntimeSpecifiers()) {
+     return Object.fromEntries([...entries.entries()].map(([specifier, resolved]) => [specifier, createLoader(resolved)]));
+ }
+ export function discoverPluginRuntimeSpecifiers(from = import.meta.dir, packages = runtimePackages) {

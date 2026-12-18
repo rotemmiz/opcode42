@@ -72,6 +72,15 @@ type Tokens struct {
 	Cache     Cache   `json:"cache"`
 }
 
+// Add accumulates usage from another completed model request.
+func (tokens *Tokens) Add(other Tokens) {
+	tokens.Input += other.Input
+	tokens.Output += other.Output
+	tokens.Reasoning += other.Reasoning
+	tokens.Cache.Read += other.Cache.Read
+	tokens.Cache.Write += other.Cache.Write
+}
+
 // Cache holds prompt-cache token counters.
 type Cache struct {
 	Read  float64 `json:"read"`

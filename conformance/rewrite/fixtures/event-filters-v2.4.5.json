@@ -135,6 +135,48 @@
       ]
     },
     {
+      "name": "duplicates",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=session.created&types=session.deleted&types=session.created",
+      "status": 200,
+      "media_type": "text/event-stream",
+      "first_event": "server.connected",
+      "final_marker": {
+        "type": "session.deleted",
+        "sessionID": "ses_fixture_v2_wire_type_filter_end"
+      },
+      "events": [
+        {
+          "type": "session.created",
+          "sequence": 0
+        },
+        {
+          "type": "session.deleted",
+          "sequence": 2
+        }
+      ]
+    },
+    {
+      "name": "rpc-prefix",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=rpc.&types=session.deleted",
+      "status": 200,
+      "media_type": "text/event-stream",
+      "first_event": "server.connected",
+      "final_marker": {
+        "type": "session.deleted",
+        "sessionID": "ses_fixture_v2_wire_type_filter_end"
+      },
+      "events": [
+        {
+          "type": "session.deleted",
+          "sequence": 2
+        }
+      ]
+    },
+    {
       "name": "comma",
       "operation_id": "event.subscribe",
       "method": "GET",
@@ -143,6 +185,7 @@
       "media_type": "application/json",
       "error": {
         "_tag": "InvalidRequestError",
+        "message": "Expected \"location.shutdown\" | \"models-dev.refreshed\" | \"credential.updated\" | \"credential.switched\" | \"integration.updated\" | \"provider.updated\" | \"model.updated\" | \"agent.updated\" | \"session.created\" | \"session.agent.selected\" | \"session.model.selected\" | \"session.moved\" | \"session.renamed\" | \"session.metadata.updated\" | \"session.permissions\" | \"session.viewed\" | \"session.archived\" | \"session.unarchived\" | \"session.usage.updated\" | \"session.deleted\" | \"session.forked\" | \"session.inbox.delivered\" | \"session.inbox.enqueued\" | \"session.inbox.cancelled\" | \"session.inbox.delivery.changed\" | \"session.execution.started\" | \"session.execution.succeeded\" | \"session.execution.failed\" | \"session.execution.interrupted\" | \"session.instructions.updated\" | \"session.synthetic\" | \"session.skill.activated\" | \"session.shell.started\" | \"session.shell.ended\" | \"session.step.started\" | \"session.step.first-token\" | \"session.step.streamed\" | \"session.step.ended\" | \"session.step.failed\" | \"session.text.started\" | \"session.text.delta... (4015 more chars)",
         "kind": "Query"
       }
     },
@@ -155,6 +198,7 @@
       "media_type": "application/json",
       "error": {
         "_tag": "InvalidRequestError",
+        "message": "Expected \"location.shutdown\" | \"models-dev.refreshed\" | \"credential.updated\" | \"credential.switched\" | \"integration.updated\" | \"provider.updated\" | \"model.updated\" | \"agent.updated\" | \"session.created\" | \"session.agent.selected\" | \"session.model.selected\" | \"session.moved\" | \"session.renamed\" | \"session.metadata.updated\" | \"session.permissions\" | \"session.viewed\" | \"session.archived\" | \"session.unarchived\" | \"session.usage.updated\" | \"session.deleted\" | \"session.forked\" | \"session.inbox.delivered\" | \"session.inbox.enqueued\" | \"session.inbox.cancelled\" | \"session.inbox.delivery.changed\" | \"session.execution.started\" | \"session.execution.succeeded\" | \"session.execution.failed\" | \"session.execution.interrupted\" | \"session.instructions.updated\" | \"session.synthetic\" | \"session.skill.activated\" | \"session.shell.started\" | \"session.shell.ended\" | \"session.step.started\" | \"session.step.first-token\" | \"session.step.streamed\" | \"session.step.ended\" | \"session.step.failed\" | \"session.text.started\" | \"session.text.delta... (4015 more chars)",
         "kind": "Query"
       }
     },
@@ -167,6 +211,7 @@
       "media_type": "application/json",
       "error": {
         "_tag": "InvalidRequestError",
+        "message": "Expected \"location.shutdown\" | \"models-dev.refreshed\" | \"credential.updated\" | \"credential.switched\" | \"integration.updated\" | \"provider.updated\" | \"model.updated\" | \"agent.updated\" | \"session.created\" | \"session.agent.selected\" | \"session.model.selected\" | \"session.moved\" | \"session.renamed\" | \"session.metadata.updated\" | \"session.permissions\" | \"session.viewed\" | \"session.archived\" | \"session.unarchived\" | \"session.usage.updated\" | \"session.deleted\" | \"session.forked\" | \"session.inbox.delivered\" | \"session.inbox.enqueued\" | \"session.inbox.cancelled\" | \"session.inbox.delivery.changed\" | \"session.execution.started\" | \"session.execution.succeeded\" | \"session.execution.failed\" | \"session.execution.interrupted\" | \"session.instructions.updated\" | \"session.synthetic\" | \"session.skill.activated\" | \"session.shell.started\" | \"session.shell.ended\" | \"session.step.started\" | \"session.step.first-token\" | \"session.step.streamed\" | \"session.step.ended\" | \"session.step.failed\" | \"session.text.started\" | \"session.text.delta... (4015 more chars)",
         "kind": "Query"
       }
     },
@@ -179,6 +224,33 @@
       "media_type": "application/json",
       "error": {
         "_tag": "InvalidRequestError",
+        "message": "Expected \"location.shutdown\" | \"models-dev.refreshed\" | \"credential.updated\" | \"credential.switched\" | \"integration.updated\" | \"provider.updated\" | \"model.updated\" | \"agent.updated\" | \"session.created\" | \"session.agent.selected\" | \"session.model.selected\" | \"session.moved\" | \"session.renamed\" | \"session.metadata.updated\" | \"session.permissions\" | \"session.viewed\" | \"session.archived\" | \"session.unarchived\" | \"session.usage.updated\" | \"session.deleted\" | \"session.forked\" | \"session.inbox.delivered\" | \"session.inbox.enqueued\" | \"session.inbox.cancelled\" | \"session.inbox.delivery.changed\" | \"session.execution.started\" | \"session.execution.succeeded\" | \"session.execution.failed\" | \"session.execution.interrupted\" | \"session.instructions.updated\" | \"session.synthetic\" | \"session.skill.activated\" | \"session.shell.started\" | \"session.shell.ended\" | \"session.step.started\" | \"session.step.first-token\" | \"session.step.streamed\" | \"session.step.ended\" | \"session.step.failed\" | \"session.text.started\" | \"session.text.delta... (1498 more chars)",
+        "kind": "Query"
+      }
+    },
+    {
+      "name": "mixed-two-digit-index",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=session.created&types=session.created&types=session.created&types=session.created&types=session.created&types=session.created&types=session.created&types=session.created&types=session.created&types=session.created&types=no.such.fixture.event",
+      "status": 400,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "InvalidRequestError",
+        "message": "Expected \"location.shutdown\" | \"models-dev.refreshed\" | \"credential.updated\" | \"credential.switched\" | \"integration.updated\" | \"provider.updated\" | \"model.updated\" | \"agent.updated\" | \"session.created\" | \"session.agent.selected\" | \"session.model.selected\" | \"session.moved\" | \"session.renamed\" | \"session.metadata.updated\" | \"session.permissions\" | \"session.viewed\" | \"session.archived\" | \"session.unarchived\" | \"session.usage.updated\" | \"session.deleted\" | \"session.forked\" | \"session.inbox.delivered\" | \"session.inbox.enqueued\" | \"session.inbox.cancelled\" | \"session.inbox.delivery.changed\" | \"session.execution.started\" | \"session.execution.succeeded\" | \"session.execution.failed\" | \"session.execution.interrupted\" | \"session.instructions.updated\" | \"session.synthetic\" | \"session.skill.activated\" | \"session.shell.started\" | \"session.shell.ended\" | \"session.step.started\" | \"session.step.first-token\" | \"session.step.streamed\" | \"session.step.ended\" | \"session.step.failed\" | \"session.text.started\" | \"session.text.delta... (1500 more chars)",
+        "kind": "Query"
+      }
+    },
+    {
+      "name": "first-invalid-index",
+      "operation_id": "event.subscribe",
+      "method": "GET",
+      "path": "/api/event?types=no.such.fixture.event&types=session.created&types=session.created&types=session.created&types=session.created&types=session.created&types=session.created&types=session.created&types=session.created&types=session.created&types=session.missing",
+      "status": 400,
+      "media_type": "application/json",
+      "error": {
+        "_tag": "InvalidRequestError",
+        "message": "Expected \"location.shutdown\" | \"models-dev.refreshed\" | \"credential.updated\" | \"credential.switched\" | \"integration.updated\" | \"provider.updated\" | \"model.updated\" | \"agent.updated\" | \"session.created\" | \"session.agent.selected\" | \"session.model.selected\" | \"session.moved\" | \"session.renamed\" | \"session.metadata.updated\" | \"session.permissions\" | \"session.viewed\" | \"session.archived\" | \"session.unarchived\" | \"session.usage.updated\" | \"session.deleted\" | \"session.forked\" | \"session.inbox.delivered\" | \"session.inbox.enqueued\" | \"session.inbox.cancelled\" | \"session.inbox.delivery.changed\" | \"session.execution.started\" | \"session.execution.succeeded\" | \"session.execution.failed\" | \"session.execution.interrupted\" | \"session.instructions.updated\" | \"session.synthetic\" | \"session.skill.activated\" | \"session.shell.started\" | \"session.shell.ended\" | \"session.step.started\" | \"session.step.first-token\" | \"session.step.streamed\" | \"session.step.ended\" | \"session.step.failed\" | \"session.text.started\" | \"session.text.delta... (1498 more chars)",
         "kind": "Query"
       }
     }

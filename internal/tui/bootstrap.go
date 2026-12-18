@@ -1,48 +1,9 @@
 package tui
 
-import (
-	"context"
-
-	tea "charm.land/bubbletea/v2"
-
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
-)
-
-// wireWithParts is the GET /session/:id/message item shape ({info, parts}).
+// wireWithParts groups a transcript message and its parts for the store.
 type wireWithParts struct {
 	Info  Message `json:"info"`
 	Parts []Part  `json:"parts"`
-}
-
-// Bootstrap messages.
-type (
-	sessionsLoadedMsg struct {
-		sessions []Session
-		err      error
-	}
-	messagesLoadedMsg struct {
-		sessionID string
-		items     []wireWithParts
-		err       error
-	}
-)
-
-// loadSessionsCmd fetches the session list (newest-first).
-func loadSessionsCmd(ctx context.Context, c *opcode42client.Opcode42Client) tea.Cmd {
-	return func() tea.Msg {
-		var sessions []Session
-		err := c.GetJSON(ctx, "/session", &sessions)
-		return sessionsLoadedMsg{sessions: sessions, err: err}
-	}
-}
-
-// loadMessagesCmd fetches a session's message history with parts.
-func loadMessagesCmd(ctx context.Context, c *opcode42client.Opcode42Client, sessionID string) tea.Cmd {
-	return func() tea.Msg {
-		var items []wireWithParts
-		err := c.GetJSON(ctx, "/session/"+sessionID+"/message", &items)
-		return messagesLoadedMsg{sessionID: sessionID, items: items, err: err}
-	}
 }
 
 // ingestHistory loads a session's persisted messages+parts into the store.
@@ -54,39 +15,43 @@ func loadMessagesCmd(ctx context.Context, c *opcode42client.Opcode42Client, sess
 // last assistant message's tokens directly (feature-plugins/sidebar/context.tsx).
 // Plan 08e §E5.
 func (s store) ingestHistory(sessionID string, items []wireWithParts) store {
+	incoming := make([]Message, 0, len(items))
 	for _, it := range items {
-		s.messages[sessionID] = upsertByID(s.messages[sessionID], it.Info, func(m Message) string { return m.ID })
-		for _, p := range it.Parts {
-			mid := p.MessageID
-			if mid == "" {
-				mid = it.Info.ID
-			}
-			s.parts[mid] = upsertByID(s.parts[mid], p, func(pt Part) string { return pt.ID })
-		}
+		incoming = append(incoming, it.Info)
+		s.ingestHistoryParts(it)
 	}
-	// E5: backfill the session's aggregated tokens from the last assistant
-	// message when the session row carries none yet. The session's tokens
-	// arrive via session.updated SSE; on a switch we load history before that
-	// event fires for this session, so the gauge would otherwise read zero.
-	if sess := s.sessionByID(sessionID); sess != nil && sess.Tokens.Total() == 0 {
-		if last := lastAssistantMessageTokens(s.messages[sessionID]); last != nil {
-			for i := range s.sessions {
-				if s.sessions[i].ID == sessionID {
-					s.sessions[i].Tokens.Input = int(last.Input)
-					s.sessions[i].Tokens.Output = int(last.Output)
-					s.sessions[i].Tokens.Cache.Read = int(last.Cache.Read)
-					s.sessions[i].Tokens.Cache.Write = int(last.Cache.Write)
-					break
-				}
-			}
-		}
-	}
+	s.messages[sessionID] = mergeMessages(s.messages[sessionID], incoming...)
+	s.backfillHistoryTokens(sessionID)
 	return s
 }
 
+func (s store) ingestHistoryParts(item wireWithParts) {
+	for _, part := range item.Parts {
+		mid := part.MessageID
+		if mid == "" {
+			mid = item.Info.ID
+		}
+		s.parts[mid] = upsertByID(s.parts[mid], part, func(part Part) string { return part.ID })
+	}
+}
+
+func (s store) backfillHistoryTokens(sessionID string) {
+	session := s.sessionByID(sessionID)
+	if session == nil || session.Tokens.Total() != 0 {
+		return
+	}
+	last := lastAssistantMessageTokens(s.messages[sessionID])
+	if last != nil {
+		session.Tokens.Input = int(last.Input)
+		session.Tokens.Output = int(last.Output)
+		session.Tokens.Cache.Read = int(last.Cache.Read)
+		session.Tokens.Cache.Write = int(last.Cache.Write)
+	}
+}
+
 // replaceHistory clears the session's messages/parts then ingests the wire
-// payload. Used by messagesLoadedMsg so a post-revert reload drops turns the
-// daemon no longer returns (upsert alone would leave stale entries).
+// payload. Clearing before a post-revert reload drops turns the daemon no
+// longer returns.
 func (s store) replaceHistory(sessionID string, items []wireWithParts) store {
 	for _, msg := range s.messages[sessionID] {
 		delete(s.parts, msg.ID)

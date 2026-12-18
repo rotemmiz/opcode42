@@ -38,10 +38,11 @@ type antBlock struct {
 	Input map[string]any `json:"input,omitempty"`
 	// tool_result
 	ToolUseID string `json:"tool_use_id,omitempty"`
-	Content   string `json:"content,omitempty"`
+	Content   any    `json:"content,omitempty"`
 	IsError   bool   `json:"is_error,omitempty"`
-	// image
+	// image / document
 	Source *antSource `json:"source,omitempty"`
+	Title  string     `json:"title,omitempty"`
 }
 
 type antSource struct {
@@ -73,7 +74,7 @@ func (c *Client) buildRequest(req *llm.Request) *messagesRequest {
 		Temperature: req.Temperature, TopP: req.TopP,
 	}
 	for _, m := range req.Messages {
-		out.appendMessage(renderMessage(m))
+		out.appendMessage(c.renderMessage(m))
 	}
 	for _, t := range req.Tools {
 		out.Tools = append(out.Tools, antTool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema})
@@ -98,7 +99,7 @@ func (r *messagesRequest) appendMessage(m antMessage) {
 }
 
 // renderMessage maps one neutral ModelMessage to an Anthropic message.
-func renderMessage(m llm.ModelMessage) antMessage {
+func (c *Client) renderMessage(m llm.ModelMessage) antMessage {
 	switch m.Role {
 	case llm.RoleTool:
 		out := antMessage{Role: "user"}
@@ -106,7 +107,27 @@ func renderMessage(m llm.ModelMessage) antMessage {
 			if p.Kind != llm.ContentToolResult {
 				continue
 			}
-			out.Content = append(out.Content, antBlock{Type: "tool_result", ToolUseID: p.ToolCallID, Content: p.Output, IsError: p.IsError})
+			result := antBlock{Type: "tool_result", ToolUseID: p.ToolCallID, IsError: p.IsError}
+			if p.Output != "" {
+				result.Content = p.Output
+			}
+			if len(p.ToolFiles) > 0 {
+				content := make([]antBlock, 0, 1+len(p.ToolFiles))
+				if p.Output != "" {
+					content = append(content, antBlock{Type: "text", Text: p.Output})
+				}
+				for _, file := range p.ToolFiles {
+					if file.MediaType == "application/pdf" {
+						block := mediaBlock("document", file)
+						block.Title = file.Filename
+						content = append(content, block)
+					} else {
+						content = append(content, mediaBlock("image", file))
+					}
+				}
+				result.Content = content
+			}
+			out.Content = append(out.Content, result)
 		}
 		return out
 	case llm.RoleAssistant:
@@ -131,27 +152,31 @@ func renderMessage(m llm.ModelMessage) antMessage {
 			case llm.ContentText:
 				out.Content = append(out.Content, antBlock{Type: "text", Text: p.Text})
 			case llm.ContentFile:
-				out.Content = append(out.Content, imageBlock(p))
+				blockType := "image"
+				if c.encodePDF && p.MediaType == "application/pdf" {
+					blockType = "document"
+				}
+				out.Content = append(out.Content, mediaBlock(blockType, p))
 			}
 		}
 		return out
 	}
 }
 
-// imageBlock renders a media file part as an Anthropic image block (base64 data
+// mediaBlock renders a media file part as an Anthropic block (base64 data
 // URI → base64 source; otherwise a url source). Anthropic requires media_type on
 // a base64 source, so it falls back to the MIME embedded in the data URI.
-func imageBlock(p llm.ContentPart) antBlock {
+func mediaBlock(blockType string, p llm.ContentPart) antBlock {
 	if strings.HasPrefix(p.URL, "data:") {
 		if i := strings.Index(p.URL, ","); i >= 0 {
 			mediaType := p.MediaType
 			if mediaType == "" {
 				mediaType = mimeFromDataURI(p.URL)
 			}
-			return antBlock{Type: "image", Source: &antSource{Type: "base64", MediaType: mediaType, Data: p.URL[i+1:]}}
+			return antBlock{Type: blockType, Source: &antSource{Type: "base64", MediaType: mediaType, Data: p.URL[i+1:]}}
 		}
 	}
-	return antBlock{Type: "image", Source: &antSource{Type: "url", URL: p.URL}}
+	return antBlock{Type: blockType, Source: &antSource{Type: "url", URL: p.URL}}
 }
 
 // mimeFromDataURI extracts the MIME type from a "data:<mime>[;base64],..." URI.

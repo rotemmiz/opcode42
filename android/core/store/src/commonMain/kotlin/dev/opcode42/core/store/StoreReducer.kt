@@ -12,7 +12,7 @@ import dev.opcode42.core.model.*
 fun reduce(state: AppState, event: AppEvent): AppState = when (event) {
     is AppEvent.ServerConnecting -> state.copy(connectionState = ConnectionState.Connecting)
     is AppEvent.ServerConnected -> state.copy(
-        connectionState = ConnectionState.Connected,
+        connectionState = ConnectionState.Connected(),
         catalogRevision = state.catalogRevision + 1,
     )
     is AppEvent.V2CatalogChanged -> state.copy(catalogRevision = state.catalogRevision + 1)

@@ -11,6 +11,7 @@ from released_server_transport_fixture import require_identity, server_info
 
 
 MODEL = {"providerID": "fixture", "id": "scripted", "variant": "default"}
+HTTP_TIMEOUT = 8
 PAGE_SIZE = 8
 MAX_PAGES = 32
 BASE_TIME = 1_730_000_000_000
@@ -31,8 +32,8 @@ class SessionAPI:
         self.password = password
         self.probes = []
 
-    def call(self, method, route, body=None, *, status=200):
-        response = probe(self.port, method, route, "opencode", body, password=self.password)
+    def call(self, method, route, body=None, *, status=200, timeout=HTTP_TIMEOUT):
+        response = probe(self.port, method, route, "opencode", body, password=self.password, timeout=timeout)
         self.probes.append({"method": method, "path": route, "status": response["status"]})
         require(response["status"] == status, f"{method} {route}: expected HTTP {status}, got {response['status']}")
         if status == 204:
@@ -104,9 +105,9 @@ def admit_turn(api, route, session_id, prompt):
     return receipt
 
 
-def wait_for_turn(api, session_id):
+def wait_for_turn(api, session_id, timeout=HTTP_TIMEOUT):
     try:
-        api.call("POST", "/api/experimental/session/" + quote(session_id, safe="") + "/wait", status=204)
+        api.call("POST", "/api/experimental/session/" + quote(session_id, safe="") + "/wait", status=204, timeout=timeout)
     except (TimeoutError, socket.timeout) as error:
         raise TurnTimeout("the admitted turn did not settle before the fixture timeout") from error
 

@@ -45,7 +45,7 @@ var whichKeyChords = []whichKeyChord{
 	{"h", "help"},
 	{"p", "palette"},
 	{"b", "sidebar"},
-	{"t", "tasks"},
+	{"t", "inbox"},
 	{"y", "copy"},
 	{"u", "undo"},
 	{"U", "redo"},

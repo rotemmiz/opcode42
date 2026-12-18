@@ -23,6 +23,7 @@ type ToolDefinition struct {
 // Request is a single LLM completion request (plan 02 §Provider Abstraction).
 type Request struct {
 	Model           string            `json:"model"`
+	BaseURL         string            `json:"baseURL,omitempty"`
 	SystemPrompts   []string          `json:"systemPrompts,omitempty"`
 	Messages        []ModelMessage    `json:"messages"`
 	Tools           []ToolDefinition  `json:"tools,omitempty"`
@@ -53,4 +54,18 @@ type Provider interface {
 	Stream(ctx context.Context, req *Request) (<-chan Event, error)
 	// Capability returns this provider/model's capability flags.
 	Capability() Capability
+}
+
+// NativeCompactor is implemented by transports that can produce and replay a
+// provider-owned checkpoint.
+type NativeCompactor interface {
+	Compact(context.Context, *Request) (NativeCheckpoint, error)
+}
+
+// NativeCheckpoint is the provider's replacement context. A streamed trigger
+// returns only its opaque item and asks the runner to retain recent user input.
+type NativeCheckpoint struct {
+	Messages         []ModelMessage
+	RetainLocalUsers bool
+	Usage            *TokenUsage
 }

@@ -28,12 +28,17 @@ FILTERS = (
     ("scalar", urlencode({"types": DELETED}), (DELETED,)),
     ("repeated", urlencode([("types", CREATED), ("types", DELETED)]), (CREATED, DELETED)),
     ("brackets", urlencode([("types[]", CREATED), ("types[]", DELETED)]), SESSION_EVENTS),
+    ("duplicates", urlencode([("types", CREATED), ("types", DELETED), ("types", CREATED)]), (CREATED, DELETED)),
+    ("rpc-prefix", urlencode([("types", "rpc."), ("types", DELETED)]), (DELETED,)),
 )
 INVALID_FILTERS = (
     ("comma", urlencode({"types": f"{CREATED},{DELETED}"})),
     ("unknown", urlencode({"types": "no.such.fixture.event"})),
     ("empty", urlencode({"types": ""})),
     ("mixed", urlencode([("types", CREATED), ("types", "no.such.fixture.event")])),
+    ("mixed-two-digit-index", urlencode([("types", CREATED)] * 10 + [("types", "no.such.fixture.event")])),
+    ("first-invalid-index", urlencode([("types", "no.such.fixture.event")] + [("types", CREATED)] * 9
+                                      + [("types", "session.missing")])),
 )
 ANONYMOUS_FILTERS = (
     ("anonymous-valid", urlencode({"types": DELETED})),
@@ -45,10 +50,10 @@ def event_path(query):
     return "/api/event" + ("?" + query if query else "")
 
 
-def read_event(response):
+def read_event(response, max_bytes=1 << 20):
     data = []
     event_name = b""
-    remaining = 1 << 20
+    remaining = max_bytes
     while remaining:
         line = response.readline(remaining)
         remaining -= len(line)
@@ -191,7 +196,7 @@ def capture(port, directory):
             raise RuntimeError(f"{path}: expected a typed invalid query response, got {response}")
         result.append({
             **named_probe(name, path, 400, "application/json"),
-            "error": {"_tag": error["_tag"], "kind": error["kind"]},
+            "error": error,
         })
     return result
 

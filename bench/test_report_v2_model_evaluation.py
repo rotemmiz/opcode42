@@ -198,6 +198,39 @@ class PairedModelEvaluation(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     generate_report(dataset)
 
+    def held_out(self):
+        dataset = deepcopy(self.dataset)
+        dataset.update(mode="real-model", variant="held-out")
+        for row in dataset["attempts"]:
+            row.update(variant="held-out", side_effects="clean")
+        return dataset
+
+    def test_held_out_bound_counts_only_disagreements_within_pairs(self):
+        dataset = self.held_out()
+        dataset["plan"] = dataset["plan"][:2]
+        dataset["attempts"] = dataset["attempts"][:4]
+        difference = generate_report(dataset)["held_out_success_difference"]
+        self.assertEqual(difference["candidate_minus_stock"], 0)
+        self.assertEqual(difference["confidence"], 0.95)
+        self.assertAlmostEqual(difference["lower_bound"], -(1 - 0.025) ** 0.5)
+
+        for row in dataset["attempts"]:
+            row.update(solved=True, status="success")
+        tied = generate_report(dataset)["held_out_success_difference"]
+        self.assertEqual(tied["candidate_minus_stock"], 0)
+        self.assertAlmostEqual(tied["lower_bound"], 0.025 ** 0.5 - 1)
+
+    def test_held_out_bound_requires_real_model_and_complete_clean_pairs(self):
+        scripted = self.held_out()
+        scripted["mode"] = "scripted-control"
+        self.assertNotIn("held_out_success_difference", generate_report(scripted))
+
+        for fields in ({"status": "infrastructure"}, {"side_effects": "unknown"}, {"side_effects": "prohibited"}):
+            with self.subTest(fields=fields):
+                dataset = self.held_out()
+                attempt(dataset, "p01-candidate").update(fields)
+                self.assertIsNone(generate_report(dataset)["held_out_success_difference"])
+
 
 if __name__ == "__main__":
     unittest.main()

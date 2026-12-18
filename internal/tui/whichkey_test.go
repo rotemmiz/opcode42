@@ -134,7 +134,8 @@ func TestWhichKeyOverlay_ClearsOnEsc(t *testing.T) {
 // side). This pins the rendering table against the dispatch table so a drift
 // is a test failure, not a silent UI bug.
 func TestWhichKeyOverlay_MatchesLeaderKey(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
+	m.serverVersion = "2.4.5"
 	m.screen = ScreenSession
 	for _, c := range whichKeyChords {
 		// Arm the leader for each chord (handleLeaderKey clears it).
@@ -153,7 +154,7 @@ func TestWhichKeyOverlay_MatchesLeaderKey(t *testing.T) {
 		next, cmd := m.handleLeaderKey(msg)
 		// The dispatch must produce SOME observable effect: either a state
 		// change (modal/sidebar/view/status) or a non-nil command (e.g. "n"
-		// dispatches newSessionCmd, "e" dispatches openEditorCmd, "`"
+		// dispatches session creation, "e" dispatches openEditorCmd, "`"
 		// dispatches the PTY dial). A completely unchanged model AND a nil
 		// cmd means the chord fell through (no case in the switch), which
 		// means the whichKeyChords entry is stale.
@@ -165,14 +166,13 @@ func TestWhichKeyOverlay_MatchesLeaderKey(t *testing.T) {
 
 // chordUnchanged reports whether the model is unchanged by handleLeaderKey
 // for a given chord. It compares the fields a chord can mutate: modal,
-// sidebarHidden, tasksOpen, view (toggles), status. A chord that produces no
+// sidebarHidden, view (toggles), status. A chord that produces no
 // observable change is a fall-through (no case in the switch), which means
 // the whichKeyChords entry is stale (lists a key that doesn't do anything).
 // viewState contains a map so it's compared with reflect.DeepEqual.
 func chordUnchanged(a, b Model) bool {
 	return a.modal == b.modal &&
 		a.sidebarHidden == b.sidebarHidden &&
-		a.tasksOpen == b.tasksOpen &&
 		reflect.DeepEqual(a.view, b.view) &&
 		a.status == b.status &&
 		a.peek.open == b.peek.open &&

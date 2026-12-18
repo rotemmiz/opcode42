@@ -5,3 +5,6 @@ design/**/*.html       linguist-documentation
 docs/design/**/*.html  linguist-documentation
 **/docs/design/**/*.html linguist-documentation
 *.standalone.html      linguist-documentation
+
+# Canvas snapshots contain trailing cells as part of the rendered grid.
+internal/tui/testdata/canvas-*.txt whitespace=-blank-at-eol

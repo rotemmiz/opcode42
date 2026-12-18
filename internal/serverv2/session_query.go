@@ -138,14 +138,18 @@ func sessionLimit(value string) (int, string) {
 }
 
 func parseQueryInteger(value string) (int64, bool) {
-	number, ok := parseSessionNumber(strings.TrimFunc(value, func(r rune) bool {
-		return r == '\ufeff' || (unicode.IsSpace(r) && r != '\u0085')
-	}))
+	number, ok := parseSessionNumber(trimSessionNumber(value))
 	const maxSafeInteger = 1<<53 - 1
 	if !ok || math.Trunc(number) != number || math.Abs(number) > maxSafeInteger {
 		return 0, false
 	}
 	return int64(number), true
+}
+
+func trimSessionNumber(value string) string {
+	return strings.TrimFunc(value, func(r rune) bool {
+		return r == '\ufeff' || (unicode.IsSpace(r) && r != '\u0085')
+	})
 }
 
 func parseSessionNumber(value string) (float64, bool) {

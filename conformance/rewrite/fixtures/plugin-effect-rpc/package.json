@@ -1,0 +1,9 @@
+{
+  "name": "opcode42-effect-rpc-fixture",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server": "./server.js",
+    "./rpc": "./rpc.js"
+  }
+}

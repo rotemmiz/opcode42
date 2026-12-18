@@ -1,101 +1,6 @@
-# Opcode42 performance baseline harness (plan 11, W0)
+# Opcode42 V2 performance and model evaluation
 
-This directory implements **W0 of [plan 11](../plans/11-test-performance.md)**: measure the **real
-opencode daemon** head-to-head against `opcoded` on the same machine, and record the actual numbers.
-
-> **No fabricated numbers.** Every figure under [`results/`](results/) is an *actual measurement* on
-> the machine named in that file. Plan 11's SLO table is a set of *unmeasured targets*; this harness
-> is what turns a target into a measurement. Do not cite an "Nx faster" multiplier without re-running
-> on the target hardware — the ratios in a result file are valid only for that host and those daemon
-> versions.
-
-## What it measures (the four W0 metrics)
-
-| Metric | How |
-|--------|-----|
-| **Cold start** | Fork the daemon N times; time `cmd.Start()` → first `GET /global/health` 200. p50/p99 over N. |
-| **Idle RSS** | Steady-state resident set size (process tree, via `ps`) after a 2s settle, before any load. |
-| **SSE connection fan-out** | Open N concurrent `GET /event` subscribers; per-subscriber dial → `server.connected` latency (p50/p99), plus RSS while all N are live. |
-| **Request throughput** | `GET /global/health` (pure router) and `GET /session` (SQLite read) req/s under a fixed worker pool. |
-
-The harness is **daemon-agnostic**: opcoded and opencode expose the same wire-compatible surface
-(`/global/health`, `/event` SSE emitting `server.connected`, Basic auth, `x-opencode-directory`
-routing — see `cmd/opcoded/main.go` and opencode `packages/opencode/src/server/routes/instance/httpapi/handlers/event.ts`),
-so the identical client code drives both for a fair comparison.
-
-## Running it
-
-```sh
-bench/run_baseline.sh
-```
-
-The runner builds `opcoded` from `./cmd/opcoded`, locates `opencode` on `PATH`, gives opencode an
-isolated `$HOME` (so its SQLite DB does not bleed across runs), pre-warms each daemon once (untimed,
-to absorb opencode's one-time DB migration), then runs the harness against both and writes a dated
-`results/YYYY-MM-DD-HHMM-baseline.{json,md}`.
-
-Tunables (env, defaults shown):
-
-```
-BENCH_COLDSTART_ITERS=10   cold-start iterations per daemon
-BENCH_SUBS=50              concurrent SSE subscribers for fan-out + RSS
-BENCH_TP_CONCURRENCY=16    throughput load workers
-BENCH_TP_SECONDS=5         throughput window per endpoint
-OPCODE_PORT=4097 / OPENCODE_PORT=4096
-```
-
-The live harness is behind the **`bench` build tag**, so it is excluded from `go build ./...`,
-`go test ./...`, and CI (forking real daemons is slow). Invoke it directly with the tag if you want
-to bypass the runner script:
-
-```sh
-go test -tags bench -run TestBaseline -count=1 -v ./bench/   # needs the BENCH_* env vars set
-```
-
-## Methodology notes / caveats
-
-- **Cold start is honest steady-state startup.** Each iteration is a fresh process. opencode performs
-  a one-time SQLite migration on first boot against a fresh `$HOME`; the runner does an untimed warm
-  pass first so that migration does not pollute the cold-start number.
-- **RSS is the whole process tree.** opencode may fork helpers; `ps`-walking the tree counts them so
-  the comparison is fair.
-- **idle RSS and RSS-with-subs are sampled on the *same* live process.** For Go, idle RSS can read
-  slightly *higher* than RSS-with-N-subscribers: the post-startup allocation peak is reclaimed by the
-  GC during the settle window, and 50 idle SSE connections add negligible heap. This is expected, not
-  a measurement error.
-- **Throughput uses a single window with keep-alive.** The throughput client bounds its connection
-  pool (`MaxConnsPerHost`) so it reuses sockets instead of exhausting ephemeral ports. A 5s window is
-  enough to rank the daemons but is noisier than a sustained `vegeta` ramp; absolute req/s vary
-  run-to-run while the ranking is stable. Only 200s that complete **on or before** the deadline are
-  counted, and the rate is divided by the **true measured elapsed** (start → last counted completion),
-  not the nominal window, so a late-finishing request cannot bias req/s upward.
-- **Percentiles are linear-interpolated.** p50/p99 interpolate between the two nearest ranks rather
-  than snapping to the nearest sample. With small n (the fan-out runs ~50 subscribers) nearest-rank
-  would force p99 onto the single max observation; interpolation keeps p99 a real tail estimate.
-  Every Sample also records `n`, so the sample size behind a percentile is always visible.
-- **SSE fan-out records the actual connected count.** If fewer than the requested N subscribers reach
-  `server.connected` within the deadline, the result carries `sub_connected` (and a `notes` entry)
-  with the real count; the RSS-with-subs and connect-latency figures describe exactly that many live
-  connections, never a relabeled full-N fan-out.
-- **Pure-Go SQLite is fixed.** Per the masterplan non-negotiables and plan 11's review pass, Opcode42
-  uses `modernc.org/sqlite`; a CGO comparison is out of scope. All SQLite numbers are within that
-  constraint.
-
-## Deferred to a later W0 pass (not measured here)
-
-These are real gaps, called out so no one mistakes silence for a measured result:
-
-- **Per-event SSE publish→receive fan-out latency.** Plan 11 Suite 3 wants one publisher fanning an
-  event to N subscribers and measuring publish→receive deltas. A *fair* cross-daemon version needs a
-  symmetric event both daemons emit on demand. opencode publishes `session.updated` on `POST /session`
-  (`packages/opencode/src/session/session.ts:562`); Opcode42's create path does not yet publish to the
-  instance bus (`internal/server/session_handlers.go`). Until that is symmetric, this harness measures
-  **connection** fan-out (dial → `server.connected`), which is fully symmetric, instead of per-event
-  fan-out. Add per-event fan-out once both daemons publish the same trigger.
-- **Tool-loop / prompt e2e, PTY throughput, SQLite write throughput, MCP/LSP overhead** (plan 11
-  Suites 5–8 and workloads W2/W3): these need the deterministic local mock LLM endpoint that plan 11's
-  review pass flags as the gating prerequisite (a scripted OpenAI-compatible server both daemons point
-  at). That mock is not built yet, so these are intentionally out of this W0 slice.
+[Archived V1 baseline results](results/) record the older protocol benchmarks.
 
 ## Released V2 session and event pilot
 
@@ -248,7 +153,9 @@ counter. This accounts for exited children reaped by an observed parent
 without also summing that child's earlier live time. Processes that escape
 before observation and are reaped outside the tree can still be missed.
 A no-cgo Darwin build reports only sampled per-process CPU. RSS is a sampled
-sum and can include shared pages more than once.
+sum and can include shared pages more than once. On macOS with cgo, reports
+also include the summed physical memory footprint from libproc, with per-process
+values for attribution and sampled phase medians and peaks.
 
 On Linux, pass the path of an already delegated writable cgroup v2 parent:
 
@@ -260,9 +167,11 @@ Each daemon starts directly in a private leaf before executing. This avoids a
 race with children that might fork before a post-start PID move. The leaf's
 `cpu.stat` counters cover departed tasks. When available, its raw
 `memory.current` and lifetime `memory.peak` are recorded separately from
-sampled member RSS. Charged memory includes cache and is not RSS. A sampled
-phase peak and the kernel's lifetime peak describe different intervals. The
-runner requires a writable `cgroup.kill` in the private leaf for teardown.
+sampled member RSS. The optional `memory_stat_bytes` field records anonymous,
+file-backed, kernel, and shared memory from `memory.stat`. The `file` counter
+already includes `shmem`. A sampled phase peak and the kernel's lifetime peak
+describe different intervals. The runner requires a writable `cgroup.kill`
+in the private leaf for teardown.
 If setup or atomic placement is unavailable, the report keeps the reason
 and identifies the fallback explicitly rather than mixing accounting modes.
 
@@ -390,21 +299,59 @@ creates and removes a real checkout with the unchanged worktree plugin and
 calls the unchanged extension's `status` RPC. Once all locations are warm,
 one scripted turn per location verifies the advertised MCP tool, its stdio
 call, the provider continuation, and the persisted successful result. Each
-job also sends and verifies fresh input in both shells. At most five jobs run
-concurrently. Per-job service time starts after acquiring a worker slot.
-Phase wall time covers all waves. The sample set verifies that every MCP
-process, both shells, and the persistent shell parents were accounted for
-throughout warm and active measurement. Teardown checks the listener and
-every observed process identity.
+job runs the host Go compiler on a small project source file through the
+session shell and verifies the persisted command and exit code. The pair
+matches the compiler and source digests and records typecheck latency.
+Each job also sends and verifies fresh input in both PTYs. At most five jobs
+run concurrently. Each job records `queue_ms` from the batch start to
+admission and `service_ms` from admission to completion. Their sum is the
+time from batch start to completion. Phase wall time covers all waves. The
+sample set accounts for every MCP process, both PTYs, and the persistent shell
+parents throughout warm and active measurement. Teardown checks the
+listener and every observed process identity. Samples record executable
+basenames so Bun worker memory can be identified without collecting
+command-line arguments.
 
 Each count launches a fresh daemon and writes `report.json`, daemon logs,
 original MCP events, and provider and history traces. Reported phases cover
 integration activation, three seconds of warm idle, and the verified jobs.
 On Linux use a delegated `--cgroup-parent` to count short-lived helpers when
-collecting acceptance measurements. Hosted CI provides a functional control.
+collecting acceptance measurements. Give the 20-location run enough guest
+memory for the full daemon tree and the OS. A kernel OOM kill recorded in the
+daemon cgroup fails the run before the runner removes that cgroup. Snapshot CI
+runs one functional pair using the native Linux x86_64 archive and pinned
+OpenCode, then uploads the comparison and raw reports.
+Linux reports also include `post_work_pss`, an untimed snapshot of each
+process's proportional set size after all jobs finish. A missing `pss_kib`
+means the process could not be measured. The comparison reports total PSS
+for complete snapshots and computes ratios from pairs where both snapshots
+are complete. PSS here measures retained memory after the workload.
+
+On each dedicated host, run the paired mode and compare the resulting manifest.
+
+```sh
+python3 bench/run_session_events_pilot.py /path/to/opencode-2.4.5-archive /path/to/pairs \
+  --full-install-components --candidate /path/to/opcoded \
+  --candidate-config /path/to/daemon.json --pairs 10
+python3 bench/compare_v2_session_events.py /path/to/pairs/pairs.json --full-install-components
+```
+
+Paired mode alternates launch order and stages the worktree plugin once. The
+comparison reports each location count independently, including queue time in
+batch latency and keeping summed RSS, physical footprint and cgroup-charged
+memory distinct. It reports an interval after ten independent pairs.
+
+For the experimental shared workspace plugin host, point the candidate at
+a launch wrapper that sets `OPCODE42_V2_SHARED_PLUGIN_HOST=1` and uses
+`exec` to run the same Go binary. Share the packaged Bun host and PTY helper
+between both runs. The experiment shares one Bun process during initial plugin
+setup and registry reloads in a location. A failure of the shared process can
+affect sibling plugins in that location.
+
 Performance acceptance requires dedicated paired runs and verified native
-Go plugin-worker attribution. The LSP requirement is open. OpenCode 2.4.5
-preserves LSP configuration but does not start a native language server.
+Go plugin-worker attribution. The shared typecheck provides language-tooling
+coverage on OpenCode 2.4.5, which preserves legacy LSP configuration during
+migration and has no native LSP runtime.
 [OpenCode V2 migration guide](https://opencode.ai/docs/migrate-v1/#supported-fields-without-direct-native-equivalents)
 
 ## V2 scripted turn pilot
@@ -428,9 +375,13 @@ paces provider output. The file-read workload issues a real read and verifies
 the path, durable result, model follow-up and final reply. A measured completion
 includes prompt admission, waiting and history verification.
 
+Use `--without-browser` to exclude the built-in Browser plugin in both lanes.
+Run it separately from the default configuration and check the sampled process
+trees for Bun. Both configurations use a fresh workspace and a scripted provider.
+
 Reports record pinned and candidate digests, the workload hash, host metadata,
-verified turns, latency and process-tree samples. Request traces use the synthetic
-fixture workspace. The [shared process accounting](#daemon-process-accounting)
+verified turns, latency, process-tree samples and verified teardown. Request
+traces use the synthetic workspace. The [shared process accounting](#daemon-process-accounting)
 excludes the benchmark driver and loopback provider. Connect the candidate to
 the loopback provider settings in `OPENCODE_CONFIG_CONTENT`. Use
 `--cgroup-parent` for a delegated Linux cgroup v2.
@@ -655,8 +606,12 @@ It stays null when a contribution is unknown or the target solved no
 attempts. The report retains observed subtotals and their coverage, along
 with the ordered outcomes for paired analysis and the input digest. The
 caller captures the actual daemon and provider evidence bound by the ledger.
-The planned confidence bound and success-rate margin belong to the later
-held-out evaluation.
+Real-model held-out reports include the candidate-minus-stock success-rate
+difference and a conservative one-sided 95% lower bound. It uses the
+candidate-only and stock-only wins within matched pairs and assumes independent
+pairs in the planned task mix. The bound is null after an infrastructure failure
+or an unknown or prohibited side effect. Set the allowable success-rate margin
+before the held-out run. [Hoeffding's inequality, Theorem 1](https://userpages.cs.umbc.edu/lomonaco/f08/643/hwk643/Hoeffding.pdf#page=3)
 
 ```sh
 python3 -B -m unittest discover -s bench -p test_report_v2_model_evaluation.py
@@ -777,6 +732,32 @@ receive a local HTTP 402 and stay out of the upstream transcript. See
 `budget-decisions.jsonl` for durable decisions and `budget-summary.json` for
 reserved and remaining budget. The reservation uses a simulated input bound.
 Actual usage and USD cost still come from separate evidence.
+
+### Pinned local-model evaluation
+
+After the system gate, start a dedicated Ollama server with cloud features disabled
+and a context window of 32768. Record the exact local tag, manifest SHA-256, and
+Ollama version. Use the same model and three fresh pairs per task for the pilot.
+
+```sh
+python3 -B bench/run_paired_model_fixtures.py /path/to/archive /path/to/output \
+  --candidate /path/to/opcoded --candidate-config /path/to/daemon.json \
+  --loopback-provider http://127.0.0.1:11434/v1 --loopback-model model:tag \
+  --local-model-sha256 "$model_digest" --local-ollama-version "$ollama_version" --pairs 3
+```
+
+Run held-out validation with `--variant held-out`, the agreed pair count, and a
+fresh output directory after the pilot. Set the pair count and success-rate
+margin before collecting held-out results.
+
+The runner checks the local manifest and runtime version before and after each
+run. It records them in `local-model.json` and binds the manifest digest in the
+pair settings and report. Both daemons use `max_tokens: 4096`. The recorder
+rejects requests that differ from the frozen options before forwarding them.
+Adjust the default 120-second request and 300-second turn deadlines with
+`--local-request-timeout` and `--local-turn-timeout`. The settings digest records
+both. Real-model reports leave USD cost and token categories absent from provider
+usage unknown.
 
 ## Replay provider cost from a frozen rate card
 

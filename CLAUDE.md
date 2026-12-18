@@ -32,8 +32,7 @@
   1. **Start fresh:** `git checkout main && git pull`, then branch (`git checkout -b <feature>`).
   2. **Build the feature**, committing as the work warrants (no `Co-Authored-By`).
   3. **Local pre-push gate** (fast self-check before spending CI): `go build ./...`, `go vet ./...`,
-     `gofmt -l` (empty), `golangci-lint run`, `go test ./...`, `make gen` + `git diff --exit-code
-     internal/api/gen/`, `scripts/run-conformance.sh self` (+ a dual-run gate for new endpoints).
+     `gofmt -l` (empty), `golangci-lint run`, `go test ./...`, and `make conformance` plus paired V2 fixtures for changed endpoints.
      Then commit, `git push -u origin <feature>`, `gh pr create`.
   4. **Independent review loop.** Spin a SEPARATE review subagent (do NOT review your own diff
      inline) → read its findings → fix every blocking/should-fix item → push the review-round fixes →
@@ -48,4 +47,4 @@
   - **Wire-compat by default.** Match opencode's endpoints, the SSE `{ id, type, properties }` shape, PTY framing (`0x00 + UTF-8 JSON {cursor}`), Basic/`?auth_token=` auth, `x-opencode-directory` routing. Log
   intentional divergences in a known-divergence registry (plan 12).
   - **No fabricated numbers.** Perf multipliers vs opencode are *unmeasured targets* until both daemons are run head-to-head (plan 11, W0 = measure opencode first).
-  - **Go runtime, single binary.** Libs vetted in the plans (chi/net-http, coder/websocket, modernc.org/sqlite, oapi-codegen, mark3labs/mcp-go, go.lsp.dev).
+  - **Go runtime, single binary.** Libs vetted in the plans (chi/net-http, coder/websocket, modernc.org/sqlite, mark3labs/mcp-go, go.lsp.dev).

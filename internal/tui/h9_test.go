@@ -1,14 +1,11 @@
 package tui
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // Tests for plan 08f H9 (DialogMessage + DialogForkFromTimeline).
 
 func TestH9_MessageActions_RevertCopyFork(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_1"})
 	m.store.messages["ses_1"] = []Message{{ID: "msg_1", SessionID: "ses_1", Role: "user"}}
 	m.store.parts["msg_1"] = []Part{{ID: "p1", Type: "text", Text: "hello world"}}
 	m.messageActionID = "msg_1"
@@ -17,14 +14,14 @@ func TestH9_MessageActions_RevertCopyFork(t *testing.T) {
 	m.modal, m.modalSel = modalMessage, 0
 	next, cmd := m.modalSelect()
 	if cmd == nil {
-		t.Fatal("Revert should dispatch revertCmd")
+		t.Fatal("Revert should stage a revert")
 	}
 	if next.(Model).input.Value() != "hello world" {
 		t.Fatalf("Revert should restore prompt, got %q", next.(Model).input.Value())
 	}
 
 	// Copy
-	m = New(Config{URL: "http://x", SessionID: "ses_1"})
+	m = NewV2(Config{URL: "http://x", SessionID: "ses_1"})
 	m.store.parts["msg_1"] = []Part{{ID: "p1", Type: "text", Text: "hello world"}}
 	m.messageActionID = "msg_1"
 	m.modal, m.modalSel = modalMessage, 1
@@ -32,23 +29,23 @@ func TestH9_MessageActions_RevertCopyFork(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("Copy should dispatch copyClipboardCmd")
 	}
-	if !strings.Contains(next.(Model).status, "copied") {
-		t.Fatalf("status=%q", next.(Model).status)
+	if next.(Model).modal != modalNone {
+		t.Fatal("Copy should close message actions")
 	}
 
 	// Fork
-	m = New(Config{URL: "http://x", SessionID: "ses_1"})
+	m = NewV2(Config{URL: "http://x", SessionID: "ses_1"})
 	m.store.parts["msg_1"] = []Part{{ID: "p1", Type: "text", Text: "hello world"}}
 	m.messageActionID = "msg_1"
 	m.modal, m.modalSel = modalMessage, 2
 	_, cmd = m.modalSelect()
 	if cmd == nil {
-		t.Fatal("Fork should dispatch forkSessionCmd")
+		t.Fatal("Fork should dispatch a session fork")
 	}
 }
 
 func TestH9_ForkModal_FullAndAnchored(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_1"})
 	m.store.messages["ses_1"] = []Message{
 		{ID: "msg_1", SessionID: "ses_1", Role: "user"},
 		{ID: "msg_2", SessionID: "ses_1", Role: "user"},
@@ -98,7 +95,7 @@ func TestH9_PaletteFork_OpensModal(t *testing.T) {
 }
 
 func TestH9_ForkedMsg_RestoresPrompt(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_old"})
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_old"})
 	m, _ = step(t, m, forkedMsg{
 		session: Session{ID: "ses_new", Title: "fork"},
 		prompt:  "restored prompt",

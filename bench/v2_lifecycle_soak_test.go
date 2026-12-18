@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -390,11 +389,7 @@ func findSoakProcess(ctx context.Context, sampler treeSampler, observed map[proc
 		}
 		return 0, nil
 	}
-	raw, err := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=,pgid=,rss=,time=,lstart=").Output()
-	if err != nil {
-		return 0, err
-	}
-	rows, err := processInventory(raw)
+	rows, err := readProcessInventory(ctx)
 	if err != nil {
 		return 0, err
 	}

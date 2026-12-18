@@ -4,12 +4,15 @@
 import argparse
 import base64
 from contextlib import closing
+from copy import deepcopy
 import http.client
 import json
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import tempfile
+from urllib.parse import quote
 
 sys.dont_write_bytecode = True
 from released_process_fixture import isolated_environment
@@ -109,19 +112,22 @@ def history(workspace, project):
     ]
 
 
+def import_transcripts(port, groups):
+    with closing(http.client.HTTPConnection(HOST, port, timeout=5)) as conn:
+        for row, messages in groups:
+            payload = {"info": row, "messages": messages, "location": row["location"]}
+            conn.request("POST", IMPORT, json.dumps(payload), {
+                "Authorization": BASIC, "Accept": "application/json", "Content-Type": "application/json",
+            })
+            reply = conn.getresponse()
+            raw = reply.read()
+            if reply.status != 200 or json.loads(raw).get("data", {}).get("id") != row["id"]:
+                raise ValueError(f"import of {row['id']} returned status {reply.status}: {raw!r}")
+
+
 def seed(daemon, state, port, groups):
     if daemon.source == "pinned-release":
-        # The release's native import preserves its own on-disk transcript representation.
-        with closing(http.client.HTTPConnection(HOST, port, timeout=5)) as conn:
-            for row, messages in groups:
-                payload = {"info": row, "messages": messages, "location": row["location"]}
-                conn.request("POST", IMPORT, json.dumps(payload), {
-                    "Authorization": BASIC, "Accept": "application/json", "Content-Type": "application/json",
-                })
-                reply = conn.getresponse()
-                raw = reply.read()
-                if reply.status != 200 or json.loads(raw).get("data", {}).get("id") != row["id"]:
-                    raise ValueError(f"stock import of {row['id']} returned status {reply.status}: {raw!r}")
+        import_transcripts(port, groups)
     else:
         database = state / "data" / "opcode42" / "opcode42.db"
         candidate_seed(database, [row for row, _ in groups])
@@ -143,6 +149,43 @@ def page_body(rows, order):
     return {"data": rows, "cursor": cursors}
 
 
+def retained_context_fixture(rows):
+    retained = deepcopy(rows)
+    for row in retained:
+        row["id"] = row["id"].replace("msg_transcript_", "msg_context_", 1)
+    boundary = next(i for i, row in enumerate(retained) if row["type"] == "compaction")
+    checkpoint = retained[boundary]
+    checkpoint["metadata"] = {"keepID": retained[0]["id"], "recent": "stale copy", "fixture": True}
+    shell = next(row for row in retained if row["type"] == "shell")
+    prefix = "λ" * 1249 + "💡"
+    output = prefix + "This text exceeds the retained shell output limit."
+    size = len(output.encode())
+    shell["output"] = {"output": output, "cursor": size, "size": size, "truncated": False}
+    failed = message("context_failed", "compaction", 99, status="failed", reason="manual",
+                     error={"type": "unknown", "message": "Fixture summary unavailable."})
+    retired = message("context_retired_instruction", "system", 98, text="Old instruction", description="Old instruction notice",
+                      metadata={"notice": "instructions"})
+    note = message("context_system_note", "system", 93, text="Stored system note", description="Ordinary system message")
+    retained.extend([retired, note, failed])
+    recent = "\n\n".join([
+        "[Skill activated: fixture-skill]\nFixture skill instructions.\n"
+        f"[User]: {retained[0]['text']}\n[Attached text/plain: spec π.txt]\n"
+        f"[Attached text/plain: {retained[0]['files'][1]['source']['uri']}]",
+        '[Assistant]: Stored response\nwith Unicode ✓\n[Assistant tool call]: fixture_lookup({"values":["example",2,false],"enabled":true})'
+        "\n[Tool result]: Stored tool output\n[Attached text/plain: result.txt]",
+        "[User]: Second user prompt",
+        "[User]: The working directory has been changed to " + next(
+            row["location"]["directory"] for row in retained if row["type"] == "location-switched"
+        ) + ".",
+        "[Synthetic context]: Fixture queued note.",
+        "[Skill activated: fixture-skill]\nFixture skill text.",
+        f"[Shell]: echo fixture\n{prefix}\n[truncated]",
+    ])
+    active_checkpoint = {**checkpoint, "metadata": {**checkpoint["metadata"], "recent": recent}}
+    active = [active_checkpoint, *(row for row in retained[boundary + 1:] if row != retired)]
+    return retained, active
+
+
 def collect(daemon, state):
     env = isolated_environment(state)
     workspace, _, _, _, _, _, project = prepare(state, env)
@@ -150,11 +193,22 @@ def collect(daemon, state):
     foreign = session("transcript_foreign", "Foreign transcript", project, workspace, 2)
     empty = session("transcript_empty", "Empty transcript", project, workspace, 3)
     bulk = session("transcript_bulk", "Transcript page limits", project, workspace, 4)
+    retained = session("context_retained", "Retained compaction context", project, workspace, 5)
+    native = session("context_native", "Provider context checkpoint", project, workspace, 6)
+    corrupt = session("context_corrupt", "Unreadable context message", project, workspace, 7)
     rows = history(workspace, project)
     newest = rows[::-1]
     foreign_rows = [message(f"foreign_{i}", "user", 7 - i, text=f"Foreign entry {i}") for i in range(3)]
+    foreign_rows[0]["id"] = "msg_transcript_foreign_%2F/100%"
     bulk_rows = [message(f"bulk_{i:03}", "user", i % 2, text=f"Bulk entry {i}") for i in range(205)]
     newest_bulk = bulk_rows[::-1]
+    retained_rows, retained_context = retained_context_fixture(rows)
+    native_checkpoint = message("context_native_checkpoint", "compaction", 10, status="completed", reason="manual",
+                                summary="", model=MODEL, native={"messages": []},
+                                metadata={"keepID": retained_rows[0]["id"], "recent": "Imported text"})
+    native_tail = message("context_native_tail", "user", 11, text="Continue after provider checkpoint")
+    native_rows = [message("context_native_old", "user", 9, text="Old provider context"), native_checkpoint, native_tail]
+    corrupt_row = message("context_bad_record", "user", 15, text="Will be corrupted in the fixture database")
     groups = [(main, rows), (foreign, foreign_rows), (empty, []), (bulk, bulk_rows)]
 
     def path_for(session_id):
@@ -169,6 +223,8 @@ def collect(daemon, state):
     def record(label, expected, pairs=(), *, path=main_path, auth=BASIC, method="GET"):
         result = request(port, query(path, pairs) if pairs else path, auth, method=method)
         observations[label] = normalize_paths(result, state)
+        if label == "context-decode-failure" and re.fullmatch(r"err_[0-9a-f]{8}", result.get("body", {}).get("ref", "")):
+            observations[label]["body"]["ref"] = "<error-ref>"
         if (problem := difference(observations[label], normalize_paths(expected, state))) is not None:
             failures.append(f"{label}: {problem}")
         return result
@@ -193,9 +249,26 @@ def collect(daemon, state):
             return {}
         return page(label, expected_rows, [("cursor", token), *pairs], **kwargs)
 
+    def message_path(base, message_id):
+        return f"{base}/{quote(message_id, safe='')}"
+
+    def missing_message(session_id, message_id):
+        return response({"_tag": "MessageNotFoundError", "sessionID": session_id, "messageID": message_id,
+                         "message": "Message not found: " + message_id}, 404)
+
     def readiness(label, actual, pid):
         if actual["status"] != 200 or not isinstance(actual.get("body"), dict) or actual["body"].get("pid") != pid:
             raise ValueError(f"{label}: discovery did not confirm the launched daemon: {actual!r}")
+
+    def context_path(session_id):
+        return f"{SESSION}/{session_id}/context"
+
+    def context_probes(prefix=""):
+        for label, row, expected in (
+            ("without-checkpoint", foreign, foreign_rows), ("empty", empty, []), ("unpaginated", bulk, bulk_rows),
+            ("summary-with-retained-history", retained, retained_context), ("provider-checkpoint", native, native_rows[1:]),
+        ):
+            record(prefix + "context-" + label, response({"data": expected}), path=context_path(row["id"]))
 
     with server(daemon, state, workspace, env) as (port, first_pid, ready):
         readiness("startup", ready, first_pid)
@@ -203,6 +276,29 @@ def collect(daemon, state):
         if location["status"] != 200 or location.get("body", {}).get("project", {}).get("id") != project:
             raise ValueError(f"fixture location did not resolve its project: {location!r}")
         seed(daemon, state, port, groups)
+        import_transcripts(port, [(retained, retained_rows), (native, native_rows), (corrupt, [corrupt_row])])
+        context_probes()
+        record("context-unused-query-ignored", response({"data": retained_context}), [("limit", 1), ("order", "desc")],
+               path=context_path(retained["id"]))
+        record("context-global-window", response({"data": rows[10:]}), path=context_path(main["id"]))
+        record("context-original-checkpoint", response({"data": next(
+            row for row in retained_rows if row["type"] == "compaction" and row["status"] == "completed"
+        )}), path=message_path(path_for(retained["id"]), retained_context[0]["id"]))
+        record("context-auth", AUTH_REQUIRED, path=context_path(main["id"]), auth=None)
+        record("context-missing-session", missing("ses_missing"), path=context_path("ses_missing"))
+        record("context-invalid-session", invalid("sessionID", 'Expected a string starting with "ses"', "Params"),
+               path=context_path("invalid"))
+        if daemon.source == "pinned-release":
+            database, table, column = state / "data" / "opencode" / "opencode.db", "session_message", "data"
+        else:
+            database, table, column = state / "data" / "opcode42" / "opcode42.db", "session_transcript", "native"
+        with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
+            updated = db.execute(f"UPDATE {table} SET {column} = json_set({column}, '$.text', 42) WHERE id = ?", (corrupt_row["id"],))
+            if updated.rowcount != 1:
+                raise ValueError("could not seed one undecodable message for the context check")
+        record("context-decode-failure", response({"_tag": "UnknownError", "ref": "<error-ref>",
+                                                  "message": "Unexpected server error. Check server logs for details."}, 500),
+               path=context_path(corrupt["id"]))
         record("auth-missing", AUTH_REQUIRED, auth=None)
         record("auth-bad-password", AUTH_REQUIRED, auth=f"Basic {credential(password='wrong')}")
         record("auth-before-path-and-query", AUTH_REQUIRED, [("limit", 0)], path=bad_path, auth=None)
@@ -215,6 +311,19 @@ def collect(daemon, state):
         page("empty-ledger", [], path=empty_path)
         page("unknown-query-ignored", newest, [("extra", "value")])
         page("empty-cursor-with-order", rows, [("cursor", ""), ("order", "asc")], order="asc")
+
+        for index, row in enumerate(rows):
+            record(f"point-record-{index}-{row['type']}", response({"data": row}), path=message_path(main_path, row["id"]))
+        foreign_id = foreign_rows[0]["id"]
+        record("point-message-literal-percent-and-slash", response({"data": foreign_rows[0]}),
+               path=message_path(foreign_path, foreign_id))
+        record("point-message-outside-session", missing_message(main["id"], foreign_id),
+               path=message_path(main_path, foreign_id))
+        record("point-message-missing", missing_message(main["id"], "msg_missing"), path=main_path + "/msg_missing")
+        record("point-message-missing-session", missing("ses_missing"), path=missing_path + "/msg_missing")
+        record("point-message-invalid-id", invalid("messageID", 'Expected a string starting with "msg_"', "Params"),
+               path=main_path + "/msg")
+        record("point-message-auth-before-id", AUTH_REQUIRED, path=main_path + "/bad", auth=None)
 
         first = page("descending-first", newest[:3], [("order", "desc"), ("limit", 3)])
         middle = turn("descending-next", first, "next", newest[3:7], [("limit", 4)])
@@ -313,8 +422,10 @@ def collect(daemon, state):
 
     with server(daemon, state, workspace, env) as (port, pid, ready):
         readiness("restart", ready, pid)
+        context_probes("restart-")
         if pid == first_pid:
             failures.append("restart: discovery reported the same PID")
+        record("restart-point-message-restored", response({"data": rows[0]}), path=message_path(main_path, rows[0]["id"]))
         page("restart-native-history-restored", newest)
         page("restart-foreign-history-restored", foreign_rows[::-1], path=foreign_path)
         page("restart-empty-session-restored", [], path=empty_path)

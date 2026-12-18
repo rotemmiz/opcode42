@@ -83,6 +83,7 @@ data class OptimisticMessage(
 sealed class ConnectionState {
     data object Disconnected : ConnectionState()
     data object Connecting : ConnectionState()
-    data object Connected : ConnectionState()
+    // A fresh instance keeps a fast reconnect observable after StateFlow conflation.
+    class Connected : ConnectionState()
     data class Failed(val cause: Throwable? = null) : ConnectionState()
 }

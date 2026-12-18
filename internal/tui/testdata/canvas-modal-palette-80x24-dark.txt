@@ -15,10 +15,10 @@
            │   Undo last turn                                       │           
            │   Redo (unrevert)                                      │           
            │   Status                                               │           
-  ┃        │   Rename session                                       │           
-  ┃  Ask an│   Fork session                                         │           
-  ┃        │  ↓ more                                                │           
-  ┃  Build │                                                        │           
-           │  ↑↓ move · enter select · esc close                    │ commands  
+           │   Rename session                                       │           
+  ┃        │   Fork session                                         │           
+  ┃  Ask an│  ↓ more                                                │           
+  ┃        │                                                        │           
+  ┃  Build │  ↑↓ move · enter select · esc close                    │           
            │                                                        │           
-           ╰────────────────────────────────────────────────────────╯           
+           ╰────────────────────────────────────────────────────────╯ commands  

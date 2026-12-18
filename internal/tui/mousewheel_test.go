@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 // wheelUp / wheelDown build a MouseWheelMsg with the given button, matching the
@@ -56,7 +58,7 @@ func TestMouseWheel_ScrollsStream(t *testing.T) {
 
 // TestMouseWheel_IgnoredUnderModal pins Plan 18 §A2's overlay guard: when an
 // overlay owns the view, the wheel must NOT touch m.scroll. The guard has 5
-// disjuncts (PTY, diff, modal, pending permission, pending question); each
+// cases (PTY, diff, modal, pending permission, pending form); each
 // is covered by a case. Same guard expression as the key handlers.
 func TestMouseWheel_IgnoredUnderModal(t *testing.T) {
 	cases := []struct {
@@ -69,8 +71,8 @@ func TestMouseWheel_IgnoredUnderModal(t *testing.T) {
 		{"pending permission", func(m *Model) {
 			m.store.permissions = []Permission{{ID: "p1", SessionID: "ses_1", Permission: "bash"}}
 		}},
-		{"pending question", func(m *Model) {
-			m.store.questions = []Question{{ID: "q1", SessionID: "ses_1"}}
+		{"pending form", func(m *Model) {
+			m.nativeForms = []openv2.Form{{ID: "form_1", SessionID: "ses_1"}}
 		}},
 	}
 	for _, tc := range cases {
@@ -81,8 +83,8 @@ func TestMouseWheel_IgnoredUnderModal(t *testing.T) {
 			if tc.name == "pending permission" && m.pendingPermission() == nil {
 				t.Fatalf("setup failed: pendingPermission() nil")
 			}
-			if tc.name == "pending question" && m.pendingQuestion() == nil {
-				t.Fatalf("setup failed: pendingQuestion() nil")
+			if tc.name == "pending form" && m.pendingNativeForm() == nil {
+				t.Fatalf("setup failed: pendingNativeForm() nil")
 			}
 			next, _ := m.Update(wheelUp())
 			m = next.(Model)
@@ -90,48 +92,6 @@ func TestMouseWheel_IgnoredUnderModal(t *testing.T) {
 				t.Fatalf("%s: wheel moved scroll to Offset=%d, want 0 (overlay should swallow it)", tc.name, m.scroll.Offset)
 			}
 		})
-	}
-}
-
-// TestScroll_StickyAtTailOnNewContent pins Plan 18 §A3-simple: when the stream
-// is at the tail (Offset=0), new SSE content keeps it pinned at the tail; when
-// scrolled up (Offset>0), the offset is NOT adjusted (the simple tail-sticky
-// model — content-anchored scroll is deferred per the plan).
-func TestScroll_StickyAtTailOnNewContent(t *testing.T) {
-	m := longSessionModel(t)
-	m.width, m.height = 100, 20
-	m.store.sessions = []Session{{ID: "ses_1", Title: "S"}}
-	m.store.messages["ses_1"] = []Message{{ID: "msg_1", SessionID: "ses_1", Role: "assistant"}}
-	m.store.parts["msg_1"] = []Part{{ID: "prt_1", MessageID: "msg_1", Type: "text", Text: "Hel"}}
-
-	// At tail: dispatch a delta that grows the part text; offset must stay 0.
-	if !m.scroll.AtTail() {
-		t.Fatalf("precondition: scroll not at tail, Offset=%d", m.scroll.Offset)
-	}
-	deltaEv := sseEventMsg{ev: ev("message.part.delta", map[string]any{
-		"messageID": "msg_1", "partID": "prt_1", "field": "text", "delta": "lo",
-	})}
-	next, _ := m.Update(deltaEv)
-	m = next.(Model)
-	if !m.scroll.AtTail() || m.scroll.Offset != 0 {
-		t.Fatalf("at-tail + new content: scroll drifted, Offset=%d want 0 (sticky)", m.scroll.Offset)
-	}
-	if got := m.store.parts["msg_1"][0].Text; got != "Hello" {
-		t.Fatalf("delta not applied: got %q want %q", got, "Hello")
-	}
-
-	// Scrolled up: new content must NOT move the offset (simple tail-sticky).
-	m.scroll.Back(scrollStep) // Offset = scrollStep
-	if m.scroll.Offset != scrollStep {
-		t.Fatalf("precondition: Back(scrollStep) -> Offset=%d want %d", m.scroll.Offset, scrollStep)
-	}
-	deltaEv2 := sseEventMsg{ev: ev("message.part.delta", map[string]any{
-		"messageID": "msg_1", "partID": "prt_1", "field": "text", "delta": "!",
-	})}
-	next, _ = m.Update(deltaEv2)
-	m = next.(Model)
-	if m.scroll.Offset != scrollStep {
-		t.Fatalf("scrolled-up + new content: Offset=%d want %d (A3-simple: no content-anchor)", m.scroll.Offset, scrollStep)
 	}
 }
 

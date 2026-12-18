@@ -39,10 +39,7 @@ class OpenCodeV2DiscoveryTest : AndroidJourney() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val manager = checkNotNull(context.getSystemService(NsdManager::class.java))
         val connectivity = checkNotNull(context.getSystemService(ConnectivityManager::class.java))
-        // A hostless Wi-Fi network can be ready before Android makes it the default route.
-        val network = checkNotNull(connectivity.allNetworks.firstOrNull { candidate ->
-            connectivity.getNetworkCapabilities(candidate)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        }) { "The emulator must have an active Wi-Fi interface for DNS-SD" }
+        val network = awaitEmulatorWifi(connectivity)
         val nonce = UUID.randomUUID().toString().take(8)
 
         GuestForwarder(URI(url)).use { forwarder ->
@@ -109,6 +106,18 @@ class OpenCodeV2DiscoveryTest : AndroidJourney() {
         assertEquals(sessionId, stored.getString("id"))
         assertEquals(FIXTURE_TITLE, stored.getString("title"))
         report("E2E Verified direct LAN discovery over Wi-Fi, V2 $serverVersion, and the seeded session")
+    }
+
+    private fun awaitEmulatorWifi(connectivity: ConnectivityManager): Network {
+        // A hostless Wi-Fi network can be ready before Android makes it the default route.
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        do {
+            connectivity.allNetworks.firstOrNull { network ->
+                connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }?.let { return it }
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("The emulator must have an active Wi-Fi interface for DNS-SD")
     }
 
     private fun connectToAdvertisedEndpoint(endpoint: String, serverVersion: String, sessionId: String? = null) {

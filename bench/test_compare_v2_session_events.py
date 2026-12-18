@@ -1,7 +1,9 @@
 import copy
 import unittest
 
-from compare_v2_session_events import EVENTS, REQUESTS, median_ratio_interval, verify_accounting, verify_history, verify_requests
+from compare_v2_session_events import (
+    EVENTS, REQUESTS, median_ratio_interval, post_work_pss_mib, verify_accounting, verify_history, verify_requests,
+)
 
 
 class PairedIntervalTest(unittest.TestCase):
@@ -57,6 +59,21 @@ class MatchedWorkTest(unittest.TestCase):
 
 
 class ResourceAccountingTest(unittest.TestCase):
+    def test_post_work_pss_requires_every_process_from_the_last_active_sample(self):
+        processes = [{"pid": 1, "executable": "opcoded"}, {"pid": 2, "executable": "bun"}]
+        report = {"active": {"samples": [{"processes": processes}]}}
+        self.assertIsNone(post_work_pss_mib(report))
+
+        rows = [{**processes[0], "pss_kib": 2048}, {**processes[1], "pss_kib": 4096}]
+        report["post_work_pss"] = rows
+        self.assertEqual(post_work_pss_mib(report), 6)
+        del rows[1]["pss_kib"]
+        self.assertIsNone(post_work_pss_mib(report))
+
+        rows[1]["pid"] = 1
+        with self.assertRaisesRegex(ValueError, "final active process sample"):
+            post_work_pss_mib(report)
+
     def test_cgroup_cpu_and_rss_must_reconcile_with_raw_samples(self):
         accounting = {"backend": "linux-cgroup-v2", "driver_and_provider": "outside the daemon process group and cgroup"}
         phase = {
