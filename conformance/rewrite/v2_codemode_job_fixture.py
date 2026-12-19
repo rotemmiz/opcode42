@@ -116,6 +116,11 @@ def exercise(daemon, state):
         until(lambda: all(row["id"] != job_id for row in listed()), f"{daemon.source} consumed {case}")
         require(sum(1 for row in history() if row.get("metadata", {}).get("jobID") == job_id
                     and row.get("metadata", {}).get("source") == "codemode") == 1, f"{daemon.source} repeated the {case} notice")
+        return item
+
+    def pending_notice(job_id):
+        return next((item for item in api("GET", SESSION + "/inbox")
+                     if item["type"] == "synthetic" and item["payload"].get("metadata", {}).get("jobID") == job_id), None)
 
     def release_fifo(case):
         try:
@@ -153,8 +158,19 @@ def exercise(daemon, state):
             until(lambda: vanished([processes["cancel"]]), f"{daemon.source} stopped the cancelled script shell")
             require(not notice(cancelled), f"{daemon.source} sent an unsolicited cancellation notice during the run")
             restarted = submit("restart")
+            api("POST", f"/api/experimental/session/{SESSION_ID}/wait", status=204)
+            require([row["id"] for row in listed(status="running")] == [restarted],
+                    f"{daemon.source} lost the detached job before the crash")
         with server(daemon, state, workspace, env) as (port, _, _):
-            check_notice("restart", restarted, "cancelled")
+            # An idle owner receives the recovery notice in its inbox. A later prompt delivers it to history.
+            queued = until(lambda: pending_notice(restarted), f"{daemon.source} queued the restart notice", timeout=25)
+            require(queued["payload"]["metadata"] == {"source": "codemode", "jobID": restarted, "state": "cancelled"}
+                    and not notice(restarted), f"{daemon.source} did not keep the idle owner's restart notice queued")
+            api("POST", SESSION + "/prompt", {"text": "Continue after the server restart."})
+            api("POST", f"/api/experimental/session/{SESSION_ID}/wait", status=204)
+            delivered = check_notice("restart", restarted, "cancelled")
+            require(delivered["id"] == queued["id"] and not pending_notice(restarted),
+                    f"{daemon.source} did not consume the original restart receipt")
             require((workspace / "restart.starts").read_text() == "started\n", f"{daemon.source} replayed the interrupted script")
             until(lambda: vanished([processes["restart"]]), f"{daemon.source} stopped the interrupted script shell")
             checks["restart did not replay the script"] = True
