@@ -84,7 +84,8 @@ permissions:
 jobs:
   android-e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # The debug workflow builds the APKs and runs the full matrix on both backends.
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
