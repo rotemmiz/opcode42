@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 from capture import normalize, probe
+from capture_v2_persistent_restart import until
 from loopback_tls_fixture import loopback_tls_proxy
 from released_process_fixture import isolated_environment
 from v2_bootstrap_fixture import FixtureHTTPHandler, PASSWORD, USER, loopback_http, pair_checks, prepare, server
@@ -196,7 +197,10 @@ export default {
             call("plugin invalid output", scoped(ROUTE, plugin_scope), body={"query": "invalid result"}, status=503)
             call("plugin error", scoped(ROUTE, plugin_scope), body={"query": "failure"}, status=503)
             call("plugin scoped away", ROUTE, body={"query": "fixture", "providerID": "fixture"}, status=400)
-            await_provider(scoped(PROVIDERS, random_scope), "exa")
+            # Built-in providers can appear before the location's search policy is applied.
+            random_catalog = scoped(PROVIDERS, random_scope)
+            until(lambda: [item["id"] for item in call("random providers", random_catalog, record=False)]
+                  == ["exa", "tavily"], "random search policy", timeout=4)
             random_query = scoped(ROUTE, random_scope)
             before = len(request_log)
             initial = call("random initial", random_query, body={"query": "first"}, record=False)["providerID"]

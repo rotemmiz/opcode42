@@ -121,7 +121,7 @@ def check_skill_plugin(port, directory, neighbor, environment, check):
     ready("reactivated", active, revision=1)
 
 
-def check_gui_plugins(port, directory, neighbor, environment, check):
+def check_gui_plugins(port, directory, neighbor, environment, check, *, reopen_source_watch):
     initialize_workspace(directory, environment)
     package = copytree(GUI_PLUGIN, directory.parent / "GUI package λ")
     only = directory.parent / "GUI-only package"
@@ -236,15 +236,22 @@ def check_gui_plugins(port, directory, neighbor, environment, check):
     package.rename(package.with_name("GUI retired"))
     incoming.rename(package)
     check("source-directory-replaced", wait_marker("DESKTOP44"), 200)
-    replace(dependency, 'export const marker = "DESKTOP45";\n')
-    check("source-directory-watch-rearmed", wait_marker("DESKTOP45"), 200)
-    check("source-config-untouched", sha256(config) == config_digest, True)
+
+    def check_second_edit(label):
+        replace(dependency, 'export const marker = "DESKTOP45";\n')
+        check(label, wait_marker("DESKTOP45"), 200)
+
+    if not reopen_source_watch:
+        check_second_edit("source-directory-watch-rearmed")
 
     check("gui-eviction", fixture_request(port, scoped("/api/debug/location", directory), AUTHORIZATION, method="DELETE"),
           {"status": 204, "media_type": None})
     check("gui-evicted-scope", bundle(), missing(GUI_ID))
     activate_fixture_plugin(port, directory)
+    if reopen_source_watch:
+        check_second_edit("source-directory-edit-after-reopen")
     match("gui-reopened-scope", bundle(), updated_code, options)
+    check("source-config-untouched", sha256(config) == config_digest, True)
 
 
 def collect(daemon, state, report):
@@ -398,7 +405,10 @@ def collect(daemon, state, report):
             request(label + "-rpc-after-reload", scoped(RPC + "/status", directory), method="POST",
                     body={"input": {}}, expected=(200, {"output": {"command": COMMAND, "last": last}}))
         check_skill_plugin(port, primary.parent / "Plugin skill λ", primary, environment, check)
-        check_gui_plugins(port, primary.parent / "Plugin GUI λ", primary, environment, check)
+        # Stock 2.4.5 retains the Linux watch on the renamed external package directory.
+        # Reopening the location recreates its watch. Go requires automatic watch rearming.
+        check_gui_plugins(port, primary.parent / "Plugin GUI λ", primary, environment, check,
+                          reopen_source_watch=daemon.source == "pinned-release" and sys.platform == "linux")
 
 
 def main():
