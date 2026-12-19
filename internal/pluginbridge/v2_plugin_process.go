@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -35,6 +36,9 @@ func (host *V2Host) startPluginProcess(ctx context.Context, directory string, ar
 	if err != nil {
 		_ = os.Remove(root)
 		return nil, err
+	}
+	if !slices.Contains(args, "--browser-worker") {
+		configureWorkspaceAllocator(cmd)
 	}
 	input, err := cmd.StdinPipe()
 	if err == nil {
@@ -158,11 +162,18 @@ func (host *V2Host) pluginWorker(ctx, lifetime context.Context, directory string
 	if err != nil {
 		return v2Worker{}, err
 	}
-	// Return unused allocator pages promptly across isolated macOS ARM64 workers.
-	if _, configured := os.LookupEnv("MIMALLOC_PURGE_DELAY"); !configured && runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
-		command.Env = append(command.Env, "MIMALLOC_PURGE_DELAY=0")
-	}
+	configureWorkspaceAllocator(command)
 	return startV2Worker(lifetime, command, request)
+}
+
+// Return unused allocator pages promptly in workspace workers on macOS ARM64.
+func configureWorkspaceAllocator(cmd *exec.Cmd) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		return
+	}
+	if _, configured := os.LookupEnv("MIMALLOC_PURGE_DELAY"); !configured {
+		cmd.Env = append(cmd.Env, "MIMALLOC_PURGE_DELAY=0")
+	}
 }
 
 // watchSharedExit reconciles the last published registrations after a shared
