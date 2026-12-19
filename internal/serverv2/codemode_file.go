@@ -123,7 +123,7 @@ func (tools *promptTools) readToolFile(ctx context.Context, turn promptExecution
 ) (codeModeFileReply, error) {
 	directory, project := turn.fileWorkspace()
 	requested := resolveLocationPath(directory, path)
-	target, err := tools.readToolTarget(ctx, turn.row.ID, project, requested, permission)
+	target, err := tools.readToolTarget(ctx, turn.row.ID, directory, project, requested, permission)
 	if err != nil {
 		return codeModeFileReply{}, err
 	}
@@ -190,10 +190,10 @@ func (tools *promptTools) readToolFile(ctx context.Context, turn promptExecution
 }
 
 func (tools *promptTools) removeCodeModeFile(ctx context.Context, turn promptExecution, requested string, permission permissionInput) error {
-	_, project := turn.fileWorkspace()
+	directory, project := turn.fileWorkspace()
 	// Authorize the link and its target, but unlink the name the script
 	// opened. An authorized symlink operation must not remove its target.
-	target, err := resolveToolFile(project, requested)
+	target, err := resolveToolFile(directory, project, requested)
 	if err != nil {
 		return err
 	}

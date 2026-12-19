@@ -71,7 +71,7 @@ func (tools *promptTools) authorizeSearch(ctx context.Context, turn promptExecut
 		return target, err
 	}
 	physical := workspaceFilePath(directory, workspace, requested)
-	file, err := resolveToolFile(project, physical)
+	file, err := resolveToolFile(workspace, project, physical)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return target, shellToolFault("Search path does not exist: %s", name)
 	}

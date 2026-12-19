@@ -263,7 +263,7 @@ func (runtime *videoRuntime) saveSessionVideo(ctx context.Context, owner session
 		return err
 	}
 	if target.Requested != "" {
-		resource, external := writePermissionPaths(target.ProjectRoot, path)
+		resource, external := filePermissionPaths(job.location, target.ProjectRoot, path)
 		tools := runtime.prompts.tools
 		permission := func(action, resource string, approve bool) error {
 			save := []string{resource}

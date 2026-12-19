@@ -105,7 +105,7 @@ func (runtime *imageRuntime) run(ctx context.Context, job imageJob, target image
 	var closeFile func()
 	if err == nil {
 		target.path = job.info.Path + imageExtension(data)
-		save, closeFile, err = runtime.prompts.tools.prepareImageSave(ctx, job.info.SessionID, target, data)
+		save, closeFile, err = runtime.prompts.tools.prepareImageSave(ctx, job.info.SessionID, job.directory, target, data)
 		if closeFile != nil {
 			defer closeFile()
 		}

@@ -110,13 +110,13 @@ func (tools *promptTools) generateImage(ctx context.Context, turn promptExecutio
 	stem := filepath.Join(turn.runtime.temporaryDir, "images", sessionID, jobID)
 	if input.Path != "" {
 		target.requested = resolveLocationPath(directory, input.Path)
-		resolved, err := resolveToolFile(target.project, target.requested)
+		resolved, err := resolveToolFile(directory, target.project, target.requested)
 		if err != nil {
 			return nil, nil, err
 		}
 		target.initial = resolved.resolved
 		stem = imageStem(target.initial)
-		png, err := resolveToolFile(target.project, stem+".png")
+		png, err := resolveToolFile(directory, target.project, stem+".png")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -204,14 +204,14 @@ func (tools *promptTools) imageReference(ctx context.Context, sessionID, directo
 	return imagegen.InputFile{Data: base64.StdEncoding.EncodeToString(data), MIME: kind}, nil
 }
 
-func (tools *promptTools) prepareImageSave(ctx context.Context, sessionID string, target imageTarget, data []byte) (func() error, func(), error) {
+func (tools *promptTools) prepareImageSave(ctx context.Context, sessionID, directory string, target imageTarget, data []byte) (func() error, func(), error) {
 	requested := target.requested
 	if requested == "" {
 		requested = target.path
 	} else if target.path != target.initial {
 		requested = imageStem(requested) + filepath.Ext(target.path)
 	}
-	resolved, err := resolveToolFile(target.project, requested)
+	resolved, err := resolveToolFile(directory, target.project, requested)
 	if err != nil || resolved.resolved != target.path {
 		return nil, nil, errors.New("image output path changed after authorization")
 	}

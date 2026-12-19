@@ -90,7 +90,7 @@ func (tools *promptTools) generateVideo(ctx context.Context, turn promptExecutio
 	var output toolFileTarget
 	if input.Path != "" {
 		attachment.Requested = resolveLocationPath(directory, input.Path)
-		output, err = resolveToolFile(root, attachment.Requested)
+		output, err = resolveToolFile(directory, root, attachment.Requested)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -107,7 +107,7 @@ func (tools *promptTools) generateVideo(ctx context.Context, turn promptExecutio
 		return nil, nil, err
 	}
 	if output.resolved != "" {
-		sibling, err := resolveToolFile(root, siblingVideoPath(attachment.Requested, 1))
+		sibling, err := resolveToolFile(directory, root, siblingVideoPath(attachment.Requested, 1))
 		if err != nil {
 			return nil, nil, err
 		}

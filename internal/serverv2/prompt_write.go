@@ -109,7 +109,7 @@ func (tools *promptTools) putToolFile(ctx context.Context, turn promptExecution,
 	if err != nil {
 		return vcsFileDiff{}, err
 	}
-	if err := tools.authorizeWrite(ctx, turn.row.ID, file.editPermission(permission, &change)); err != nil {
+	if err := tools.authorizePromptTool(ctx, turn.row.ID, file.editPermission(permission, &change)); err != nil {
 		return vcsFileDiff{}, err
 	}
 	return change, file.install(ctx, turn, content, before, options)
@@ -125,7 +125,7 @@ type openedToolFile struct {
 func openToolFile(turn promptExecution, path string, authorizeExternal func([]string) error) (openedToolFile, error) {
 	directory, project := turn.fileWorkspace()
 	requested := resolveLocationPath(directory, path)
-	target, err := resolveToolFile(project, requested)
+	target, err := resolveToolFile(directory, project, requested)
 	if err != nil {
 		return openedToolFile{}, err
 	}
@@ -204,14 +204,14 @@ type toolFileTarget struct {
 	external  []string
 }
 
-func resolveToolFile(project, requested string) (toolFileTarget, error) {
+func resolveToolFile(directory, project, requested string) (toolFileTarget, error) {
 	resolved, err := shellPermissionPath("", requested)
 	if err != nil {
 		return toolFileTarget{}, err
 	}
 	target := toolFileTarget{resolved: resolved}
 	for _, path := range []string{requested, resolved} {
-		resource, external := writePermissionPaths(project, path)
+		resource, external := filePermissionPaths(directory, project, path)
 		if !slices.Contains(target.resources, resource) {
 			target.resources = append(target.resources, resource)
 		}
@@ -231,9 +231,14 @@ func (tools *promptTools) authorizeExternalFiles(ctx context.Context, sessionID 
 	})
 }
 
-func writePermissionPaths(root, target string) (resource, external string) {
-	if relative, inside := containedWorkspacePath(root, target); inside {
-		return filepath.ToSlash(relative), ""
+func filePermissionPaths(directory, project, target string) (resource, external string) {
+	// The worktree defines the internal boundary. Rules name internal files
+	// relative to the session location.
+	if relative, err := filepath.Rel(directory, target); err == nil {
+		_, insideProject := containedWorkspacePath(project, target)
+		if filepath.IsLocal(relative) || insideProject {
+			return filepath.ToSlash(relative), ""
+		}
 	}
 	return filepath.ToSlash(target), filepath.ToSlash(filepath.Join(filepath.Dir(target), "*"))
 }

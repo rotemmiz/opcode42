@@ -48,7 +48,7 @@ func (tools *promptTools) globCodeMode(ctx context.Context, turn promptExecution
 		return reply, err
 	}
 	physicalRequest := workspaceFilePath(directory, workspace, requested)
-	target, err := resolveToolFile(project, physicalRequest)
+	target, err := resolveToolFile(workspace, project, physicalRequest)
 	if err != nil {
 		if input.AllowMiss && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)) {
 			return reply, nil
@@ -56,16 +56,6 @@ func (tools *promptTools) globCodeMode(ctx context.Context, turn promptExecution
 		return reply, err
 	}
 	target.external = globDirectoryScopes(project, physicalRequest, target.resolved)
-	for i, resource := range target.resources {
-		if filepath.IsAbs(resource) {
-			continue
-		}
-		path, err := filepath.Rel(workspace, filepath.Join(project, resource))
-		if err != nil {
-			return reply, err
-		}
-		target.resources[i] = filepath.ToSlash(path)
-	}
 	if err := tools.authorizeToolRead(ctx, turn.row.ID, target, permission); err != nil {
 		return reply, err
 	}

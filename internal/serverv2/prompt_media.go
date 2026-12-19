@@ -10,7 +10,7 @@ func (tools *promptTools) readMediaFile(ctx context.Context, sessionID, director
 	limit int64, permission permissionInput,
 ) ([]byte, error) {
 	requested := resolveLocationPath(directory, path)
-	source, err := tools.readToolTarget(ctx, sessionID, project, requested, permission)
+	source, err := tools.readToolTarget(ctx, sessionID, directory, project, requested, permission)
 	if err != nil {
 		return nil, err
 	}
@@ -48,8 +48,8 @@ func (tools *promptTools) readMediaFile(ctx context.Context, sessionID, director
 	return readMediaBytes(file, path, limit)
 }
 
-func (tools *promptTools) readToolTarget(ctx context.Context, sessionID, project, requested string, permission permissionInput) (toolFileTarget, error) {
-	source, err := resolveToolFile(project, requested)
+func (tools *promptTools) readToolTarget(ctx context.Context, sessionID, directory, project, requested string, permission permissionInput) (toolFileTarget, error) {
+	source, err := resolveToolFile(directory, project, requested)
 	if err != nil {
 		return source, err
 	}
