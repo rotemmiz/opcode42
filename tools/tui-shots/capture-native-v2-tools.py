@@ -147,7 +147,9 @@ def capture_terminal(port, directory, output, executable, decoder, badge):
     terminal = runpy.run_path(str(HERE / "capture-native-v2-load.py"))["terminal"]
     with terminal(output, directory, executable, decoder, port, SESSION) as term:
         term.wait("native session attached", lambda: TITLE in term.screen and badge in term.screen)
-        term.send(PROMPT.encode() + b"\r")
+        term.send(PROMPT.encode())
+        term.wait("typed prompt rendered", lambda: PROMPT in term.screen)
+        term.send(b"\r")
         term.wait("running shell tool rendered", lambda: row_has_status(term.screen, lambda line:
                   any("\u2800" <= rune <= "\u28ff" for rune in line) or "running" in line.lower()))
         active = request(port, "/api/session/active")["data"]

@@ -169,7 +169,8 @@ def decisions(output, root, executable, binary, settings):
         form = next(entry for entry in fixture["forms"] if entry["id"] == "frm_android_conditional")
         permission = fixture["permission"]
         capture(output, root / "permission-client", executable, url, directory, "native-permission",
-                ["--session", permission["sessionID"]], '''Screenshot native-permission-pending.png
+                ["--session", permission["sessionID"]], '''Wait+Screen /Allow once/
+Screenshot native-permission-pending.png
 Enter
 Sleep 700ms
 Screenshot native-permission-settled.png''')
@@ -177,7 +178,8 @@ Screenshot native-permission-settled.png''')
         path = f"/api/session/{permission['sessionID']}/permission"
         assert probe(port, "GET", path, "opencode")["body"]["data"] == []
         capture(output, root / "form-client", executable, url, directory, "native-form",
-                ["--session", form["sessionID"]], '''Screenshot native-form-pending.png
+                ["--session", form["sessionID"]], '''Wait+Screen /Review preferences/
+Screenshot native-form-pending.png
 Right
 Enter
 Tab
