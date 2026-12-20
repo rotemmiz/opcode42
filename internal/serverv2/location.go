@@ -16,6 +16,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	whatwgurl "github.com/nlnwa/whatwg-url/url"
@@ -42,38 +44,32 @@ type locationNotFound struct {
 	Message  string            `json:"message"`
 }
 
-func locationHandler(cwd string, catalog *project.Catalog) http.HandlerFunc {
+func locationHandler(cwd string, catalog *project.Catalog, events *eventFeed) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		directory := normalizeRequestedDirectory(requestDirectory(r, cwd))
 		localPath := resolveLocationPath(cwd, directory)
-		info, err := os.Stat(localPath)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			writeJSON(w, http.StatusNotFound, locationNotFound{
-				Tag:      "LocationNotFoundError",
-				Location: map[string]string{"directory": directory},
-				Message:  "Location not found: " + directory,
-			})
-		case err != nil:
-			writeUnexpected(w, r, err)
-		case !info.IsDir():
-			writeUnexpected(w, r, errors.New("location is not a directory"))
-		default:
-			dir, err := openLocationDirectory(localPath)
-			if err != nil {
-				writeUnexpected(w, r, err)
-				return
-			}
-			_ = dir.Close()
-			found := resolveLocationProject(r.Context(), worktree.Resolve(localPath))
-			if err := catalog.Discover(r.Context(), project.Discovered{
-				ID: found.ID, Directory: found.Directory, Canonical: found.Canonical, VCS: found.VCS,
-			}); err != nil {
-				writeUnexpected(w, r, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, locationInfo{Directory: directory, Project: found})
+		if !validateWorkspaceDirectory(w, r, directory, localPath) {
+			return
 		}
+		dir, err := openLocationDirectory(localPath)
+		if err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+		_ = dir.Close()
+		holdLocation(r.Context(), localPath)
+		found := resolveLiveLocationProject(r.Context(), worktree.Resolve(localPath))
+		updated, err := catalog.Discover(r.Context(), project.Discovered{
+			ID: found.ID, Directory: found.Directory, Canonical: found.Canonical, VCS: found.VCS,
+		})
+		if err != nil {
+			writeUnexpected(w, r, err)
+			return
+		}
+		if updated != nil {
+			events.publishVolatile("project.updated", localPath, *updated)
+		}
+		writeJSON(w, http.StatusOK, locationInfo{Directory: directory, Project: found})
 	}
 }
 
@@ -97,32 +93,64 @@ func requestDirectory(r *http.Request, cwd string) string {
 	return cwd
 }
 
+func validLocationQuery(w http.ResponseWriter, r *http.Request) bool {
+	for range formValues(r.URL.RawQuery, "location") {
+		writeJSON(w, http.StatusBadRequest, invalidRequest("Query", "location", "Expected object"))
+		return false
+	}
+	return true
+}
+
+func validateWorkspaceDirectory(w http.ResponseWriter, r *http.Request, directory, absolute string) bool {
+	info, err := os.Stat(absolute)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		writeJSON(w, http.StatusNotFound, locationNotFound{
+			Tag: "LocationNotFoundError", Location: map[string]string{"directory": directory},
+			Message: "Location not found: " + directory,
+		})
+	case err != nil:
+		writeUnexpected(w, r, err)
+	case !info.IsDir():
+		writeUnexpected(w, r, errors.New("location is not a directory"))
+	default:
+		return true
+	}
+	return false
+}
+
 func resolveLocationProject(ctx context.Context, directory string) locationProject {
+	root, provider := locationVCSRoot(directory)
+	switch provider {
+	case "git":
+		if project, ok := gitLocationProject(ctx, root); ok {
+			return project
+		}
+	case "hg":
+		id := cachedLocationID(filepath.Join(root, ".hg"))
+		if id == "" {
+			if output, err := locationHgCommand(ctx, root, "log", "-r", "roots(all())", "-T", "{node}\n").Output(); err == nil {
+				id = firstLocationRoot(string(output))
+			}
+		}
+		return locationProject{ID: locationID(id, root), Directory: root, Canonical: root, VCS: provider}
+	}
+	return locationProject{ID: locationID("", directory), Directory: directory, Canonical: directory}
+}
+
+func locationVCSRoot(directory string) (root, provider string) {
 	for current := directory; ; current = filepath.Dir(current) {
 		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
-			if project, ok := gitLocationProject(ctx, current); ok {
-				return project
-			}
-			break
+			return current, "git"
 		}
 		if _, err := os.Stat(filepath.Join(current, ".hg")); err == nil {
-			id := cachedLocationID(filepath.Join(current, ".hg"))
-			if id == "" {
-				cmd := exec.CommandContext(ctx, "hg", "log", "-r", "roots(all())", "-T", "{node}\n")
-				cmd.Dir = current
-				// A location lookup must not load repository hooks or extensions.
-				cmd.Env = append(cmd.Environ(), "HGPLAIN=1", "HGRCSKIPREPO=1", "HGRCPATH="+os.DevNull)
-				if output, err := cmd.Output(); err == nil {
-					id = firstLocationRoot(string(output))
-				}
-			}
-			return locationProject{ID: locationID(id, current), Directory: current, Canonical: current, VCS: "hg"}
+			return current, "hg"
 		}
 		if filepath.Dir(current) == current {
 			break
 		}
 	}
-	return locationProject{ID: locationID("", directory), Directory: directory, Canonical: directory}
+	return "", ""
 }
 
 func gitLocationProject(ctx context.Context, root string) (locationProject, bool) {
@@ -169,13 +197,44 @@ func gitLocationProject(ctx context.Context, root string) (locationProject, bool
 }
 
 func runLocationGit(ctx context.Context, directory string, arguments ...string) (string, error) {
+	output, err := locationGitCommand(ctx, directory, arguments...).Output()
+	return string(output), err
+}
+
+var developerGit = sync.OnceValue(func() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "/usr/bin/xcrun", "--find", "git").Output()
+	path := strings.TrimSuffix(string(output), "\n")
+	if err != nil || !filepath.IsAbs(path) {
+		return ""
+	}
+	return path
+})
+
+func locationGitCommand(ctx context.Context, directory string, arguments ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", arguments...)
+	if runtime.GOOS == "darwin" && cmd.Path == "/usr/bin/git" {
+		// Resolve Apple's developer-tools launcher once. Git selected by PATH still wins.
+		if path := developerGit(); path != "" {
+			if selected, err := exec.LookPath(path); err == nil {
+				cmd.Path = selected
+			}
+		}
+	}
 	cmd.Dir = directory
 	// History lookup uses local objects even in a partial clone. An empty allowlist
 	// also blocks transport helpers on Git versions without GIT_NO_LAZY_FETCH.
 	cmd.Env = append(cmd.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_OPTIONAL_LOCKS=0")
-	output, err := cmd.Output()
-	return string(output), err
+	return cmd
+}
+
+func locationHgCommand(ctx context.Context, directory string, arguments ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "hg", arguments...)
+	cmd.Dir = directory
+	// Workspace operations must not load repository hooks or extensions.
+	cmd.Env = append(cmd.Environ(), "HGPLAIN=1", "HGRCSKIPREPO=1", "HGRCPATH="+os.DevNull)
+	return cmd
 }
 
 func resolveLocationPath(directory, path string) string {

@@ -14,15 +14,16 @@
 #      touch ~/.local/share/opencode.
 
 HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+CAPTURE_STATE="${OPCODE_CAPTURE_STATE:-$HARNESS_DIR/state}"
 
 # opencode daemon isolation (XDG)
-export XDG_DATA_HOME="$HARNESS_DIR/state/data"
-export XDG_CONFIG_HOME="$HARNESS_DIR/state/config"
-export XDG_CACHE_HOME="$HARNESS_DIR/state/cache"
-export XDG_STATE_HOME="$HARNESS_DIR/state/xstate"
+export XDG_DATA_HOME="$CAPTURE_STATE/data"
+export XDG_CONFIG_HOME="$CAPTURE_STATE/config"
+export XDG_CACHE_HOME="$CAPTURE_STATE/cache"
+export XDG_STATE_HOME="$CAPTURE_STATE/xstate"
 
 # opcode-tui isolation: override HOME so os.UserConfigDir() → sandboxed dir on macOS
-FAKE_HOME="$HARNESS_DIR/state/fakehome"
+FAKE_HOME="$CAPTURE_STATE/fakehome"
 export HOME="$FAKE_HOME"
 export OPCODE_TUI_HOME="$FAKE_HOME"   # informational; not used by code
 

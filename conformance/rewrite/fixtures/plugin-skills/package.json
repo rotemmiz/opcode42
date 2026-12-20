@@ -1,0 +1,8 @@
+{
+  "name": "opcode42-skill-fixture",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./server": "./server.js"
+  }
+}

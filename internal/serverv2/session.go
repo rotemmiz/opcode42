@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -18,28 +19,34 @@ import (
 const invalidSessionID = `Expected a string starting with "ses"`
 
 type sessionReadInfo struct {
-	ID        string          `json:"id"`
-	ParentID  string          `json:"parentID,omitempty"`
-	ProjectID string          `json:"projectID"`
-	Agent     *string         `json:"agent,omitempty"`
-	Model     *sessionModel   `json:"model,omitempty"`
-	Cost      float64         `json:"cost"`
-	Tokens    session.Tokens  `json:"tokens"`
-	Time      sessionReadTime `json:"time"`
-	Title     string          `json:"title"`
-	Subpath   string          `json:"subpath,omitempty"`
-	Location  sessionLocation `json:"location"`
+	ID          string          `json:"id"`
+	ParentID    string          `json:"parentID,omitempty"`
+	Fork        *session.V2Fork `json:"fork,omitempty"`
+	ProjectID   string          `json:"projectID"`
+	Agent       *string         `json:"agent,omitempty"`
+	Model       *sessionModel   `json:"model,omitempty"`
+	Cost        float64         `json:"cost"`
+	Tokens      session.Tokens  `json:"tokens"`
+	Time        sessionReadTime `json:"time"`
+	Title       *string         `json:"title,omitempty"`
+	Subpath     string          `json:"subpath,omitempty"`
+	Location    sessionLocation `json:"location"`
+	Metadata    json.RawMessage `json:"metadata,omitempty"`
+	Permissions json.RawMessage `json:"permissions,omitempty"`
+	Outcome     *string         `json:"outcome,omitempty"`
+	Revert      json.RawMessage `json:"revert,omitempty"`
 }
 
 type sessionReadTime struct {
-	Created  int64  `json:"created"`
-	Updated  int64  `json:"updated"`
-	Archived *int64 `json:"archived,omitempty"`
+	Created  json.Number  `json:"created"`
+	Updated  int64        `json:"updated"`
+	Archived *json.Number `json:"archived,omitempty"`
+	Busy     *float64     `json:"busy,omitempty"`
+	Idle     *float64     `json:"idle,omitempty"`
+	Viewed   *float64     `json:"viewed,omitempty"`
 }
 
-type sessionLocation struct {
-	Directory string `json:"directory"`
-}
+type sessionLocation = session.V2Location
 
 type sessionModel struct {
 	ID         string `json:"id"`
@@ -47,18 +54,45 @@ type sessionModel struct {
 	Variant    string `json:"variant"`
 }
 
+func nativeSessionVariant(row session.ReadRow) string {
+	if row.Native != nil && row.Native.Variant != nil {
+		return *row.Native.Variant
+	}
+	return "default"
+}
+
 func nativeSession(row session.ReadRow) sessionReadInfo {
 	info := sessionReadInfo{
 		ID: row.ID, ParentID: row.ParentID, ProjectID: row.ProjectID,
-		Cost: row.Cost, Tokens: row.Tokens, Title: row.Title, Subpath: row.Path,
-		Time:     sessionReadTime{Created: row.Time.Created, Updated: row.Time.Updated, Archived: row.Time.Archived},
+		Cost: row.Cost, Tokens: row.Tokens, Title: &row.Title, Subpath: row.Path,
+		Time:     sessionReadTime{Created: json.Number(strconv.FormatInt(row.Time.Created, 10)), Updated: row.Time.Updated},
 		Location: sessionLocation{Directory: row.Directory},
 	}
 	if row.HasAgent {
 		info.Agent = &row.Agent
 	}
 	if row.HasModel {
-		info.Model = &sessionModel{ID: row.ModelID, ProviderID: row.ProviderID, Variant: "default"}
+		info.Model = &sessionModel{ID: row.ModelID, ProviderID: row.ProviderID, Variant: nativeSessionVariant(row)}
+	}
+	if row.Time.Archived != nil {
+		archived := json.Number(strconv.FormatInt(*row.Time.Archived, 10))
+		info.Time.Archived = &archived
+	}
+	if fields := row.Native; fields != nil {
+		if !fields.TitlePresent && row.Title == "" {
+			info.Title = nil
+		}
+		info.Metadata, info.Permissions, info.Outcome = fields.Metadata, fields.Permissions, fields.Outcome
+		info.Fork, info.Revert = fields.Fork, fields.Revert
+		info.Time.Busy, info.Time.Idle, info.Time.Viewed = fields.Busy, fields.Idle, fields.Viewed
+		// Keep millisecond integers in decimal form for clients with Long fields.
+		if fields.Created != nil {
+			info.Time.Created = json.Number(strconv.FormatFloat(*fields.Created, 'f', -1, 64))
+		}
+		if fields.Archived != nil {
+			archived := json.Number(strconv.FormatFloat(*fields.Archived, 'f', -1, 64))
+			info.Time.Archived = &archived
+		}
 	}
 	return info
 }
@@ -138,6 +172,26 @@ func sessionPathID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return id, true
 }
 
+func fieldSessionPathID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id, err := url.PathUnescape(chi.URLParam(r, "sessionID"))
+	if err != nil || !utf8.ValidString(id) {
+		notFound(w, r)
+		return "", false
+	}
+	if !validSessionID(id) {
+		writeInvalidSessionID(w)
+		return "", false
+	}
+	return id, true
+}
+
+func writeInvalidSessionID(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, struct {
+		apiError
+		Field string `json:"field"`
+	}{apiError{Tag: "InvalidRequestError", Message: "Invalid session ID"}, "sessionID"})
+}
+
 func writeSessionNotFound(w http.ResponseWriter, id string) {
 	writeJSON(w, http.StatusNotFound, struct {
 		apiError
@@ -161,20 +215,24 @@ func sessionGetHandler(store *session.Store) http.HandlerFunc {
 		case err != nil:
 			writeUnexpected(w, r, err)
 		default:
-			writeJSON(w, http.StatusOK, struct {
-				Data sessionReadInfo `json:"data"`
-			}{Data: nativeSession(row)})
+			writeSession(w, row)
 		}
 	}
+}
+
+func writeSession(w http.ResponseWriter, row session.ReadRow) {
+	writeJSON(w, http.StatusOK, struct {
+		Data sessionReadInfo `json:"data"`
+	}{Data: nativeSession(row)})
 }
 
 type activeSession struct {
 	Type string `json:"type"`
 }
 
-func sessionActiveHandler(runs *runstate.RunState) http.HandlerFunc {
+func sessionActiveHandler(runs *runstate.RunState, prompts *promptRuntime) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		ids := runs.ActiveSessions()
+		ids := append(runs.ActiveSessions(), prompts.activeSessions()...)
 		data := make(map[string]activeSession, len(ids))
 		for _, id := range ids {
 			data[id] = activeSession{Type: "running"}

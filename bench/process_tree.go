@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -17,13 +18,15 @@ import (
 )
 
 type processReading struct {
-	PID        int     `json:"pid"`
-	ParentPID  int     `json:"parent_pid"`
-	Group      int     `json:"process_group"`
-	Start      string  `json:"start"`
-	RSSKiB     int     `json:"rss_kib"`
-	CPUSeconds float64 `json:"cpu_seconds"`
-	WaitedCPU  float64 `json:"waited_child_cpu_seconds,omitempty"`
+	PID            int     `json:"pid"`
+	ParentPID      int     `json:"parent_pid"`
+	Group          int     `json:"process_group"`
+	Start          string  `json:"start"`
+	Executable     string  `json:"executable"`
+	FootprintBytes uint64  `json:"physical_footprint_bytes,omitempty"`
+	RSSKiB         int     `json:"rss_kib"`
+	CPUSeconds     float64 `json:"cpu_seconds"`
+	WaitedCPU      float64 `json:"waited_child_cpu_seconds,omitempty"`
 }
 
 type processIdentity struct {
@@ -94,7 +97,9 @@ func processInventory(raw []byte) ([]processReading, error) {
 	var rows []processReading
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 6 {
+		// In the C locale lstart occupies five fields. The final comm
+		// column is the executable name, without the process arguments.
+		if len(fields) < 11 {
 			continue
 		}
 		pid, pErr := strconv.Atoi(fields[0])
@@ -106,19 +111,26 @@ func processInventory(raw []byte) ([]processReading, error) {
 			return nil, fmt.Errorf("invalid process inventory row %q", line)
 		}
 		rows = append(rows, processReading{
-			PID: pid, ParentPID: parent, Group: group, RSSKiB: rss, CPUSeconds: cpu, Start: strings.Join(fields[5:], " "),
+			PID: pid, ParentPID: parent, Group: group, RSSKiB: rss, CPUSeconds: cpu,
+			Start: strings.Join(fields[5:10], " "), Executable: filepath.Base(strings.Join(fields[10:], " ")),
 		})
 	}
 	return rows, nil
 }
 
+func readProcessInventory(ctx context.Context) ([]processReading, error) {
+	cmd := exec.CommandContext(ctx, "ps", "-ww", "-axo", "pid=,ppid=,pgid=,rss=,time=,lstart=,comm=")
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("read process inventory: %w", err)
+	}
+	return processInventory(out)
+}
+
 func (s treeSampler) read(ctx context.Context) (treeSample, error) {
 	var sample treeSample
-	out, err := exec.CommandContext(ctx, "ps", "-axo", "pid=,ppid=,pgid=,rss=,time=,lstart=").Output()
-	if err != nil {
-		return sample, fmt.Errorf("read process inventory: %w", err)
-	}
-	rows, err := processInventory(out)
+	rows, err := readProcessInventory(ctx)
 	if err != nil {
 		return sample, err
 	}
@@ -151,7 +163,7 @@ func (s treeSampler) read(ctx context.Context) (treeSample, error) {
 			}
 		}
 		if hasDarwinRusage {
-			if err := readDarwinProcessCPU(&row); errors.Is(err, syscall.ESRCH) {
+			if err := readDarwinProcessUsage(&row); errors.Is(err, syscall.ESRCH) {
 				continue
 			} else if err != nil {
 				return sample, err
@@ -180,6 +192,43 @@ func (s treeSampler) linuxReading(reading *processReading) error {
 		return err
 	}
 	return readLinuxProcessStat(raw, s.tickHz, s.pageKiB, reading)
+}
+
+type proportionalMemory struct {
+	PID        int     `json:"pid"`
+	Executable string  `json:"executable"`
+	PSSKiB     *uint64 `json:"pss_kib,omitempty"`
+}
+
+func (s treeSampler) linuxPSS(readings []processReading) []proportionalMemory {
+	result := make([]proportionalMemory, 0, len(readings))
+	for _, process := range readings {
+		result = append(result, proportionalMemory{PID: process.PID, Executable: process.Executable,
+			PSSKiB: s.readLinuxPSS(process)})
+	}
+	return result
+}
+
+func (s treeSampler) readLinuxPSS(process processReading) *uint64 {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/smaps_rollup", process.PID))
+	if err != nil {
+		return nil
+	}
+	current := process
+	if s.linuxReading(&current) != nil || current.Start != process.Start {
+		return nil
+	}
+	_, pss, _ := strings.Cut(string(data), "\nPss:")
+	line, _, _ := strings.Cut(pss, "\n")
+	fields := strings.Fields(line)
+	if len(fields) != 2 || fields[1] != "kB" {
+		return nil
+	}
+	kib, err := strconv.ParseUint(fields[0], 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &kib
 }
 
 func readLinuxProcessStat(raw []byte, tickHz float64, pageKiB int, reading *processReading) error {
@@ -242,6 +291,8 @@ type phaseResult struct {
 	CPUSeconds                   float64      `json:"cpu_seconds_observed"`
 	MedianRSSKiB                 float64      `json:"median_rss_kib"`
 	PeakRSSKiB                   float64      `json:"peak_rss_kib"`
+	MedianFootprintBytes         *float64     `json:"median_physical_footprint_bytes,omitempty"`
+	PeakFootprintBytes           *float64     `json:"peak_physical_footprint_bytes,omitempty"`
 	CPUUserSeconds               *float64     `json:"cpu_user_seconds,omitempty"`
 	CPUSystemSeconds             *float64     `json:"cpu_system_seconds,omitempty"`
 	MedianCgroupMemoryBytes      *float64     `json:"median_cgroup_memory_bytes,omitempty"`
@@ -297,19 +348,29 @@ func samplePhase(ctx context.Context, sampler treeSampler, interval time.Duratio
 
 func summarizePhase(samples []treeSample, elapsed time.Duration) phaseResult {
 	result := phaseResult{WallMS: milliseconds(elapsed), Samples: samples}
-	var rss, charged []float64
+	var rss, footprint, charged []float64
 	for _, sample := range samples {
-		sum := 0
+		var sumRSS int
+		var sumFootprint uint64
 		for _, process := range sample.Processes {
-			sum += process.RSSKiB
+			sumRSS += process.RSSKiB
+			sumFootprint += process.FootprintBytes
 		}
-		rss = append(rss, float64(sum))
+		rss = append(rss, float64(sumRSS))
+		if sumFootprint > 0 {
+			footprint = append(footprint, float64(sumFootprint))
+		}
 		if sample.Cgroup != nil && sample.Cgroup.MemoryCurrent != nil {
 			charged = append(charged, float64(*sample.Cgroup.MemoryCurrent))
 		}
 	}
 	slices.Sort(rss)
 	result.MedianRSSKiB, result.PeakRSSKiB = percentile(rss, 50), rss[len(rss)-1]
+	if len(footprint) != 0 {
+		slices.Sort(footprint)
+		median, peak := percentile(footprint, 50), footprint[len(footprint)-1]
+		result.MedianFootprintBytes, result.PeakFootprintBytes = &median, &peak
+	}
 	if len(charged) != 0 {
 		slices.Sort(charged)
 		median, peak := percentile(charged, 50), charged[len(charged)-1]

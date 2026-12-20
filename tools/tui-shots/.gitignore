@@ -11,9 +11,6 @@ out/
 # Opencode daemon + opcode-tui KV state (generated at runtime)
 state/
 
-# The fixture source tree is tracked; fixture-empty is just a dir marker
-fixture-empty/
-
 # Stray test files
 *.tape~
 _*.gif

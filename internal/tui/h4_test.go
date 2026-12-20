@@ -127,7 +127,8 @@ func TestH4_ModalMouseMotion_OutsidePanelIsNoop(t *testing.T) {
 // TestH4_ModalMouseClick_SelectsAndSubmits clicks the first palette row
 // ("New session") and asserts the same dispatch as pressing enter would.
 func TestH4_ModalMouseClick_SelectsAndSubmits(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
+	m.serverVersion = "2.4.5"
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
 	m.modal, m.modalSel = modalPalette, 0
 
@@ -148,7 +149,7 @@ func TestH4_ModalMouseClick_SelectsAndSubmits(t *testing.T) {
 // row ("Switch session") — proving the click both moves modalSel AND submits
 // the clicked row, not the previously-selected one.
 func TestH4_ModalMouseClick_DifferentRowSelectsThatRow(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
 	m.modal, m.modalSel = modalPalette, 0 // starts on "New session"
 
@@ -160,8 +161,8 @@ func TestH4_ModalMouseClick_DifferentRowSelectsThatRow(t *testing.T) {
 	x, y := px+2, py+2+b.rowFirstLine+1 // row index 1 = "Switch session"
 
 	next, cmd := step(t, m, tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
-	if next.modal != modalSessions || cmd == nil {
-		t.Fatalf("click on 'Switch session' should open the sessions modal + load, modal=%v cmd=%v", next.modal, cmd != nil)
+	if next.modal != modalSessions || cmd != nil {
+		t.Fatalf("click on 'Switch session' should open the cached sessions modal, modal=%v cmd=%v", next.modal, cmd != nil)
 	}
 }
 
@@ -234,7 +235,8 @@ func TestH4_AutocompleteMouseMotion_OutsidePopupIsNoop(t *testing.T) {
 // TestH4_AutocompleteMouseClick_AcceptsSlash clicks the single "/models"
 // match and asserts it runs the same as pressing enter would.
 func TestH4_AutocompleteMouseClick_AcceptsSlash(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
+	m.serverVersion = "2.4.5"
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.input.SetValue("/models")
 	m, _ = m.refreshAutocomplete()
@@ -315,7 +317,7 @@ func TestH4_PermissionOutranksModalMouse(t *testing.T) {
 	m = openSes(m, "ses_1")
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
 	m.modal, m.modalSel = modalPalette, 0
-	m.store = m.store.Reduce(permEvent(t, "perm_1", "bash", map[string]any{"command": "ls"}))
+	m = askPermission(t, m, "bash", map[string]any{"command": "ls"})
 	if m.pendingPermission() == nil {
 		t.Fatal("setup: pendingPermission nil")
 	}

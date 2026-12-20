@@ -5,7 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 // Note: stripANSI is defined in ptypane_test.go (package-level, same test package).
@@ -167,14 +170,13 @@ func TestBodyLines_UpdatedOnStoreChange(t *testing.T) {
 	m.ensureMDCache()
 	m = m.rerenderFull()
 
-	v1 := m.store.version
-	m.store = m.store.Reduce(ev("message.part.delta", map[string]any{
-		"messageID": "msg_2", "partID": "prt_4", "field": "text", "delta": " Updated!",
-	}))
-	if m.store.version <= v1 {
-		t.Fatal("store.version did not increment after Reduce")
+	version := m.store.version
+	m, _ = step(t, m, nativeFrameMsg{frame: openv2.Event{
+		Type: "session.text.delta", Data: json.RawMessage(`{"sessionID":"ses_1","assistantMessageID":"msg_2","ordinal":3,"delta":"Updated!"}`),
+	}})
+	if m.store.version <= version {
+		t.Fatal("text delta did not invalidate the render cache")
 	}
-	m = m.rerenderFull()
 
 	found := false
 	for _, line := range m.bodyLines {
@@ -295,16 +297,11 @@ func TestSidebar_UpdatedOnStoreChange(t *testing.T) {
 	m = m.rerenderFull()
 	s1 := m.sidebarRendered
 
-	v1 := m.store.version
-	// Apply a store change (new session.updated event — changes the sidebar's
-	// session title + token display).
-	m.store = m.store.Reduce(ev("session.updated", map[string]any{"info": map[string]any{
-		"id": "ses_1", "title": "Updated title",
-	}}))
-	if m.store.version <= v1 {
-		t.Fatal("store.version did not increment")
+	version := m.store.version
+	m, _ = step(t, m, renamedMsg{session: Session{ID: "ses_1", Title: "Updated title"}})
+	if m.store.version <= version {
+		t.Fatal("rename did not invalidate the render cache")
 	}
-	m = m.rerenderFull()
 
 	// The sidebar should have been rebuilt (the title changed → the sidebar
 	// content differs).
@@ -340,26 +337,60 @@ func TestChildStatusMap_RecomputedOnStoreChange(t *testing.T) {
 
 	// A store change (one child completes) → recompute → map reflects the
 	// new status.
-	m.store = m.store.Reduce(ev("message.part.updated", map[string]any{
-		"part": map[string]any{
-			"id": "p_task_a", "messageID": "msg_parent",
-			"type": "tool", "tool": "task",
-			"state": map[string]any{
-				"status": "completed",
-				"input":  map[string]any{"description": "do work", "subagent_type": "general", "prompt": "x"},
-				"metadata": map[string]any{
-					"sessionId":       "ses_child_a",
-					"parentSessionId": "ses_parent",
-				},
-			},
-		},
-	}))
+	m.store.parts["msg_parent"][0].CallID = "call_a"
+	m.store = m.store.reduceNativeTranscript("ses_parent", openv2.Event{
+		Type: "session.tool.success", Created: 2000,
+		Data: json.RawMessage(`{"sessionID":"ses_parent","assistantMessageID":"msg_parent","id":"call_a","metadata":{"sessionId":"ses_child_a","parentSessionId":"ses_parent"}}`),
+	})
 	m = m.recomputeChildStatuses()
 	if got := m.childStatus("ses_child_a"); got != "completed" {
 		t.Fatalf("after store change + recompute, childStatus(ses_child_a) = %q, want %q", got, "completed")
 	}
 	if got := m.childStatus("ses_child_b"); got != "running" {
 		t.Fatalf("unchanged child: childStatus(ses_child_b) = %q, want %q", got, "running")
+	}
+}
+
+// TestBodyLines_UnchangedOnComposerEdit pins plan 20's composer rule: typing /
+// backspace / paste must re-render the footer only. Calling rerenderFull() on
+// every keystroke rebuilt the whole session body and made multi-backspace lag.
+func TestBodyLines_UnchangedOnComposerEdit(t *testing.T) {
+	m := seededSessionModel(t)
+	finalizeReasoning(&m)
+	m.ensureMDCache()
+	m.input.SetValue("hello world")
+	m.input.CursorEnd()
+	m = m.rerenderFull()
+
+	if len(m.bodyLines) == 0 {
+		t.Fatal("expected a non-empty pre-rendered body")
+	}
+	bodyBefore := m.bodyLines // same slice header — must survive composer edits
+	footerBefore := m.footerRendered
+
+	m, _ = step(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+
+	if m.input.Value() != "hello worl" {
+		t.Fatalf("backspace did not edit composer: got %q", m.input.Value())
+	}
+	if len(m.bodyLines) == 0 || &m.bodyLines[0] != &bodyBefore[0] {
+		t.Fatal("bodyLines was rebuilt on composer backspace — expected rerenderFooter only")
+	}
+	if m.footerRendered == footerBefore {
+		t.Fatal("footerRendered unchanged after backspace — composer edit must re-render chrome")
+	}
+	if !strings.Contains(stripANSI(m.footerRendered), "hello worl") {
+		t.Fatalf("footer missing updated composer text: %q", stripANSI(m.footerRendered))
+	}
+
+	// Paste path (insertComposerText) must also skip the body rebuild.
+	bodyBefore = m.bodyLines
+	m, _ = m.insertComposerText("X")
+	if m.input.Value() != "hello worlX" {
+		t.Fatalf("paste did not edit composer: got %q", m.input.Value())
+	}
+	if len(m.bodyLines) == 0 || &m.bodyLines[0] != &bodyBefore[0] {
+		t.Fatal("bodyLines was rebuilt on composer paste — expected rerenderFooter only")
 	}
 }
 

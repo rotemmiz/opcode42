@@ -4,4 +4,4 @@ package bench
 
 const hasDarwinRusage = false
 
-func readDarwinProcessCPU(_ *processReading) error { return nil }
+func readDarwinProcessUsage(_ *processReading) error { return nil }

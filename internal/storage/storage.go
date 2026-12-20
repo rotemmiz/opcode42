@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,10 +41,28 @@ type DB struct {
 // opencode-compatible PRAGMAs, and runs the embedded schema migrations. The
 // special path ":memory:" yields a shared in-memory database (useful in tests).
 func Open(path string) (*DB, error) {
+	return open(path, false)
+}
+
+// OpenPrivate protects the database and SQLite sidecars before storing credentials.
+func OpenPrivate(path string) (*DB, error) {
+	return open(path, true)
+}
+
+func open(path string, private bool) (*DB, error) {
 	if path != ":memory:" {
 		if dir := filepath.Dir(path); dir != "" {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
+			mode := os.FileMode(0o755)
+			if private {
+				mode = 0o700
+			}
+			if err := os.MkdirAll(dir, mode); err != nil {
 				return nil, fmt.Errorf("create db dir: %w", err)
+			}
+		}
+		if private && runtime.GOOS != "windows" {
+			if err := restrictDatabase(path); err != nil {
+				return nil, fmt.Errorf("restrict database access: %w", err)
 			}
 		}
 	}
@@ -65,6 +84,31 @@ func Open(path string) (*DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+func restrictDatabase(path string) error {
+	// Opening and closing an existing database can release another connection's POSIX locks.
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			if err := file.Close(); err != nil {
+				return err
+			}
+		} else if !os.IsExist(err) {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return err
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Chmod(path+suffix, 0o600); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // DefaultPath returns the daemon's database path: $OPCODE_DB if set, else

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -9,55 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
-
-// Sub-agent navigation (plan 08b §9). Sub-agent runs are child sessions: a
-// session with a ParentID. opencode surfaces them with a footer (label + "i of
-// n") and parent/prev/next navigation; this mirrors that over the same wire data
-// (the store already mirrors every session via SSE, and GET /session/{id}/children
-// keeps the parent's child set fresh when we descend into it).
-
-// childrenLoadedMsg carries a session's children (GET /session/{id}/children).
-type childrenLoadedMsg struct {
-	children []Session
-	err      error
-}
-
-// childMessagesLoadedMsg carries a child session's message stream, fetched on
-// first expand of a task card (plan 08e §C1). The items mirror the
-// GET /session/{id}/message shape; the reducer (model.go) ingests them into
-// the store via ingestHistory so taskTranscript can render them inline.
-type childMessagesLoadedMsg struct {
-	childID string
-	items   []wireWithParts
-	err     error
-}
-
-// loadChildrenCmd fetches a session's sub-agent children. Exercises the frozen
-// GET /session/{id}/children endpoint and tops up any child the store missed.
-func loadChildrenCmd(ctx context.Context, c *opcode42client.Opcode42Client, sessionID string) tea.Cmd {
-	return func() tea.Msg {
-		var children []Session
-		err := c.GetJSON(ctx, "/session/"+sessionID+"/children", &children)
-		return childrenLoadedMsg{children: children, err: err}
-	}
-}
-
-// loadChildMessagesCmd fetches a child session's message stream on first
-// expand of a task card (plan 08e §C1). Uses the frozen GET /session/{id}/message
-// endpoint (the same one loadMessagesCmd uses for the open session); the
-// items are ingested into the store via ingestHistory so taskTranscript can
-// render them inline. No wire divergence — this is a plain GET against an
-// existing endpoint, just scoped to the child id.
-func loadChildMessagesCmd(ctx context.Context, c *opcode42client.Opcode42Client, childID string) tea.Cmd {
-	return func() tea.Msg {
-		var items []wireWithParts
-		err := c.GetJSON(ctx, "/session/"+childID+"/message", &items)
-		return childMessagesLoadedMsg{childID: childID, items: items, err: err}
-	}
-}
 
 // childrenOf returns the sub-agent child sessions of sid, in store order
 // (ascending id == chronological).
@@ -116,19 +67,29 @@ func (m Model) openSession(id string) (Model, tea.Cmd) {
 		return m, nil
 	}
 	m = m.saveSessionDraft(m.cfg.SessionID)
+	detach := m.detachPersistentPTYForSession(id)
 	m.cfg.SessionID = id
 	m.screen = ScreenSession
+	m.view.bgPulse = false
 	m.scroll.ToTail() // snap to the live tail of the new stream
 	m = m.restoreSessionDraft(id)
-	// loadMessagesCmd's completion also fetches this session's children, so the
-	// sub-agent footer is fresh without a second call here.
-	return m, loadMessagesCmd(m.ctx, m.client, id)
+	if m.native != nil {
+		m.nativeHistoryCursor = ""
+		m.nativeHistoryEpoch++
+		return m, tea.Batch(detach, m.loadNativeHistory(id, ""), m.requestNativeSessionInfo(),
+			m.requestNativeChildren(), m.requestModels(), m.requestAgents(), m.requestNativeCommands(),
+			m.requestNativePermissions(), m.requestNativeForms())
+	}
+	return m, detach
 }
 
 // saveSessionDraft parks the current composer text under sessionID
 // (including empty, so a previously-saved draft is cleared on switch away
 // after the user emptied the composer).
 func (m Model) saveSessionDraft(sessionID string) Model {
+	if m.nativeMode {
+		return m.saveNativeDraft(sessionID)
+	}
 	if sessionID == "" {
 		return m
 	}
@@ -142,6 +103,9 @@ func (m Model) saveSessionDraft(sessionID string) Model {
 // restoreSessionDraft loads a parked draft for sessionID into the composer
 // (or clears it when none was saved).
 func (m Model) restoreSessionDraft(sessionID string) Model {
+	if m.nativeMode {
+		return m.restoreNativeDraft(sessionID)
+	}
 	text := ""
 	if m.sessionDrafts != nil {
 		text = m.sessionDrafts[sessionID]
@@ -172,20 +136,6 @@ func (m Model) inChildSession() bool {
 
 // composerVisible matches opencode's Prompt visible() — hidden in child sessions.
 func (m Model) composerVisible() bool { return !m.inChildSession() }
-
-type backgroundSubagentsMsg struct {
-	err error
-}
-
-// backgroundSubagentsCmd POSTs /experimental/session/{id}/background
-// (opencode session.background / ctrl+b).
-func backgroundSubagentsCmd(ctx context.Context, c *opcode42client.Opcode42Client, sessionID string) tea.Cmd {
-	return func() tea.Msg {
-		var ok bool
-		err := c.PostJSON(ctx, "/experimental/session/"+sessionID+"/background", nil, &ok)
-		return backgroundSubagentsMsg{err: err}
-	}
-}
 
 // gotoParent returns from a sub-agent child to its parent session.
 func (m Model) gotoParent() (tea.Model, tea.Cmd) {

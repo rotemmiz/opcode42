@@ -1,6 +1,6 @@
 # Colima fallback for GitHub Actions
 
-Opcode42 uses GitHub-hosted runners by default. Set `OPCODE42_CI_RUNNER=colima` to route `codegen-fresh`, `sdk-fresh`, `goreleaser-snapshot`, `android`, and `spec-drift` to an ephemeral Ubuntu 24.04 x64 runner. `build-test-lint` and `self-diff` require Docker and use GitHub-hosted runners. Fork PRs, Android emulator E2E, and tagged releases also use GitHub-hosted runners.
+Opcode42 uses GitHub-hosted runners by default. Set `OPCODE42_CI_RUNNER=colima` to route `codegen-fresh`, `android`, and `spec-drift` to an ephemeral Ubuntu 24.04 x64 runner under Rosetta. `build-test-lint` and `self-diff` require Docker. The packaged full-install comparison in `goreleaser-snapshot` requires native Linux x86-64. These jobs use GitHub-hosted runners. Fork PRs, Android emulator E2E, and tagged releases also use GitHub-hosted runners.
 
 ## Prepare the runner
 

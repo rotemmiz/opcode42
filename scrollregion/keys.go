@@ -43,6 +43,12 @@ func Decode(key string) Action {
 	}
 }
 
+const pinnedTopOffset = 1 << 30
+
+// PinnedToTop reports whether the viewport should stay at the oldest line
+// while the host loads more content.
+func (r Region) PinnedToTop() bool { return r.Offset == pinnedTopOffset }
+
 // Apply moves the Region for a decoded Action: step lines for Up/Down and a page
 // of the given size for PageUp/PageDown. Up/Down/PageUp/PageDown are
 // dimension-free (the top is clamped by Window at render time); Top sets a
@@ -59,7 +65,7 @@ func (r *Region) Apply(a Action, step, page int) {
 	case PageDown:
 		r.Forward(page)
 	case Top:
-		r.Offset = 1 << 30
+		r.Offset = pinnedTopOffset
 	case Bottom:
 		r.ToTail()
 	}

@@ -105,18 +105,17 @@ func TestCanvas_Golden_Splash(t *testing.T) {
 
 // TestCanvas_Golden_Session pins a seeded session at 100×60 on opcode42-dark.
 // The session carries a known user/assistant message pair so the stream body,
-// sidebar (context gauge + LSP section), footer composer, and status bar are
-// all exercised. This is the deterministic content frame the harness's
-// conversation tapes (01-conversation) capture; a drift in any pane's
+// footer composer, and status bar are exercised. This is the deterministic
+// content frame captured by the 01-conversation tape. A drift in any pane's
 // geometry or content surfaces as a golden mismatch. termDark is pinned (see
 // TestCanvas_Golden_Splash for rationale).
 func TestCanvas_Golden_Session(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_golden"})
+	m := New(Config{URL: "http://x", SessionID: "ses_golden", Directory: "/Users/rotemmiz/git/opcode42_1"})
 	m.termDark = true
 	m.screen = ScreenSession
 	m.width, m.height = 100, 60
 	m = m.applyThemeByName("opcode42-dark")
-	m.store.sessions = []Session{{ID: "ses_golden", Title: "Golden session"}}
+	m.store.sessions = []Session{{ID: "ses_golden", Title: "Golden session", Directory: "/Users/rotemmiz/git/opcode42_1"}}
 	m.store.messages["ses_golden"] = []Message{
 		{ID: "msg_u1", SessionID: "ses_golden", Role: "user"},
 		{ID: "msg_a1", SessionID: "ses_golden", Role: "assistant"},
@@ -294,38 +293,4 @@ func TestCanvas_Golden_Permission(t *testing.T) {
 	m = m.rerenderFull()
 	out := m.composeView()
 	assertGolden(t, "canvas-permission-80x24-dark.txt", stripANSI(out))
-}
-
-// TestCanvas_Golden_Question pins the question overlay at 80×24 on opcode42-dark
-// with a pending single-select question. The golden fixes the header, the
-// question text, the option rows with the selection bar on the first option,
-// and the key hints. The F1 plan pairs this with the permission overlay golden
-// ("the permission/question overlay"); both are covered.
-func TestCanvas_Golden_Question(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_1"})
-	m.termDark = true
-	m.screen = ScreenSession
-	m.width, m.height = 80, 24
-	m = m.applyThemeByName("opcode42-dark")
-	m.store.sessions = []Session{{ID: "ses_1", Title: "Question session"}}
-	m.store.questions = []Question{{
-		ID:        "q_1",
-		SessionID: "ses_1",
-		Questions: []QuestionInfo{{
-			Question: "Which file should the agent edit?",
-			Header:   "Pick a file",
-			Options: []QuestionOption{
-				{Label: "src/main.go"},
-				{Label: "src/util.go"},
-				{Label: "docs/README.md"},
-			},
-			Multiple: false,
-		}},
-	}}
-	m.qBody = questionBodyState{}
-	// Plan 20: pre-render after the store is set up (question is a footer
-	// panel, not a modal — the body stays visible underneath).
-	m = m.rerenderFull()
-	out := m.composeView()
-	assertGolden(t, "canvas-question-80x24-dark.txt", stripANSI(out))
 }

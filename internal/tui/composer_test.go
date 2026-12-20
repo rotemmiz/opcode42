@@ -1,74 +1,34 @@
 package tui
 
 import (
-	"encoding/json"
-	"strings"
 	"testing"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
-func TestSubmit_RequiresModel(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_1"}) // no provider/model
-	m.input.SetValue("hi")
-	next, cmd := m.submit()
-	if cmd != nil {
-		t.Fatal("submit without a model should not dispatch")
-	}
-	if !strings.Contains(next.(Model).status, "no model") {
-		t.Fatalf("status should explain the missing model: %q", next.(Model).status)
-	}
-}
-
 func TestSubmit_EmptyIsNoop(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m"})
+	m := NewV2(Config{URL: "http://x"})
+	defer m.Close()
+	m.conn = Connected
 	m.input.SetValue("   ")
-	if _, cmd := m.submit(); cmd != nil {
-		t.Fatal("empty submit should be a no-op")
-	}
-}
-
-func TestSubmit_DispatchesAndClearsInput(t *testing.T) {
-	// existing session → prompt
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
-	m.input.SetValue("hello")
 	next, cmd := m.submit()
-	if cmd == nil {
-		t.Fatal("submit with session+model should dispatch")
-	}
-	if next.(Model).input.Value() != "" {
-		t.Fatal("input should be cleared on submit")
-	}
-
-	// no session → create-then-prompt
-	m2 := New(Config{URL: "http://x", Provider: "p", Model: "m"})
-	m2.input.SetValue("hello")
-	if _, cmd := m2.submit(); cmd == nil {
-		t.Fatal("submit without a session should create one")
+	if cmd != nil || next.(Model).nativePrompt != nil {
+		t.Fatal("empty submit must not start a prompt attempt")
 	}
 }
 
-func TestConfigLoaded_ResolvesModelUnlessFlagged(t *testing.T) {
-	m := New(Config{URL: "http://x"})
-	next, _ := m.Update(configLoadedMsg{provider: "anthropic", model: "claude-x"})
+func TestNativeModelCatalogUsesDefaultUnlessFlagged(t *testing.T) {
+	m := NewV2(Config{URL: "http://x"})
+	defer m.Close()
+	model := &openv2.CatalogModel{Model: openv2.Model{ProviderID: "anthropic", ID: "claude-x"}}
+	next, _ := m.Update(nativeModelsMsg{client: m.native, fallback: model})
 	if mm := next.(Model); mm.model.Provider != "anthropic" || mm.model.Model != "claude-x" {
 		t.Fatalf("config did not resolve model: %+v", mm.model)
 	}
-	// explicit flags win over /config
-	m2 := New(Config{URL: "http://x", Provider: "flagp", Model: "flagm"})
-	next2, _ := m2.Update(configLoadedMsg{provider: "anthropic", model: "claude-x"})
+	m2 := NewV2(Config{URL: "http://x", Provider: "flagp", Model: "flagm"})
+	defer m2.Close()
+	next2, _ := m2.Update(nativeModelsMsg{client: m2.native, fallback: model})
 	if next2.(Model).model.Provider != "flagp" {
-		t.Fatalf("flags should take precedence over /config")
-	}
-}
-
-func TestPromptBody_WireShape(t *testing.T) {
-	b, _ := json.Marshal(promptBody{
-		Model: promptModelWire{ProviderID: "openai", ModelID: "gpt-4o"},
-		Parts: []partInput{{Type: "text", Text: "hi"}},
-	})
-	s := string(b)
-	for _, want := range []string{`"providerID":"openai"`, `"modelID":"gpt-4o"`, `"type":"text"`, `"text":"hi"`} {
-		if !strings.Contains(s, want) {
-			t.Fatalf("prompt body missing %s: %s", want, s)
-		}
+		t.Fatal("model flags should take precedence over the V2 catalog default")
 	}
 }

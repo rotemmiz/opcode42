@@ -44,20 +44,23 @@ type scriptedTurnTarget struct {
 }
 
 type scriptedTurnOptions struct {
-	Workload     string               `json:"workload"`
-	Targets      []scriptedTurnTarget `json:"targets"`
-	Oracle       json.RawMessage      `json:"oracle"`
-	Pairs        int                  `json:"pairs"`
-	Turns        int                  `json:"turns"`
-	CgroupParent string               `json:"cgroup_parent"`
+	Workload       string               `json:"workload"`
+	Targets        []scriptedTurnTarget `json:"targets"`
+	Oracle         json.RawMessage      `json:"oracle"`
+	Pairs          int                  `json:"pairs"`
+	Turns          int                  `json:"turns"`
+	CgroupParent   string               `json:"cgroup_parent"`
+	WithoutBrowser bool                 `json:"without_browser"`
 }
 
 type scriptedTurnRun struct {
-	Target      string              `json:"target"`
-	Pair        int                 `json:"pair"`
-	Sequence    int                 `json:"sequence"`
-	ReadyMS     float64             `json:"first_ready_ms"`
-	Accounting  processAccounting   `json:"process_accounting"`
+	Target     string                 `json:"target"`
+	Pair       int                    `json:"pair"`
+	Sequence   int                    `json:"sequence"`
+	ReadyMS    float64                `json:"first_ready_ms"`
+	Accounting processAccounting      `json:"process_accounting"`
+	Shutdown   measuredDaemonShutdown `json:"shutdown"`
+	processTeardown
 	Idle        phaseResult         `json:"warm_idle"`
 	Active      phaseResult         `json:"active"`
 	Completed   int                 `json:"completed_turns"`
@@ -117,12 +120,14 @@ func TestV2ScriptedTurn(t *testing.T) {
 		Pairs          int                  `json:"pairs"`
 		SampleEveryMS  int64                `json:"sample_every_ms"`
 		IdleWindowMS   int64                `json:"idle_window_ms"`
+		WithoutBrowser bool                 `json:"without_browser"`
 		Targets        []pilotLaunch        `json:"targets"`
 		Runs           []scriptedTurnRun    `json:"runs"`
 	}{
 		Oracle: options.Oracle, Machine: collectMachineInfo(), Workload: workload,
 		WorkloadSHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), Turns: options.Turns, Pairs: options.Pairs,
 		SampleEveryMS: scriptedSampleInterval.Milliseconds(), IdleWindowMS: scriptedIdleWindow.Milliseconds(),
+		WithoutBrowser: options.WithoutBrowser,
 	}
 	for _, target := range options.Targets {
 		report.Targets = append(report.Targets, target.Launch)
@@ -132,7 +137,7 @@ func TestV2ScriptedTurn(t *testing.T) {
 			target := options.Targets[(pair+sequence)%len(options.Targets)]
 			log := filepath.Join(output, fmt.Sprintf("pair-%02d-%s.log", pair+1, target.Launch.Source))
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
-			run, err := runScriptedTurn(ctx, target, workload, options.Turns, options.CgroupParent, log)
+			run, err := runScriptedTurn(ctx, target, workload, options, log)
 			cancel()
 			run.Pair, run.Sequence = pair+1, sequence+1
 			if err != nil {
@@ -170,7 +175,7 @@ func writeScriptedTurnJSON(path string, value any) error {
 }
 
 func runScriptedTurn(
-	ctx context.Context, target scriptedTurnTarget, workload scriptedTurnWorkload, turns int, cgroupParent, logPath string,
+	ctx context.Context, target scriptedTurnTarget, workload scriptedTurnWorkload, options scriptedTurnOptions, logPath string,
 ) (run scriptedTurnRun, runErr error) {
 	run.Target = target.Launch.Source
 	var provider *httptest.Server
@@ -196,14 +201,23 @@ func runScriptedTurn(
 		}
 		provider = &httptest.Server{Listener: listener, Config: &http.Server{Handler: model}}
 		provider.Start()
-		return scriptedTurnConfig(workload, provider.URL+"/v1")
+		config := scriptedTurnConfig(workload, provider.URL+"/v1")
+		if options.WithoutBrowser {
+			config["plugins"] = []string{"-opencode.browser"}
+		}
+		return json.Marshal(config)
 	}
-	daemon, err := runMeasuredV2Daemon(ctx, target.Binary, logPath, target.Launch, cgroupParent, prepare,
+	daemon, err := runMeasuredV2Daemon(ctx, target.Binary, logPath, target.Launch, options.CgroupParent, prepare,
 		func(daemon measuredV2Run) error {
-			return measureScriptedTurns(ctx, daemon, model, workload, turns, &run)
+			return measureScriptedTurns(ctx, daemon, model, workload, options.Turns, &run)
 		},
 	)
-	run.ReadyMS, run.Accounting = daemon.readyMS, daemon.accounting
+	run.ReadyMS, run.Accounting, run.Shutdown = daemon.readyMS, daemon.accounting, daemon.shutdown
+	if daemon.client.base != "" {
+		observed := make(map[processIdentity]bool)
+		recordSoakProcesses(observed, run.Idle, run.Active)
+		err = errors.Join(err, verifyMeasuredTeardown(context.WithoutCancel(ctx), daemon, &run.processTeardown, observed))
+	}
 	return run, err
 }
 

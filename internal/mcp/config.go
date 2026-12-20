@@ -9,6 +9,8 @@
 // /mcp/:name/auth* OAuth flow). Mirrors opencode's config/mcp.ts + mcp/index.ts.
 package mcp
 
+import "time"
+
 // Server is one configured MCP server (config/mcp.ts Local|Remote, discriminated
 // on Type).
 type Server struct {
@@ -18,10 +20,19 @@ type Server struct {
 	Type        string            // "local" | "remote"
 	Command     []string          // local: command + args
 	Environment map[string]string // local
+	Directory   string            // local: working directory supplied by the caller
 	URL         string            // remote
 	Headers     map[string]string // remote
 	Enabled     *bool             // nil ⇒ enabled (opencode default)
 	Timeout     int               // ms; 0 ⇒ default
+	// NativeV2 uses the negotiated tool capability for catalog-only servers.
+	NativeV2         bool
+	Protocol         string
+	Skills           bool
+	CodeModeDisabled bool
+	CatalogTimeout   int // ms; 0 retains the caller's default
+	// ExecutionTimeout optionally overrides Timeout for tool calls, in ms.
+	ExecutionTimeout int
 	// OAuth is the remote-server OAuth configuration (config/mcp.ts OAuth union):
 	//   - OAuthField.Disabled ⇒ `oauth: false` in config (opt out of all OAuth)
 	//   - OAuthField.Config non-nil ⇒ an explicit OAuth object (clientId/scope/…)
@@ -52,6 +63,13 @@ func (s Server) enabled() bool { return s.Enabled == nil || *s.Enabled }
 
 // oauthDisabled reports whether OAuth handling is opted out (`oauth: false`).
 func (s Server) oauthDisabled() bool { return s.OAuth.Disabled }
+
+func (s Server) catalogTimeout(fallback time.Duration) time.Duration {
+	if s.CatalogTimeout > 0 {
+		return time.Duration(s.CatalogTimeout) * time.Millisecond
+	}
+	return fallback
+}
 
 // ParseConfig extracts the `mcp` map from the merged opencode config into Server
 // entries, skipping malformed values.
@@ -105,13 +123,19 @@ func parseOAuth(v any) OAuthField {
 		// is treated as auto-detect.
 		return OAuthField{Disabled: !o}
 	case map[string]any:
-		c := &OAuthConfig{
-			ClientID:     str(o["clientId"]),
-			ClientSecret: str(o["clientSecret"]),
-			Scope:        str(o["scope"]),
-			RedirectURI:  str(o["redirectUri"]),
+		field := func(legacy, canonical string) any {
+			if value, exists := o[legacy]; exists {
+				return value
+			}
+			return o[canonical]
 		}
-		if p, ok := o["callbackPort"].(float64); ok && p > 0 {
+		c := &OAuthConfig{
+			ClientID:     str(field("clientId", "client_id")),
+			ClientSecret: str(field("clientSecret", "client_secret")),
+			Scope:        str(o["scope"]),
+			RedirectURI:  str(field("redirectUri", "redirect_uri")),
+		}
+		if p, ok := field("callbackPort", "callback_port").(float64); ok && p > 0 && p <= 65535 {
 			c.CallbackPort = int(p)
 		}
 		return OAuthField{Config: c}

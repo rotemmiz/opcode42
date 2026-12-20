@@ -198,11 +198,19 @@ func (s *callbackServer) shutdown(ctx context.Context) {
 // message is escaped to keep provider-controlled error text inert (no XSS via
 // error_description).
 func writeCallbackHTML(w http.ResponseWriter, status int, message string) {
+	writeCallbackPage(w, status, message, false)
+}
+
+func writeCallbackPage(w http.ResponseWriter, status int, message string, closeWindow bool) {
+	var script string
+	if closeWindow {
+		script = `<script>setTimeout(() => window.close(), 1500)</script>`
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = fmt.Fprintf(w, "<!doctype html><html><head><meta charset=\"utf-8\">"+
 		"<title>Opcode42 OAuth</title></head><body style=\"font-family:system-ui;text-align:center;margin-top:4rem\">"+
-		"<h1>Opcode42</h1><p>%s</p></body></html>", html.EscapeString(message))
+		"<h1>Opcode42</h1><p>%s</p>%s</body></html>", html.EscapeString(message), script)
 }
 
 // validateProxyURL checks that an --oauth-callback-proxy-url is a well-formed

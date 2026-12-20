@@ -22,7 +22,7 @@ probe="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$probe/../../.." && pwd)"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/opcode42-v2-plugin.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-cp "$probe/package.json" "$probe/bun.lock" "$probe/worker.ts" "$stage/"
+cp "$probe/package.json" "$probe/bun.lock" "$probe/worker.ts" "$probe/codemode.ts" "$probe/effect-tool.ts" "$probe/browser-tunnel.ts" "$stage/"
 cp -R "$probe/fixtures" "$stage/"
 mkdir "$stage/home"
 (
@@ -32,7 +32,7 @@ mkdir "$stage/home"
 )
 (
   cd "$repo"
-  OPCODE42_V2_PLUGIN_PROBE="$stage" go test -count=1 -run '^TestV2PluginProbe$' -v ./internal/pluginbridge
+  OPCODE42_V2_PLUGIN_PROBE="$stage" go test -count=1 -run '^TestV2(PluginProbe|PluginColdCommonJS|CodeModeWorker|BuiltinBrowserSharesProcessNotPeerLifetime)$' -v ./internal/pluginbridge
 )
 if [[ "$#" -eq 1 ]]; then
   python3 "$probe/upstream.py" "$1" "$stage/fixtures/worktree"

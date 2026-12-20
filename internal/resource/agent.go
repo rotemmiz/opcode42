@@ -60,7 +60,7 @@ func builtinAgents() map[string]*Agent {
 		},
 		"general": {
 			Name: "general", Mode: "subagent", Native: true,
-			Description: "General-purpose agent for researching complex questions and multi-step tasks.",
+			Description: "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
 			Permission:  allowAll(), Options: map[string]any{},
 		},
 		"explore": {

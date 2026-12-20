@@ -34,12 +34,19 @@ func Load() map[string]Record {
 
 // load reads the store without locking (callers hold mu).
 func load() map[string]Record {
-	var data []byte
 	if content := os.Getenv("OPENCODE_AUTH_CONTENT"); content != "" {
-		data = []byte(content)
-	} else if b, err := os.ReadFile(storePath()); err == nil {
-		data = b
+		return decode([]byte(content))
 	}
+	return LoadFile()
+}
+
+// LoadFile reads the legacy auth.json without importing environment overrides.
+func LoadFile() map[string]Record {
+	data, _ := os.ReadFile(storePath())
+	return decode(data)
+}
+
+func decode(data []byte) map[string]Record {
 	out := map[string]Record{}
 	if len(data) == 0 {
 		return out

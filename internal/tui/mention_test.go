@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 func TestMentionQuery(t *testing.T) {
@@ -30,23 +32,27 @@ func TestMentionQuery(t *testing.T) {
 }
 
 func TestMention_FilesFoundOpensPopup(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m.input.SetValue("@mod")
-	// simulate the search returning matches for the active query
-	m, _ = step(t, m, filesFoundMsg{query: "mod", files: []string{"internal/tui/model.go", "internal/tui/modal.go"}})
+	results := nativeFilesMsg{client: m.native, directory: m.promptDirectory(), query: "mod", matches: []openv2.FileMatch{
+		{Path: "internal/tui/model.go", Type: "file"},
+		{Path: "internal/tui/modal.go", Type: "file"},
+	}}
+	m, _ = step(t, m, results)
 	if !m.ac.open || m.ac.mode != acMention || len(m.ac.files) != 2 {
 		t.Fatalf("file results should open the mention popup, got open=%v mode=%v files=%d", m.ac.open, m.ac.mode, len(m.ac.files))
 	}
 	// stale result (query no longer matches) is ignored
 	m.input.SetValue("@xyz")
-	m2, _ := step(t, m, filesFoundMsg{query: "mod", files: []string{"old"}})
-	if len(m2.ac.files) == 1 && m2.ac.files[0] == "old" {
+	results.matches = []openv2.FileMatch{{Path: "old", Type: "file"}}
+	m2, _ := step(t, m, results)
+	if len(m2.ac.files) != 2 || m2.ac.files[0] != "internal/tui/model.go" {
 		t.Fatal("a stale file result should be dropped")
 	}
 }
 
 func TestMention_AcceptInsertsPath(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x", Directory: "/workspace/project"})
 	m.input.SetValue("explain @mod")
 	m.ac = autocomplete{open: true, mode: acMention, files: []string{"internal/tui/model.go"}, sel: 0}
 	m = m.acceptMention()
@@ -56,19 +62,24 @@ func TestMention_AcceptInsertsPath(t *testing.T) {
 	if m.ac.open {
 		t.Fatal("accept should close the popup")
 	}
+	if len(m.nativeMentions) != 1 || m.nativeMentions[0].file != "/workspace/project/internal/tui/model.go" {
+		t.Fatalf("accept should stage the chosen file reference: %+v", m.nativeMentions)
+	}
 }
 
 func TestMention_EmptyResultClosesPopup(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m.input.SetValue("@zzz")
-	m, _ = step(t, m, filesFoundMsg{query: "zzz", files: nil})
+	m.ac = autocomplete{open: true, mode: acMention, files: []string{"previous"}}
+	m, _ = step(t, m, nativeFilesMsg{client: m.native, directory: m.promptDirectory(), query: "zzz"})
 	if m.ac.open {
 		t.Fatal("no matches should leave the popup closed (no invisible key capture)")
 	}
 }
 
 func TestLeader_DispatchesChords(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
+	m.serverVersion = "2.4.5"
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 
 	// ctrl+x then a → agents modal (+ load)
@@ -86,7 +97,7 @@ func TestLeader_DispatchesChords(t *testing.T) {
 }
 
 func TestLeader_SidebarToggleAndUnknownKey(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m.screen = ScreenSession
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 140, Height: 24}) // sidebar shows at >=121
 	if !m.sidebarVisible() {

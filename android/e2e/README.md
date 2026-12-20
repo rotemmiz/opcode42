@@ -52,7 +52,7 @@ Use `scripts/android-e2e.sh v2-pty` to exercise the standard terminal. The test 
 
 Use `scripts/android-e2e.sh v2-persistent-pty` for the session-owned terminal on a host where OpenCode advertises `persistentPty`. The test detaches and reopens the same shell, checks that output is replayed once, verifies a viewport resize, and explicitly closes the shell. A second client can view the shell without taking control from the current controller.
 
-Use `scripts/android-e2e.sh v2-push` with the same environment to verify Android's notification shade, tap, and clear behavior. The APK replays the encrypted permission and silent clear captured from OpenCode 2.4.5 into its production delivery code using a synthetic test-only registration. Tapping the posted notification opens the matching transcript on the saved server that received it, even while a different server with the same session ID is active. Back opens a fresh draft on the notification's server. The test also clears a posted update and verifies that earlier copies stay suppressed after recreating the delivery handler. The host [capture recipe](../../conformance/rewrite/capture_android_push.py) verifies release callback delivery over trusted loopback HTTPS. The device replay uses no FCM project or external relay.
+Use `scripts/android-e2e.sh v2-push` with the same environment to verify Android's notification shade, tap, and clear behavior. The APK replays the encrypted permission and silent clear captured from OpenCode 2.4.5 into its production delivery code using a synthetic test-only registration. Tapping the posted notification opens the matching transcript on the saved server that received it, even while a different server with the same session ID is active. Back opens a fresh draft on the notification's server. The test also clears a posted update and verifies that earlier copies stay suppressed after recreating the delivery handler. The host [capture recipe](../../conformance/rewrite/capture_android_push.py) verifies release callback delivery over trusted loopback HTTPS. The device replay uses no FCM project or external relay. To replay a Go capture, run the capture recipe with the `pair` subcommand, save the paired result’s `candidate` object as its own JSON file, and pass that file in `ANDROID_E2E_PUSH_CAPTURE`.
 
 Use the [physical-device runbook](physical-v2.md) for LAN discovery, live
 dictation, spoken TalkBack, and native Firebase delivery. The
@@ -114,21 +114,22 @@ keep the daemon binary digest with your results as well. The app must display
 the verified candidate build. The APK runs the same fixtures and assertions,
 including password rejection, pagination, durable writes and reconnect.
 For the workspace host recipe, pass the candidate executable in place of the
-archive and add `--candidate-config /path/to/daemon.json` to `v2_fixture.py`. The push journey replays stock
-captures. Use the physical procedure for configured relay and Firebase
-delivery on a candidate.
+archive and add `--candidate-config /path/to/daemon.json` to `v2_fixture.py`.
+Use the physical procedure for configured relay and Firebase delivery.
 
 ## Signed release APK smoke
 
 The Android E2E job uses a disposable signer to build the normal minified
 release package. It tests the production package through a separate debug
 instrumentation driver on an empty emulator. The release workflow runs the
-same check on the signed artifact it will publish. The emulator job does not
-receive the signing credentials.
+same check against both daemons on the signed artifact it will publish. The emulator
+job runs separately from production signing.
 
 To reproduce the smoke on a fresh emulator, build the separate test driver
-and sign a release fixture before running the host script. Use the pinned
-OpenCode 2.4.5 archive for the host.
+and sign a release fixture before running the host script. Go builds the
+local scripted model used for the prompt check. Use the pinned
+OpenCode 2.4.5 archive for the stock run. For the Go run, pass the candidate
+executable in place of the archive and add `--candidate-config /path/to/daemon.json`.
 
 ```sh
 (cd android && ./gradlew -PandroidE2e=true :app:assembleDebug :app:assembleDebugAndroidTest)
@@ -141,10 +142,11 @@ python3 scripts/android-release-smoke.py /path/to/release-fixture/opcode42-andro
 The runner verifies package, version and signature before install. It records
 the APK and daemon digests, the verified server build screen, and test output
 for Basic authentication, project selection, session pagination, and history
-pagination. Keep the three Opcode42 packages absent on the emulator before the
-test. The runner removes the packages it installs. For a fixture built without
-Firebase settings, add `--verify-push-disabled` to check the unavailable state
-and the server's empty device list. Use the [signed physical Firebase
+pagination. It submits a prompt in the signed app and verifies the displayed
+reply against the daemon's durable history. Keep the three Opcode42 packages
+absent on the emulator before the test. The runner removes the packages it installs.
+For a fixture built without Firebase settings, add `--verify-push-disabled`
+to check the unavailable state and the server's empty device list. Use the [signed physical Firebase
 journey](physical-v2.md#firebase-delivery) with a configured release APK and
 a dedicated handset.
 

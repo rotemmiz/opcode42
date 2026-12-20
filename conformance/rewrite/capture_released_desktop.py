@@ -21,6 +21,7 @@ WORKLOAD = REPO / "bench/workloads/streamed-text.v1.json"
 GUI_PLUGIN = ROOT / "fixtures/desktop-gui-rpc"
 CONTAINER_ASSETS = "/opt/desktop-fixture"
 OWNER_LABEL = "dev.opcode42.desktop-fixture"
+WORKSPACE_ASSETS = ("bun", "opencode-pty", "rg", "opcode42-plugin-host/worker.ts")
 DEPENDENCIES = (
     "xvfb xauth x11-utils xdotool imagemagick python3 iproute2 procps fonts-dejavu dbus-x11 "
     "libgtk-3-0t64 libnotify4 libnss3 libxss1 libasound2t64 libxtst6 libgbm1 libdrm2 "
@@ -66,7 +67,7 @@ def pin_package(package):
     return oracle, metadata
 
 
-def run(args, oracle, package_pin, candidate, launch_settings):
+def run(args, oracle, package_pin, candidate, launch_settings, workspace_runtime):
     context = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}", capture_output=True, text=True)
     from_context = context.stdout.strip()
     endpoint = from_context if os.environ.get("DOCKER_CONTEXT") else os.environ.get("DOCKER_HOST") or from_context
@@ -92,6 +93,13 @@ def run(args, oracle, package_pin, candidate, launch_settings):
             if candidate:
                 config["gui_service"] = {**launch_settings, "binary_sha256": sha256(candidate)}
                 inputs[candidate] = "candidate"
+                if args.candidate_bun:
+                    host = candidate.parent / "opcode42-plugin-host"
+                    inputs.update({host: host.name, args.candidate_bun: "bun"})
+                    config["gui_service"]["plugin_runtime"] = {
+                        "bun_sha256": sha256(args.candidate_bun),
+                        "worker_sha256": sha256(host / "worker.ts"),
+                    }
         else:
             model = assets / "scripted-model"
             subprocess.run(
@@ -107,6 +115,12 @@ def run(args, oracle, package_pin, candidate, launch_settings):
             if candidate:
                 config["server"]["binary_sha256"] = sha256(candidate)
                 inputs[candidate] = "candidate"
+            if args.workspace:
+                config["workspace"] = workspace_runtime
+                if candidate:
+                    for path in WORKSPACE_ASSETS:
+                        name = path.partition("/")[0]
+                        inputs[candidate.parent / name] = name
         (assets / "config.json").write_text(json.dumps(config))
 
         try:
@@ -122,7 +136,7 @@ def run(args, oracle, package_pin, candidate, launch_settings):
                     docker(
                         "exec", container, "bash", "-ec",
                         f"apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "
-                        f"--no-install-recommends {DEPENDENCIES}",
+                        f"--no-install-recommends {DEPENDENCIES}" + (" git" if args.workspace else ""),
                         stdout=log, stderr=subprocess.STDOUT, timeout=240,
                     )
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -159,14 +173,24 @@ def main():
     parser.add_argument("output", type=Path, help="directory for fixture evidence")
     parser.add_argument("--candidate", type=Path, help="Linux ARM64 executable for the remote or managed V2 server")
     parser.add_argument("--candidate-config", type=Path, help="shared V2 launch JSON")
-    parser.add_argument("--gui-rpc", action="store_true", help="verify the desktop's GUI and managed-daemon RPC")
+    parser.add_argument("--candidate-bun", type=Path,
+                        help="Linux ARM64 Bun for a GUI candidate with a sibling opcode42-plugin-host directory")
+    journey = parser.add_mutually_exclusive_group()
+    journey.add_argument("--gui-rpc", action="store_true", help="verify the desktop's GUI and managed-daemon RPC")
+    journey.add_argument("--workspace", action="store_true", help="also verify working-tree diff and session terminal")
     args = parser.parse_args()
     if (args.candidate is None) != (args.candidate_config is None):
         parser.error("--candidate and --candidate-config must be provided together")
+    if args.candidate_bun and not (args.candidate and args.gui_rpc):
+        parser.error("--candidate-bun requires --candidate and --gui-rpc")
     try:
         args.package = args.package.resolve(strict=True)
         oracle, pin = pin_package(args.package)
         candidate = candidate_path(args.candidate) if args.candidate else None
+        workspace_runtime = {}
+        if candidate and args.workspace:
+            for name in WORKSPACE_ASSETS:
+                workspace_runtime[name] = sha256(candidate.parent / name)
         configuration = (
             candidate_settings(args.candidate_config) if candidate else
             {**oracle["capture"], "version": oracle["packages"]["version"]}
@@ -175,7 +199,7 @@ def main():
     except (OSError, ValueError) as error:
         parser.error(str(error))
     signal.signal(signal.SIGTERM, stop)
-    print(run(args, oracle, pin, candidate, configuration))
+    print(run(args, oracle, pin, candidate, configuration, workspace_runtime))
 
 
 if __name__ == "__main__":

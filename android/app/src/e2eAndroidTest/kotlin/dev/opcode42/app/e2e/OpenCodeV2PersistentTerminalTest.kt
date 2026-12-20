@@ -2,6 +2,7 @@ package dev.opcode42.app.e2e
 
 import android.os.SystemClock
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,7 +21,7 @@ class OpenCodeV2PersistentTerminalTest : AndroidJourney() {
 
         val title = "Primary V2 session 20"
         openRail()
-        click(title)
+        scrollTo(By.text(title), By.res("session-list"), Direction.UP).click()
         element(By.res("chat-title").text(title))
         val session = rows("/api/session").single { it.getString("title") == title }
         val sessionId = session.getString("id")
@@ -49,20 +50,22 @@ class OpenCodeV2PersistentTerminalTest : AndroidJourney() {
         assertEquals(id, rows(terminals).single().getString("id"))
         report("A detached persistent shell survived navigation and replayed output when reopened.")
 
+        val originalWidth = device.displayWidth
+        val originalHeight = device.displayHeight
         val portrait = request("GET", detail).getJSONObject("data").getJSONObject("size")
         try {
             device.setOrientationLeft()
             controlling()
-            val deadline = SystemClock.uptimeMillis() + 7_000
-            var size = portrait
-            while (sameDimensions(portrait, size) && SystemClock.uptimeMillis() < deadline) {
-                SystemClock.sleep(150)
-                size = request("GET", detail).getJSONObject("data").getJSONObject("size")
+            waitForLayout("Viewport did not resize after orientation changed") {
+                val size = request("GET", detail).getJSONObject("data").getJSONObject("size")
+                !sameDimensions(portrait, size)
             }
-            assertFalse("Viewport did not resize after orientation changed", sameDimensions(portrait, size))
         } finally {
             device.setOrientationNatural()
             device.unfreezeRotation()
+        }
+        waitForLayout("The display did not return to its original dimensions") {
+            device.displayWidth == originalWidth && device.displayHeight == originalHeight
         }
         controlling()
         icon("Close persistent shell")
@@ -83,6 +86,15 @@ class OpenCodeV2PersistentTerminalTest : AndroidJourney() {
         field("persistent-terminal-input").text = text
         element(By.res("persistent-terminal-input").text(text))
         clickTarget(By.res("persistent-terminal-send").clickable(true).enabled(true))
+    }
+
+    private fun waitForLayout(message: String, ready: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 7_000
+        do {
+            if (ready()) return
+            SystemClock.sleep(150)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError(message)
     }
 
     private fun sameDimensions(left: JSONObject, right: JSONObject): Boolean =
