@@ -625,6 +625,8 @@ Python repair image using the command above before running all six tasks.
 Each attempt launches a fresh daemon and isolated workspace. The default
 runs one pilot pair per task with stock OpenCode 2.4.5 in both slots. A local
 candidate uses the [shared launch JSON](../android/e2e/README.md#run-the-v2-journeys-against-a-local-candidate).
+Use an output directory outside repositories and inherited search rules so
+the fixture starts with its own Git and file discovery behavior.
 
 ```sh
 python3 -B bench/run_paired_model_fixtures.py /path/to/archive /path/to/output --require-all-solved

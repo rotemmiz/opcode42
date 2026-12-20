@@ -110,6 +110,19 @@ class FrozenPlanTests(unittest.TestCase):
         self.assertTrue(directory.is_dir())
         self.assertEqual([call.args[0] for call in sync.call_args_list], [output, output.parent, self.root])
 
+    def test_output_rejects_parent_repository_and_search_rules(self):
+        for name in (".git", ".ignore", ".rgignore"):
+            with self.subTest(name=name):
+                parent = self.root / name[1:]
+                parent.mkdir()
+                marker = parent / name
+                marker.touch()
+                output = parent / "nested" / "results"
+                with self.assertRaisesRegex(ValueError, "would inherit") as error:
+                    create_run_directory(output)
+                self.assertIn(str(marker), str(error.exception))
+                self.assertFalse(output.exists())
+
 
     def test_local_model_plan_binds_digest_and_inference_limits(self):
         model = LocalModel("a" * 64, "0.40.22", 120, 300)

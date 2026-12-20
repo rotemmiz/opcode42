@@ -117,6 +117,11 @@ def save_json(path, value):
 
 def create_run_directory(output, *, durable=False):
     output = output.resolve()
+    for directory in (output, *output.parents):
+        for name in (".git", ".ignore", ".rgignore"):
+            marker = directory / name
+            if marker.exists():
+                raise ValueError(f"Model fixture output would inherit {marker}. Choose a separate directory.")
     missing = []
     if durable:
         for parent in (output, *output.parents):
