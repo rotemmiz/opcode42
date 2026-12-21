@@ -25,6 +25,45 @@ func TestExactEditPreservesUniformCRLF(t *testing.T) {
 	}
 }
 
+func TestEditTextFallbackPreservesOriginalRanges(t *testing.T) {
+	tests := []struct {
+		name, source, old, replacement, want, failure string
+		replaceAll                                    bool
+		count                                         int
+	}{
+		{name: "punctuation", source: "λ — it’s ready\n", old: "- it's", replacement: "is",
+			want: "λ is ready\n", count: 1},
+		{name: "exact before folded", source: "a - b\na — b\n", old: "a - b", replacement: "x",
+			want: "x\na — b\n", count: 1},
+		{name: "ambiguous", source: "a — b\na – b\n", old: "a - b", replacement: "x",
+			failure: "Found 2 matches"},
+		{name: "all folded matches", source: "a — b\na – b\n", old: "a - b", replacement: "x",
+			want: "x\nx\n", count: 2, replaceAll: true},
+		{name: "line suffix", source: "before\nheading \t\n  text   \nafter\n", old: "heading\n  text", replacement: "changed",
+			want: "before\nchanged\nafter\n", count: 1},
+		{name: "CRLF and next whitespace-only line", source: "heading \t\r\n  text   \r\n \t\r\nafter\r\n",
+			old: "heading\n  text\n", replacement: "changed\n", want: "changed\r\n \t\r\nafter\r\n", count: 1},
+		{name: "fuzzy requires whole line", source: "prefix heading \t\n  text   \nafter\n", old: "heading\n  text",
+			replacement: "changed", failure: "Could not find oldString"},
+		{name: "punctuation before whitespace fallback", source: "X — Y\nX – Y  \n", old: "X - Y\n",
+			replacement: "changed\n", want: "changed\nX – Y  \n", count: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, count, err := replaceEditText("fixture.txt", tt.source, tt.old, tt.replacement, tt.replaceAll)
+			if tt.failure != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.failure) {
+					t.Fatalf("got %q, %d, %v; want %q failure", got, count, err, tt.failure)
+				}
+				return
+			}
+			if err != nil || count != tt.count || got != tt.want {
+				t.Fatalf("got %q, %d, %v; want %q, %d", got, count, err, tt.want, tt.count)
+			}
+		})
+	}
+}
+
 func TestEditDoesNotOverwriteChangesMadeDuringApproval(t *testing.T) {
 	server, _ := newPromptRuntimeServer(t)
 	const sessionID = "ses_edit_stale"

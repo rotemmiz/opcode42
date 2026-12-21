@@ -14,6 +14,7 @@ import (
 func editToolDefinition() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name: "edit", Description: "Replace exact text in a file. Copy indentation without line numbers. " +
+			"The tool falls back to typographic variants and then to trailing whitespace on whole lines. " +
 			"oldString must match once unless replaceAll is true. Use write to create a file.",
 		InputSchema: map[string]any{
 			"type": "object", "required": []string{"path", "oldString", "newString"}, "additionalProperties": false,
@@ -126,16 +127,33 @@ func replaceEditText(path, source, old, replacement string, replaceAll bool) (st
 		}
 	}
 	count := strings.Count(source, old)
+	if count == 0 && !endingsOnly {
+		content, matches, err := replaceFoldedEdit(path, source, old, replacement, replaceAll, false)
+		if matches == 0 && err == nil {
+			content, matches, err = replaceFoldedEdit(path, source, old, replacement, replaceAll, true)
+		}
+		if matches != 0 || err != nil {
+			return content, matches, err
+		}
+	}
 	if count == 0 {
 		return "", 0, shellToolFault("Could not find oldString in %s. It must match exactly, including whitespace and indentation.", path)
 	}
 	if count > 1 && !replaceAll {
-		return "", 0, shellToolFault("Found %d matches for oldString, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.", count)
+		return "", 0, ambiguousEdit(count)
 	}
 	if growth := len(replacement) - len(old); growth > 0 && count > (vcsPatchBudget-len(source))/growth {
 		return "", 0, shellToolFault("Unable to edit %s: the result exceeds the edit size limit", path)
 	}
 	content := strings.ReplaceAll(source, old, replacement)
+	return checkEditResult(path, source, content, count)
+}
+
+func ambiguousEdit(count int) error {
+	return shellToolFault("Found %d matches for oldString, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.", count)
+}
+
+func checkEditResult(path, source, content string, count int) (string, int, error) {
 	if content == source {
 		return "", 0, shellToolFault("No changes to apply: the edit leaves %s unchanged. Line endings follow the file; to change them, write \\r explicitly in oldString or newString.", path)
 	}
