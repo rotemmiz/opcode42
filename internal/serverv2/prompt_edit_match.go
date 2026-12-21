@@ -51,9 +51,7 @@ func foldEditText(text string, trimLines bool, shifts *[]editShift) string {
 		}
 		trimmed := body
 		if trimLines {
-			trimmed = strings.TrimRightFunc(body, func(r rune) bool {
-				return r == '\ufeff' || (r != '\u0085' && unicode.IsSpace(r))
-			})
+			trimmed = trimEditLine(body)
 		}
 		for _, r := range trimmed {
 			n, _ := folded.WriteRune(foldEditRune(r))
@@ -65,16 +63,43 @@ func foldEditText(text string, trimLines bool, shifts *[]editShift) string {
 	return folded.String()
 }
 
-func replaceFoldedEdit(path, source, old, replacement string, replaceAll, trimLines bool) (string, int, error) {
+func trimEditLine(line string) string {
+	return strings.TrimRightFunc(line, func(r rune) bool {
+		return r == '\ufeff' || (r != '\u0085' && unicode.IsSpace(r))
+	})
+}
+
+type editMatchView struct {
+	text, needle string
+	wholeLines   bool
+	sourceOffset func(int) int
+}
+
+func foldedEditView(source, old string, trimLines bool) editMatchView {
 	var shifts []editShift
 	view, needle := foldEditText(source, trimLines, &shifts), foldEditText(old, trimLines, nil)
-	original := func(offset int) int {
+	return editMatchView{view, needle, trimLines, func(offset int) int {
 		i := sort.Search(len(shifts), func(i int) bool { return shifts[i].at > offset })
 		if i != 0 {
 			offset += shifts[i-1].bytes
 		}
 		return offset
+	}}
+}
+
+func replaceFoldedEdit(path, source, old, replacement string, replaceAll, trimLines bool) (string, int, error) {
+	return foldedEditView(source, old, trimLines).replace(path, source, replacement, replaceAll, nil)
+}
+
+func (match editMatchView) replace(path, source, replacement string, replaceAll bool,
+	adjust func(string) (string, error)) (string, int, error) {
+	forRegion := func(from, to int) (string, error) {
+		if adjust != nil {
+			return adjust(source[from:to])
+		}
+		return replacement, nil
 	}
+	view, needle, trimLines := match.text, match.needle, match.wholeLines
 	hasNewline := strings.HasSuffix(needle, "\n")
 	var out strings.Builder
 	var count, previous, singleStart, singleEnd int
@@ -101,7 +126,7 @@ func replaceFoldedEdit(path, source, old, replacement string, replaceAll, trimLi
 		if count > 1 && !replaceAll {
 			continue
 		}
-		from, to := original(start), original(end)
+		from, to := match.sourceOffset(start), match.sourceOffset(end)
 		if trimLines {
 			// The start of a whitespace-only line maps past the space that
 			// was removed from the view. Include that space in the match.
@@ -114,11 +139,15 @@ func replaceFoldedEdit(path, source, old, replacement string, replaceAll, trimLi
 			singleStart, singleEnd = from, to
 			continue
 		}
-		if out.Len()+from-previous+len(replacement) > vcsPatchBudget {
+		next, err := forRegion(from, to)
+		if err != nil {
+			return "", 0, err
+		}
+		if out.Len()+from-previous+len(next) > vcsPatchBudget {
 			return "", 0, shellToolFault("Unable to edit %s: the result exceeds the edit size limit", path)
 		}
 		out.WriteString(source[previous:from])
-		out.WriteString(replacement)
+		out.WriteString(next)
 		previous = to
 	}
 	if count == 0 {
@@ -128,10 +157,14 @@ func replaceFoldedEdit(path, source, old, replacement string, replaceAll, trimLi
 		if count > 1 {
 			return "", 0, ambiguousEdit(count)
 		}
-		if len(source)-(singleEnd-singleStart)+len(replacement) > vcsPatchBudget {
+		next, err := forRegion(singleStart, singleEnd)
+		if err != nil {
+			return "", 0, err
+		}
+		if len(source)-(singleEnd-singleStart)+len(next) > vcsPatchBudget {
 			return "", 0, shellToolFault("Unable to edit %s: the result exceeds the edit size limit", path)
 		}
-		return checkEditResult(path, source, source[:singleStart]+replacement+source[singleEnd:], count)
+		return checkEditResult(path, source, source[:singleStart]+next+source[singleEnd:], count)
 	}
 	if out.Len()+len(source)-previous > vcsPatchBudget {
 		return "", 0, shellToolFault("Unable to edit %s: the result exceeds the edit size limit", path)

@@ -121,8 +121,8 @@ func replaceEditText(path, source, old, replacement string, replaceAll bool) (st
 			if crlfCount == strings.Count(source, "\n") {
 				old = strings.ReplaceAll(old, "\n", crlf)
 				replacement = strings.ReplaceAll(replacement, "\n", crlf)
-			} else if strings.Contains(old, "\n") || strings.Contains(replacement, "\n") {
-				return "", 0, shellToolFault("Unable to edit %s: multiline edits in files with mixed line endings are not supported", path)
+			} else {
+				return replaceMixedEdit(path, source, old, replacement, replaceAll)
 			}
 		}
 	}
@@ -137,7 +137,7 @@ func replaceEditText(path, source, old, replacement string, replaceAll bool) (st
 		}
 	}
 	if count == 0 {
-		return "", 0, shellToolFault("Could not find oldString in %s. It must match exactly, including whitespace and indentation.", path)
+		return "", 0, missingEdit(path)
 	}
 	if count > 1 && !replaceAll {
 		return "", 0, ambiguousEdit(count)
@@ -147,6 +147,10 @@ func replaceEditText(path, source, old, replacement string, replaceAll bool) (st
 	}
 	content := strings.ReplaceAll(source, old, replacement)
 	return checkEditResult(path, source, content, count)
+}
+
+func missingEdit(path string) error {
+	return shellToolFault("Could not find oldString in %s. It must match exactly, including whitespace and indentation.", path)
 }
 
 func ambiguousEdit(count int) error {

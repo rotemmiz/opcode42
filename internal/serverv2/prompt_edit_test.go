@@ -64,6 +64,43 @@ func TestEditTextFallbackPreservesOriginalRanges(t *testing.T) {
 	}
 }
 
+func TestEditMixedLineEndings(t *testing.T) {
+	tests := []struct {
+		name, source, old, replacement, want string
+		count                                int
+		replaceAll                           bool
+	}{
+		{"keep line ending", "top\r\nline\noutside\r\n", "top\nline\n", "top\nupdated\n", "top\r\nupdated\noutside\r\n", 1, false},
+		{"insert between anchors", "heading\r\nbrief\nkeep\r\nend\n", "brief\nkeep\n", "inserted\nbrief\nkeep\n",
+			"heading\r\ninserted\nbrief\nkeep\r\nend\n", 1, false},
+		{"duplicate line tie", "a\r\nb\nb\r\na\nrest\r\n", "a\nb\nb\na\n", "b\na\n", "b\na\nrest\r\n", 1, false},
+		{"map each occurrence", "section\r\nvalue\nsection\nvalue\r\n", "section\nvalue\n", "section\nchanged\n",
+			"section\r\nchanged\nsection\nchanged\r\n", 2, true},
+		{"trim a mixed match", "title\r\n \nbody   \r\nend\n", "title\n\nbody\n", "title\nupdated\nbody\n",
+			"title\r\nupdated\nbody\r\nend\n", 1, false},
+		{"explicit changes use exact bytes", "first\r\nbody\nlast\r\n", "first\r\n", "first\n", "first\nbody\nlast\r\n", 1, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, count, err := replaceEditText("fixture.txt", tt.source, tt.old, tt.replacement, tt.replaceAll)
+			if err != nil || count != tt.count || got != tt.want {
+				t.Fatalf("got %q, %d, %v; want %q, %d", got, count, err, tt.want, tt.count)
+			}
+		})
+	}
+	if _, _, err := replaceEditText("fixture.txt", "first\r\nbody\nfirst\nbody\r\n", "first\r\nbody\n", "updated\nbody\n", false); err == nil || !strings.Contains(err.Error(), "Found 2 matches") {
+		t.Fatalf("mixed line-ending aliases should remain ambiguous, got %v", err)
+	}
+}
+
+func TestEditMixedLineEndingAlignmentBudget(t *testing.T) {
+	budget := 1
+	_, err := preserveEditEndings("fixture.txt", "first\r\nsecond\n", "first\nchanged\n", "\n", &budget)
+	if err == nil || !strings.Contains(err.Error(), "Split the edit into smaller sections") {
+		t.Fatalf("alignment beyond the budget returned %v", err)
+	}
+}
+
 func TestEditDoesNotOverwriteChangesMadeDuringApproval(t *testing.T) {
 	server, _ := newPromptRuntimeServer(t)
 	const sessionID = "ses_edit_stale"
