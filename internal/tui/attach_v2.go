@@ -74,11 +74,12 @@ func (m Model) bindNativeURL(endpoint string) (Model, tea.Cmd, error) {
 		m.agent = ""
 		m.cfg.Provider, m.cfg.Model, m.cfg.Agent = "", "", ""
 		m.cfg.Directory = ""
-		m.choices, m.agents, m.commands = nil, nil, nil
+		m.choices, m.agents = nil, nil
 		m.mcpServers, m.skills = nil, nil
 		m.store = newStore()
 		m.screen = ScreenSplash
 	}
+	m.commands, m.commandCatalog = nil, nil
 	m.nativePrompt, m.nativeSending = nil, false
 	m.nativeActive, m.nativeActiveRevision = nil, 0
 	m.nativeModelPicked, m.nativeAgentPicked = false, false
@@ -260,7 +261,7 @@ func (m Model) nativeStartupResult(msg nativeStartupMsg) (tea.Model, tea.Cmd) {
 	m.cfg.Continue, m.cfg.Fork = false, false
 	m.store.version++
 	return m.rerenderFull(), tea.Batch(openNativeStreamCmd(m.ctx, m.native), m.loadNativeHistory(m.cfg.SessionID, ""),
-		m.requestNativeChildren(), m.requestModels(), m.requestAgents(), m.requestNativeCommands())
+		m.requestNativeChildren(), m.requestModels(), m.requestAgents())
 }
 
 func (m Model) nativeHistoryResult(msg nativeHistoryMsg) (tea.Model, tea.Cmd) {
@@ -302,7 +303,8 @@ func (m Model) nativeStreamResult(msg nativeStreamMsg) (tea.Model, tea.Cmd) {
 	m.nativeStream = msg.stream
 	m.conn, m.attempt = Connected, 0
 	m.status = "V2 · " + m.serverVersion
-	commands := []tea.Cmd{readNativeFrameCmd(msg.stream), m.requestNativeActive(), m.requestMCP()}
+	m, catalog := m.invalidateNativeCommands()
+	commands := []tea.Cmd{readNativeFrameCmd(msg.stream), m.requestNativeActive(), m.requestMCP(), catalog}
 	if reconnecting {
 		commands = append(commands, m.syncNativeSession())
 	} else {
@@ -331,13 +333,19 @@ func (m Model) nativeFrameResult(msg nativeFrameMsg) (tea.Model, tea.Cmd) {
 		return m.nativeReconnect()
 	}
 	m.eventCount++
-	if msg.frame.Type == "mcp.status.changed" || strings.HasPrefix(msg.frame.Type, "tui.") {
+	catalogChanged := msg.frame.Type == "command.updated" || msg.frame.Type == "plugin.updated" ||
+		msg.frame.Type == "config.updated"
+	if catalogChanged || msg.frame.Type == "mcp.status.changed" || strings.HasPrefix(msg.frame.Type, "tui.") {
 		command := readNativeFrameCmd(msg.stream)
 		if location := msg.frame.Location; location != nil && (location.WorkspaceID != "" || location.Directory != m.promptDirectory()) {
 			return m, command
 		}
 		if msg.frame.Type == "mcp.status.changed" {
 			return m, tea.Batch(command, m.requestMCP())
+		}
+		if catalogChanged {
+			next, refresh := m.invalidateNativeCommands()
+			return next, tea.Batch(command, refresh)
 		}
 		next, action, _ := m.handleTUIControlEvent(msg.frame.Type, msg.frame.Data)
 		return next, tea.Batch(command, action)

@@ -190,7 +190,8 @@ func (m Model) nativeWorkspaceResult(msg nativeWorkspaceMsg) (tea.Model, tea.Cmd
 	m.nativeHistoryEpoch++
 	m.nativePrompt, m.nativeForms = nil, nil
 	m.nativeForm = nativeFormEditor{}
-	m.choices, m.agents, m.commands = nil, nil, nil
+	m.choices, m.agents = nil, nil
+	m.commands, m.commandCatalog = nil, nil
 	m.mcpServers, m.skills = nil, nil
 	m.store = newStore()
 	for _, row := range msg.page.Data {
@@ -198,7 +199,7 @@ func (m Model) nativeWorkspaceResult(msg nativeWorkspaceMsg) (tea.Model, tea.Cmd
 	}
 	m.store.version++
 	m = m.restoreNativeDraft("")
-	return m.rerenderFull(), tea.Batch(cleanup, m.requestModels(), m.requestAgents(), m.requestNativeCommands(), m.requestMCP())
+	return m.rerenderFull(), tea.Batch(cleanup, m.requestModels(), m.requestAgents(), m.requestMCP())
 }
 
 func (m Model) refreshNativeSessions() tea.Cmd {

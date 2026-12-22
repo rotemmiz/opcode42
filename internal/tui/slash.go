@@ -61,8 +61,9 @@ var persistentTerminalCommands = []slashItem{
 type acMode int
 
 const (
-	acSlash   acMode = iota // "/" commands (slash items)
-	acMention               // "@" file references (file paths)
+	acNone    acMode = iota
+	acSlash          // "/" commands (slash items)
+	acMention        // "@" file references (file paths)
 )
 
 // autocomplete is the composer's slash/@-mention popup state (value type —
@@ -112,18 +113,26 @@ func slashArguments(text string) string {
 	return ""
 }
 
-// refreshAutocomplete recomputes the popup from the composer text: a single "/…"
-// token opens the (synchronous) slash list; a trailing "@token" opens the
-// (asynchronous) file picker by dispatching a search; otherwise it closes.
+func slashQuery(text string) (string, bool) {
+	if !strings.HasPrefix(text, "/") || strings.Contains(text, "\n") {
+		return "", false
+	}
+	query := text[1:]
+	if i := strings.IndexAny(query, " \t"); i >= 0 {
+		query = query[:i]
+	}
+	return query, true
+}
+
+// refreshAutocomplete updates the palette and starts scoped catalog or file discovery.
 func (m Model) refreshAutocomplete() (Model, tea.Cmd) {
 	v := m.input.Value()
+	var catalog tea.Cmd
+	q, slash := slashQuery(v)
+	slash = slash && !m.shellMode
 
-	// Slash: the whole value is one "/command" token.
-	if strings.HasPrefix(v, "/") && !strings.ContainsAny(v, "\n") {
-		q := v[1:]
-		if i := strings.IndexAny(q, " \t"); i >= 0 {
-			q = q[:i] // only the command word filters; args come after a space
-		}
+	if slash {
+		m, catalog = m.requestNativeCommands()
 		var available []slashItem
 		if m.nativePersistentPTYAvailable {
 			available = append(available, persistentTerminalCommands...)
@@ -133,7 +142,7 @@ func (m Model) refreshAutocomplete() (Model, tea.Cmd) {
 				items = items[:maxSlashRows]
 			}
 			m.ac = autocomplete{open: true, mode: acSlash, items: items, sel: clampSel(m.ac.sel, len(items))}
-			return m, nil
+			return m, catalog
 		}
 	}
 
@@ -142,11 +151,14 @@ func (m Model) refreshAutocomplete() (Model, tea.Cmd) {
 	// the result opens or closes it when the search returns.
 	if q, ok := mentionQuery(v); ok {
 		m.ac = autocomplete{open: m.ac.mode == acMention && len(m.ac.files) > 0, mode: acMention, files: m.ac.files, sel: clampSel(m.ac.sel, len(m.ac.files))}
-		return m, m.requestNativeFiles(q)
+		return m, tea.Batch(catalog, m.requestNativeFiles(q))
 	}
 
 	m.ac = autocomplete{}
-	return m, nil
+	if slash {
+		m.ac.mode = acSlash
+	}
+	return m, catalog
 }
 
 // clampSel keeps a selection index within [0, n-1] (0 when empty).
@@ -264,7 +276,7 @@ func (m Model) acceptSlash() (tea.Model, tea.Cmd) {
 	}
 	it := m.ac.items[m.ac.sel]
 	if it.kind == slashDaemon {
-		return m.submitNativeCommand(it.name[1:], slashArguments(m.input.Value()))
+		return m.submitNativeCommand(it.name[1:], slashArguments(m.input.Value()), false)
 	}
 	m.ac = autocomplete{}
 	m.input.SetValue("")

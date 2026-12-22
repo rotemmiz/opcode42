@@ -87,6 +87,7 @@ type nativeCommandMsg struct {
 	shell             bool
 	created           *Session
 	uncertain         bool
+	fallbackPrompt    bool
 	err               error
 }
 
@@ -142,17 +143,18 @@ func (m Model) compactSession() (Model, tea.Cmd) {
 	}
 }
 
-func (m Model) submitNativeCommand(name, text string) (tea.Model, tea.Cmd) {
+func (m Model) submitNativeCommand(name, text string, fallbackPrompt bool) (tea.Model, tea.Cmd) {
 	if m.native == nil || m.conn != Connected || m.nativeSending {
 		return m, nil
 	}
 	m.nativeSending = true
 	m.ac = autocomplete{}
-	return m.rerenderChrome(), m.runNativeCommand(name, text)
+	return m.rerenderChrome(), m.runNativeCommand(name, text, fallbackPrompt)
 }
 
-func (m Model) runNativeCommand(name, text string) tea.Cmd {
+func (m Model) runNativeCommand(name, text string, fallbackPrompt bool) tea.Cmd {
 	started := m.nativeCommandStart()
+	started.fallbackPrompt = fallbackPrompt
 	return func() tea.Msg {
 		result := started
 		id := result.previous
@@ -210,6 +212,14 @@ func (m Model) nativeCommandResult(msg nativeCommandMsg) (tea.Model, tea.Cmd) {
 	}
 	if !current {
 		return m.rerenderFull(), nil
+	}
+	// A typed slash name can reach the server while the palette is still loading.
+	// Only an explicit command miss allows the same draft to be sent as a prompt.
+	var failure *openv2.HTTPError
+	if msg.fallbackPrompt && errors.As(msg.err, &failure) &&
+		failure.StatusCode == http.StatusNotFound && failure.Kind == "CommandNotFoundError" &&
+		msg.draft.matches(m.nativeComposerContent()) {
+		return m.rerenderFull().submit()
 	}
 	if msg.err != nil {
 		message := "command failed: " + msg.err.Error()

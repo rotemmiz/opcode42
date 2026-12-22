@@ -25,10 +25,15 @@ type nativeAgentsMsg struct {
 	err      error
 }
 
-type nativeCommandsMsg struct {
+type nativeCommandRequest struct {
 	client   *openv2.Client
 	location string
+}
+
+type nativeCommandsMsg struct {
+	request  *nativeCommandRequest
 	commands []openv2.Command
+	err      error
 }
 
 func (m Model) requestModels() tea.Cmd {
@@ -66,15 +71,57 @@ func (m Model) requestAgents() tea.Cmd {
 	}
 }
 
-func (m Model) requestNativeCommands() tea.Cmd {
+func (m Model) requestNativeCommands() (Model, tea.Cmd) {
 	if m.native == nil || m.serverVersion == "" {
-		return nil
+		return m, nil
 	}
 	location := m.promptDirectory()
-	return func() tea.Msg {
-		commands, _ := m.native.Commands(m.ctx, location)
-		return nativeCommandsMsg{client: m.native, location: location, commands: commands}
+	if request := m.commandCatalog; request != nil && request.location != location {
+		m.commands, m.commandCatalog = nil, nil
 	}
+	if m.commandCatalog != nil || m.commands != nil {
+		return m, nil
+	}
+	request := &nativeCommandRequest{m.native, location}
+	m.commandCatalog = request
+	return m, func() tea.Msg {
+		commands, err := request.client.Commands(m.ctx, location)
+		return nativeCommandsMsg{request, commands, err}
+	}
+}
+
+func (m Model) nativeCommandsResult(msg nativeCommandsMsg) (Model, tea.Cmd) {
+	if msg.request == nil || msg.request != m.commandCatalog || msg.request.client != m.native ||
+		msg.request.location != m.promptDirectory() {
+		return m, nil
+	}
+	if msg.err != nil {
+		m.commandCatalog = nil
+		return m, nil
+	}
+	m.commands = make([]slashItem, 0, len(msg.commands))
+	for _, item := range msg.commands {
+		if item.Name != "" {
+			m.commands = append(m.commands, slashItem{name: "/" + item.Name, desc: item.Description, kind: slashDaemon})
+		}
+	}
+	if !m.slashPaletteActive() {
+		return m, nil
+	}
+	m, cmd := m.refreshAutocomplete()
+	return m.rerenderFooter(), cmd
+}
+
+func (m Model) invalidateNativeCommands() (Model, tea.Cmd) {
+	m.commands, m.commandCatalog = nil, nil
+	if m.slashPaletteActive() {
+		return m.requestNativeCommands()
+	}
+	return m, nil
+}
+
+func (m Model) slashPaletteActive() bool {
+	return m.ac.mode == acSlash && m.composerVisible() && m.modal == modalNone
 }
 
 func nativeModelChoices(catalog []openv2.CatalogModel) []modelChoice {

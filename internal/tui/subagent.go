@@ -77,7 +77,7 @@ func (m Model) openSession(id string) (Model, tea.Cmd) {
 		m.nativeHistoryCursor = ""
 		m.nativeHistoryEpoch++
 		return m, tea.Batch(detach, m.loadNativeHistory(id, ""), m.requestNativeSessionInfo(),
-			m.requestNativeChildren(), m.requestModels(), m.requestAgents(), m.requestNativeCommands(),
+			m.requestNativeChildren(), m.requestModels(), m.requestAgents(),
 			m.requestNativePermissions(), m.requestNativeForms())
 	}
 	return m, detach

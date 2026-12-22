@@ -123,9 +123,12 @@ func TestSlash_EnterRunsDaemonCommand(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		session string
+		cold    bool
 	}{
 		{name: "open session", session: "ses_existing"},
 		{name: "new session"},
+		{name: "typed before catalog in open session", session: "ses_existing", cold: true},
+		{name: "typed before catalog in new session", cold: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wantSession := tc.session
@@ -164,7 +167,11 @@ func TestSlash_EnterRunsDaemonCommand(t *testing.T) {
 			m := NewV2(Config{URL: endpoint, SessionID: tc.session})
 			m.native = client
 			m.conn = Connected
-			m.commands = []slashItem{{name: "/review", kind: slashDaemon}}
+			if tc.cold {
+				m.serverVersion = "2.4.5"
+			} else {
+				m.commands = []slashItem{{name: "/review", kind: slashDaemon}}
+			}
 			m.input.SetValue("/review pr")
 			m, _ = m.refreshAutocomplete()
 			m, cmd := step(t, m, key("enter"))
@@ -178,6 +185,79 @@ func TestSlash_EnterRunsDaemonCommand(t *testing.T) {
 			m, _ = step(t, m, result)
 			if m.input.Value() != "" || m.cfg.SessionID != wantSession {
 				t.Fatalf("command admission should clear the draft and keep the owning session: %q, %q", m.input.Value(), m.cfg.SessionID)
+			}
+		})
+	}
+}
+
+func TestSlashLoadsCatalogOnEditAndDropsLateResults(t *testing.T) {
+	transport := commandFixtureTransport(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/command" ||
+			r.URL.Query().Get("location[directory]") != "/workspace/one" {
+			t.Errorf("unexpected command catalog request: %s %s", r.Method, r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"name":"fixture","description":"Workspace action"}]}`))
+	})
+	m := NewV2(Config{URL: "http://fixture", Directory: "/workspace/one"})
+	m.native, _ = openv2.New(m.cfg.URL, openv2.Options{HTTPClient: &http.Client{Transport: transport}})
+	m.serverVersion = "2.4.5"
+	m.input.SetValue("ordinary draft")
+	m, cmd := m.refreshAutocomplete()
+	if cmd != nil {
+		t.Fatal("ordinary drafts must leave the command catalog cold")
+	}
+	m.input.SetValue("/fi")
+	m, cmd = m.refreshAutocomplete()
+	if cmd == nil {
+		t.Fatal("typing slash text must request the workspace command catalog")
+	}
+	m.input.SetValue("/fix")
+	m, duplicate := m.refreshAutocomplete()
+	if duplicate != nil {
+		t.Fatal("typing while the catalog loads must reuse the current request")
+	}
+	result := cmd().(nativeCommandsMsg)
+	other := m
+	other.cfg.Directory = "/workspace/two"
+	other, _ = other.nativeCommandsResult(result)
+	if other.ac.open || other.commands != nil {
+		t.Fatal("catalog results must stay in their owning workspace")
+	}
+	dismissed, _ := step(t, m, key("esc"))
+	dismissed, _ = dismissed.nativeCommandsResult(result)
+	if dismissed.ac.open {
+		t.Fatal("a late result must respect Escape")
+	}
+	m, _ = m.nativeCommandsResult(result)
+	if !m.ac.open || m.ac.items[0].name != "/fixture" {
+		t.Fatalf("expected the catalog to refresh the current query, got %+v", m.ac)
+	}
+}
+
+func TestTypedSlashFallbackRequiresCommandMissAndUnchangedDraft(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		edit, send bool
+	}{
+		{name: "unknown command", kind: "CommandNotFoundError", send: true},
+		{name: "route not found", kind: "NotFound"},
+		{name: "changed draft", kind: "CommandNotFoundError", edit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewV2(Config{URL: "http://fixture", SessionID: "ses_existing"})
+			m.conn = Connected
+			m.input.SetValue("/missing as plain text")
+			result := m.nativeCommandStart()
+			result.fallbackPrompt = true
+			result.err = &openv2.HTTPError{StatusCode: http.StatusNotFound, Kind: tc.kind}
+			if tc.edit {
+				m.input.SetValue("different text")
+			}
+			next, _ := m.nativeCommandResult(result)
+			attempt := next.(Model).nativePrompt
+			if (attempt != nil) != tc.send || attempt != nil && attempt.text != "/missing as plain text" {
+				t.Fatalf("unexpected fallback: %+v", attempt)
 			}
 		})
 	}

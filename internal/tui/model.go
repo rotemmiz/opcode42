@@ -200,8 +200,9 @@ type Model struct {
 	choices []modelChoice
 
 	// Slash commands.
-	commands []slashItem  // daemon commands (GET /command)
-	ac       autocomplete // composer "/" popup state
+	commands       []slashItem
+	commandCatalog *nativeCommandRequest
+	ac             autocomplete
 
 	// Chrome.
 	agent  string      // active agent (status bar "mode"); empty → default
@@ -1063,7 +1064,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// The slash popup captures nav/accept/dismiss keys; other keys fall
 		// through so typing keeps filtering it.
-		if m.ac.open {
+		if m.ac.open || (msg.String() == "esc" && m.ac.mode == acSlash) {
 			if handled, nm, cmd := m.handleAutocompleteKey(msg); handled {
 				return nm, cmd
 			}
@@ -1213,6 +1214,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.inChildSession() {
 				return m, nil
 			}
+			if name, ok := slashQuery(m.input.Value()); m.ac.mode == acSlash && !m.shellMode &&
+				ok && name != "" && !strings.ContainsAny(name, "/\\") {
+				return m.submitNativeCommand(name, slashArguments(m.input.Value()), true)
+			}
 			return m.submit()
 		}
 		// Child sessions have no composer (opencode hides Prompt).
@@ -1354,15 +1359,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case nativeCommandsMsg:
-		if msg.client == m.native && msg.location == m.promptDirectory() {
-			m.commands = nil
-			for _, item := range msg.commands {
-				if item.Name != "" {
-					m.commands = append(m.commands, slashItem{name: "/" + item.Name, desc: item.Description, kind: slashDaemon})
-				}
-			}
-		}
-		return m, nil
+		return m.nativeCommandsResult(msg)
 
 	case renamedMsg:
 		if msg.err != nil {
