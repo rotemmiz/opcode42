@@ -52,7 +52,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowHeightSizeClass
 import androidx.window.core.layout.WindowWidthSizeClass
-import dev.opcode42.core.model.CommandInfo
 import dev.opcode42.core.model.Session
 import dev.opcode42.core.model.SnapshotFileDiff
 import dev.opcode42.core.model.TokenUsage
@@ -189,7 +188,6 @@ fun AdaptiveChatScreen(
 ) {
     val sessionListState by sessionListViewModel.uiState.collectAsStateWithLifecycle()
     val chatUiState by chatViewModel.uiState.collectAsStateWithLifecycle()
-    val chatCommands by chatViewModel.commands.collectAsStateWithLifecycle()
     // Both rail layouts host the same transcript at different composition locations.
     val transcriptState = rememberLazyListState()
     val stickToBottom = rememberSaveable(sessionId) { mutableStateOf(true) }
@@ -378,7 +376,6 @@ fun AdaptiveChatScreen(
                 contextLimit = chatUiState.contextLimit,
                 todos = chatUiState.todos,
                 diffs = aggregatedDiffs,
-                commands = chatCommands,
                 messageCount = chatUiState.messages.size,
                 onDiffClick = { openDiff = it },
                 modifier = Modifier.width(infoPanelWidth(layout)).fillMaxHeight(),
@@ -848,7 +845,6 @@ internal fun SessionInfoPanel(
     contextLimit: Int? = null,
     todos: List<TodoItem>,
     diffs: List<SnapshotFileDiff> = emptyList(),
-    commands: List<CommandInfo> = emptyList(),
     messageCount: Int = 0,
     onDiffClick: (SnapshotFileDiff) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -1039,9 +1035,6 @@ internal fun SessionInfoPanel(
             }
         }
 
-        // COMMANDS section removed — it was a read-only listing redundant with the
-        // /-palette in the composer (the actionable surface). The palette merges
-        // built-in + daemon commands, so no information is lost.
 
         Spacer(Modifier.height(8.dp))
         // Clear the system gesture bar so the last row isn't hidden behind it. The

@@ -247,9 +247,11 @@ class ChatViewModel @Inject constructor(
 
     private val directory: String? get() = uiState.value.session?.directory
 
-    /** Slash commands available for this session's directory (loaded once). */
-    private val _commands = MutableStateFlow<List<CommandInfo>>(emptyList())
-    val commands: StateFlow<List<CommandInfo>> = _commands.asStateFlow()
+    val catalogRevision = chatRepo.catalogRevision
+
+    suspend fun listCommands(identity: Any?, directory: String?): Result<List<CommandInfo>> =
+        chatRepo.listCommands(identity, directory)
+            .onFailure { android.util.Log.w("ChatVM", "listCommands failed", it) }
 
     /** Selectable agents (primary/all modes) for the picker (loaded once). */
     private val _agents = MutableStateFlow<List<AgentInfo>>(emptyList())
@@ -301,7 +303,7 @@ class ChatViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            chatRepo.catalogRevision.drop(1).collectLatest { revision ->
+            catalogRevision.drop(1).collectLatest { revision ->
                 delay(250)
                 chatRepo.invalidateCatalog(revision).onSuccess { loadPickers(pickerDirectory) }
             }
@@ -367,7 +369,6 @@ class ChatViewModel @Inject constructor(
     fun loadDraftWorkspace(identity: Any?, directory: String?) {
         if (!isDraft || draftWorkspace == (identity to directory)) return
         draftWorkspace = identity to directory
-        _commands.value = emptyList()
         _providers.value = emptyList()
         _agents.value = emptyList()
         _defaultModel.value = null
@@ -384,11 +385,6 @@ class ChatViewModel @Inject constructor(
         pickerLoad?.cancel()
         pickerLoad = viewModelScope.launch {
             _catalogError.value = false
-            launch {
-                chatRepo.listCommands(directory)
-                    .onSuccess { _commands.value = it }
-                    .onFailure { android.util.Log.w("ChatVM", "listCommands failed", it) }
-            }
             launch {
                 chatRepo.listAgents(directory)
                     .onSuccess { agents -> _agents.value = agents }

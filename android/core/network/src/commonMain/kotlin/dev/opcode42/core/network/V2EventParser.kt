@@ -180,7 +180,7 @@ private fun JsonObject.text(key: String): String? =
     (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 
-private val catalogEvents = setOf("model.updated", "provider.updated", "agent.updated")
+private val catalogEvents = setOf("model.updated", "provider.updated", "agent.updated", "plugin.updated")
 
 
 private fun JsonObject.modelRef(): ModelRef? {
