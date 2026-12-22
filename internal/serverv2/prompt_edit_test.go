@@ -95,9 +95,35 @@ func TestEditMixedLineEndings(t *testing.T) {
 
 func TestEditMixedLineEndingAlignmentBudget(t *testing.T) {
 	budget := 1
-	_, err := preserveEditEndings("fixture.txt", "first\r\nsecond\n", "first\nchanged\n", "\n", &budget)
+	_, err := preserveEditEndings("fixture.txt", "first\r\nsecond\n", "updated\nchanged\n", "\n", &budget)
 	if err == nil || !strings.Contains(err.Error(), "Split the edit into smaller sections") {
 		t.Fatalf("alignment beyond the budget returned %v", err)
+	}
+}
+
+func TestEditRetainsLongMixedLineEndingContext(t *testing.T) {
+	half := strings.Repeat("keep A\r\nkeep B\n", 550)
+	for _, tt := range []struct{ name, prefix, suffix string }{
+		{"beginning", "", half + half},
+		{"middle", half, half},
+		{"end", half + half, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source := tt.prefix + "original\r\n" + tt.suffix
+			normalize := func(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }
+			want := tt.prefix + "updated\r\n" + tt.suffix
+			got, count, err := replaceEditText("fixture.txt", source, normalize(source), normalize(want), false)
+			if err != nil || count != 1 || got != want {
+				t.Fatalf("long edit returned %d replacements, %v; content matches: %t", count, err, got == want)
+			}
+		})
+	}
+
+	// A tied alignment can move which ending survives when the new line
+	// also occurs in the suffix.
+	budget := 1
+	if _, err := preserveEditEndings("fixture.txt", "first\r\nsecond\n", "second\nsecond\n", "\n", &budget); err == nil {
+		t.Fatal("a possible alignment tie must use the bounded general case")
 	}
 }
 

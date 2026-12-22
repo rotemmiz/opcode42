@@ -69,16 +69,19 @@ func preserveEditEndings(path, region, replacement, fileEnding string, budget *i
 	}
 	width := strings.Count(replacement, "\n") + 1
 	if newlineCount+1 > *budget/width {
+		if content, ok := preserveSingleLineChange(region, replacement); ok {
+			return content, nil
+		}
 		return "", shellToolFault("Unable to edit %s: line-ending alignment exceeds the edit size limit. Split the edit into smaller sections.", path)
 	}
 	*budget -= (newlineCount + 1) * width
 	before, after := strings.Split(region, "\n"), strings.Split(replacement, "\n")
 	beforeKeys, afterKeys := make([]string, len(before)), make([]string, len(after))
 	for i, line := range before {
-		beforeKeys[i] = strings.Map(foldEditRune, trimEditLine(line))
+		beforeKeys[i] = editLineKey(line)
 	}
 	for i, line := range after {
-		afterKeys[i] = strings.Map(foldEditRune, trimEditLine(line))
+		afterKeys[i] = editLineKey(line)
 	}
 
 	// Keep the optimal path with one score row and one byte per cell.
@@ -143,4 +146,36 @@ func preserveEditEndings(path, region, replacement, fileEnding string, budget *i
 	}
 	writeGap(len(before), len(after))
 	return out.String(), nil
+}
+
+func editLineKey(line string) string {
+	return strings.Map(foldEditRune, trimEditLine(line))
+}
+
+// An equal prefix is kept by the normal alignment. If neither value on the
+// changed line occurs in the equal suffix, no match can cross the change.
+func preserveSingleLineChange(before, after string) (string, bool) {
+	var out strings.Builder
+	var changed bool
+	var oldKey, newKey string
+	for {
+		oldLine, oldRest, oldBreak := strings.Cut(before, "\n")
+		newLine, newRest, newBreak := strings.Cut(after, "\n")
+		from, to := editLineKey(oldLine), editLineKey(newLine)
+		if oldBreak != newBreak || changed && (from != to || from == oldKey || from == newKey) {
+			return "", false
+		}
+		if from != to {
+			changed, oldKey, newKey = true, from, to
+		}
+		out.WriteString(newLine)
+		if !newBreak {
+			return out.String(), true
+		}
+		if strings.HasSuffix(oldLine, "\r") {
+			out.WriteByte('\r')
+		}
+		out.WriteByte('\n')
+		before, after = oldRest, newRest
+	}
 }
