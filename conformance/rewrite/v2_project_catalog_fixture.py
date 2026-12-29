@@ -2,22 +2,25 @@
 """Compare native V2 project discovery and persistence with the pinned OpenCode release."""
 
 import argparse
+from contextlib import ExitStack
 from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from capture import normalize
+from capture import normalize, probe
 from released_process_fixture import isolated_environment
 from v2_bootstrap_fixture import (
-    CHALLENGE, DIRECTORY, LOCATION, UNAUTHORIZED, credential, git, initialize_repository, location_body, prepare,
+    CHALLENGE, DIRECTORY, LOCATION, PASSWORD, UNAUTHORIZED, USER, credential, git, initialize_repository, location_body, prepare,
     query, request, server,
 )
 from v2_daemon import select_daemon
+from v2_event_bootstrap_fixture import Stream
 
 
 PROJECT = "/api/project"
@@ -124,6 +127,70 @@ def collect(daemon, state):
         if ready["status"] != 200 or not isinstance(ready.get("body"), dict) or ready["body"].get("pid") != pid:
             raise ContractMismatch(f"{label}: discovery did not confirm the launched process: {ready!r}")
 
+    def patch(label, payload, *, updated=None, error=None, project_id=plain_id, user=USER):
+        actual = probe(port, "PATCH", f"{PROJECT}/{project_id}", user, payload, password=PASSWORD)
+        records[label] = normalize(actual, mappings)
+        if error is not None:
+            require(label, actual, error)
+            return None
+        body = actual.get("body", {})
+        expected = deepcopy(expected_projects[project_id])
+        stamps = body.get("time", {})
+        prior = expected["time"]
+        if set(stamps) != set(prior) or stamps["created"] != prior["created"] or stamps["active"] != prior["active"] or stamps["updated"] < prior["updated"]:
+            raise ContractMismatch(f"{label}: invalid update timestamps {stamps!r}")
+        expected["time"] = stamps
+        for key, value in updated.items():
+            if value is None:
+                expected.pop(key, None)
+            else:
+                expected[key] = value
+        require(label, actual, {**SUCCESS, "body": expected})
+        records[label]["body"]["time"]["active"] = "<timestamp>"
+        expected_projects[project_id] = expected
+        return body
+
+    def update_settings():
+        missing = "missing-project"
+        patch("update-authentication", {"name": None}, user=None,
+              error={key: value for key, value in UNAUTHENTICATED.items() if key != "wire_body"})
+        patch("update-missing-project", {}, project_id=missing, error={"status": 404, "media_type": "application/json", "body": {
+            "_tag": "ProjectNotFoundError", "projectID": missing, "message": f"Project not found: {missing}",
+        }})
+        patch("update-null-name", {"name": None}, error={"status": 400, "media_type": "application/json", "body": {
+            "_tag": "InvalidRequestError", "message": 'Expected string\n  at ["name"]', "kind": "Payload",
+        }})
+        invalid = probe(port, "PATCH", f"{PROJECT}/{plain_id}", USER, {"canonical": "relative"}, password=PASSWORD)
+        ref = invalid.get("body", {}).get("ref", "")
+        if invalid.get("status") != 500 or not re.fullmatch(r"err_[0-9a-f]{8}", ref):
+            raise ContractMismatch(f"update-relative-canonical: unexpected response {invalid!r}")
+        invalid["body"]["ref"] = "<error-reference>"
+        records["update-relative-canonical"] = invalid
+        canonical = state / "new canonical"
+        canonical.mkdir()
+        settings = {"canonical": str(canonical), "name": " Updated project ",
+                    "icon": {"override": "fixture", "color": "#114477"}, "commands": {"start": "printf fixture"}}
+        with ExitStack() as stack:
+            stream = Stream(stack, port, "project update", query="types=project.updated")
+            saved = patch("update-settings", {**settings, "icon": {**settings["icon"], "url": "fixture.png"},
+                                               "unknown": True}, updated=settings)
+            deadline = time.monotonic() + 8
+            while True:
+                event = stream.frame(deadline)
+                if event and event.get("data", {}).get("name") == settings["name"]:
+                    break
+            if event["type"] != "project.updated" or set(event) != {"id", "type", "created", "data"} or event["data"] != saved:
+                raise ContractMismatch(f"update-settings event: {event!r}")
+            evidence = normalize({"type": event["type"], "data": event["data"]}, mappings)
+            evidence["data"]["time"]["active"] = "<timestamp>"
+            records["update-settings-event"] = evidence
+        patch("update-icon-color-only", {"icon": {"color": "#331100"}},
+              updated={"icon": {"override": "fixture", "color": "#331100"}})
+        patch("update-clear-fields", {"name": "", "icon": {"override": "", "color": ""}, "commands": {"start": ""}},
+              updated={"name": None, "icon": None, "commands": None})
+        patch("update-restore-fields", settings, updated=settings)
+        catalog("catalog-sees-updated-settings")
+
     try:
         with server(daemon, state, workspace, env) as (port, pid, ready):
             readiness("initial startup", pid, ready)
@@ -189,11 +256,12 @@ def collect(daemon, state):
             catalog("catalog-trailing-slash", f"{PROJECT}/")
             check("catalog-head", SUCCESS, method="HEAD")
             check("catalog-post-absent", {"status": 404, "media_type": None}, method="POST")
+            update_settings()
 
         with server(daemon, state, workspace, env) as (port, pid, ready):
             readiness("second restart", pid, ready)
             catalog("catalog-restores-canonical-and-activity")
-    except ContractMismatch as error:
+    except (ValueError, OSError) as error:
         return records, [str(error)]
     return records, []
 

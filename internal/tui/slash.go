@@ -1,24 +1,21 @@
 package tui
 
 import (
-	"context"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
 // Slash commands: typing "/" in the composer opens an autocomplete popup of
-// built-in TUI actions plus the daemon's commands (GET /command). Up/down move,
+// built-in TUI actions plus the daemon's commands. Up/down move,
 // tab completes the name, enter runs, esc dismisses (design app.jsx:249).
 
 type slashKind int
 
 const (
 	slashBuiltin slashKind = iota // maps to a client action (a modal/new-session)
-	slashDaemon                   // a daemon command, run via POST /session/:id/command
+	slashDaemon                   // a command provided by the daemon
 )
 
 type slashItem struct {
@@ -49,14 +46,24 @@ var builtinCommands = []slashItem{
 	{name: "/export", desc: "Copy the full transcript", kind: slashBuiltin},
 	{name: "/copy", desc: "Copy the full transcript", kind: slashBuiltin},
 	{name: "/docs", desc: "Open documentation in the browser", kind: slashBuiltin},
+	{name: "/workspaces", desc: "Choose a project or worktree", kind: slashBuiltin},
+	{name: "/inbox", desc: "Manage queued session requests", kind: slashBuiltin},
+}
+
+var persistentTerminalCommands = []slashItem{
+	{name: "/persistent-terminal", desc: "Open the session’s persistent terminal", kind: slashBuiltin},
+	{name: "/detach-terminal", desc: "Detach from the persistent terminal", kind: slashBuiltin},
+	{name: "/takeover-terminal", desc: "Take control of the persistent terminal", kind: slashBuiltin},
+	{name: "/close-persistent-terminal", desc: "Remove the persistent terminal", kind: slashBuiltin},
 }
 
 // acMode is what the composer popup is completing.
 type acMode int
 
 const (
-	acSlash   acMode = iota // "/" commands (slash items)
-	acMention               // "@" file references (file paths)
+	acNone    acMode = iota
+	acSlash          // "/" commands (slash items)
+	acMention        // "@" file references (file paths)
 )
 
 // autocomplete is the composer's slash/@-mention popup state (value type —
@@ -82,63 +89,12 @@ const (
 	maxMentionRows = 8
 )
 
-// commandsLoadedMsg carries the daemon command list (GET /command).
-type commandsLoadedMsg struct {
-	items []slashItem
-	err   error
-}
-
-// loadCommandsCmd fetches the daemon's commands and tags them as slashDaemon.
-func loadCommandsCmd(ctx context.Context, c *opcode42client.Opcode42Client) tea.Cmd {
-	return func() tea.Msg {
-		var raw []struct {
-			Name        string `json:"name"`
-			Description string `json:"description"`
-		}
-		if err := c.GetJSON(ctx, "/command", &raw); err != nil {
-			return commandsLoadedMsg{err: err}
-		}
-		items := make([]slashItem, 0, len(raw))
-		for _, r := range raw {
-			if r.Name == "" {
-				continue
-			}
-			items = append(items, slashItem{name: "/" + r.Name, desc: r.Description, kind: slashDaemon})
-		}
-		return commandsLoadedMsg{items: items}
-	}
-}
-
-// commandBody is the POST /session/:id/command request (command + arguments are
-// required; model/agent are left to the daemon/agent default).
-type commandBody struct {
-	Command   string `json:"command"`
-	Arguments string `json:"arguments"`
-}
-
-// runCommandCmd runs a daemon command in an existing session.
-func runCommandCmd(ctx context.Context, c *opcode42client.Opcode42Client, sessionID, command, arguments string) tea.Cmd {
-	return func() tea.Msg {
-		err := c.PostJSON(ctx, "/session/"+sessionID+"/command", commandBody{Command: command, Arguments: arguments}, nil)
-		return promptSentMsg{err: err}
-	}
-}
-
-// createSessionForCommandCmd creates a session, carrying a command to run next.
-func createSessionForCommandCmd(ctx context.Context, c *opcode42client.Opcode42Client, command, arguments string) tea.Cmd {
-	return func() tea.Msg {
-		var ss Session
-		err := c.PostJSON(ctx, "/session", map[string]any{}, &ss)
-		return sessionCreatedMsg{session: ss, command: command, arguments: arguments, err: err}
-	}
-}
-
 // filterSlash returns the built-in + daemon commands whose name (minus the
 // leading slash) starts with q, built-ins first.
-func filterSlash(q string, daemon []slashItem) []slashItem {
+func filterSlash(q string, daemon []slashItem, available ...slashItem) []slashItem {
 	q = strings.ToLower(q)
 	var out []slashItem
-	for _, group := range [][]slashItem{builtinCommands, daemon} {
+	for _, group := range [][]slashItem{builtinCommands, available, daemon} {
 		for _, it := range group {
 			if strings.HasPrefix(strings.ToLower(it.name[1:]), q) {
 				out = append(out, it)
@@ -157,37 +113,52 @@ func slashArguments(text string) string {
 	return ""
 }
 
-// refreshAutocomplete recomputes the popup from the composer text: a single "/…"
-// token opens the (synchronous) slash list; a trailing "@token" opens the
-// (asynchronous) file picker by dispatching a search; otherwise it closes.
+func slashQuery(text string) (string, bool) {
+	if !strings.HasPrefix(text, "/") || strings.Contains(text, "\n") {
+		return "", false
+	}
+	query := text[1:]
+	if i := strings.IndexAny(query, " \t"); i >= 0 {
+		query = query[:i]
+	}
+	return query, true
+}
+
+// refreshAutocomplete updates the palette and starts scoped catalog or file discovery.
 func (m Model) refreshAutocomplete() (Model, tea.Cmd) {
 	v := m.input.Value()
+	var catalog tea.Cmd
+	q, slash := slashQuery(v)
+	slash = slash && !m.shellMode
 
-	// Slash: the whole value is one "/command" token.
-	if strings.HasPrefix(v, "/") && !strings.ContainsAny(v, "\n") {
-		q := v[1:]
-		if i := strings.IndexAny(q, " \t"); i >= 0 {
-			q = q[:i] // only the command word filters; args come after a space
+	if slash {
+		m, catalog = m.requestNativeCommands()
+		var available []slashItem
+		if m.nativePersistentPTYAvailable {
+			available = append(available, persistentTerminalCommands...)
 		}
-		if items := filterSlash(q, m.commands); len(items) > 0 {
+		if items := filterSlash(q, m.commands, available...); len(items) > 0 {
 			if len(items) > maxSlashRows {
 				items = items[:maxSlashRows]
 			}
 			m.ac = autocomplete{open: true, mode: acSlash, items: items, sel: clampSel(m.ac.sel, len(items))}
-			return m, nil
+			return m, catalog
 		}
 	}
 
 	// Mention: a trailing "@token" anywhere in the text → async file search. Stay
 	// open only while we have results to show (no invisible key-capturing popup);
-	// filesFoundMsg opens/closes it when the search returns.
+	// the result opens or closes it when the search returns.
 	if q, ok := mentionQuery(v); ok {
 		m.ac = autocomplete{open: m.ac.mode == acMention && len(m.ac.files) > 0, mode: acMention, files: m.ac.files, sel: clampSel(m.ac.sel, len(m.ac.files))}
-		return m, findFilesCmd(m.ctx, m.client, q, m.mcpResources)
+		return m, tea.Batch(catalog, m.requestNativeFiles(q))
 	}
 
 	m.ac = autocomplete{}
-	return m, nil
+	if slash {
+		m.ac.mode = acSlash
+	}
+	return m, catalog
 }
 
 // clampSel keeps a selection index within [0, n-1] (0 when empty).
@@ -297,83 +268,86 @@ func (m Model) completeSlash() Model {
 }
 
 // acceptSlash runs the selected command: a built-in dispatches its client action;
-// a daemon command runs via POST /session/:id/command (creating a session first
-// if none is open).
+// a daemon command is submitted with the current draft to the V2 server.
 func (m Model) acceptSlash() (tea.Model, tea.Cmd) {
 	if m.ac.sel >= len(m.ac.items) {
 		m.ac = autocomplete{}
 		return m, nil
 	}
 	it := m.ac.items[m.ac.sel]
-	args := slashArguments(m.input.Value())
+	if it.kind == slashDaemon {
+		return m.submitNativeCommand(it.name[1:], slashArguments(m.input.Value()), false)
+	}
 	m.ac = autocomplete{}
 	m.input.SetValue("")
 	m = m.resizeComposer()
 
-	if it.kind == slashBuiltin {
-		switch it.name {
-		case "/new":
-			return m, newSessionCmd(m.ctx, m.client)
-		case "/sessions":
-			m = m.openModal(modalSessions, 0)
-			return m, loadSessionsCmd(m.ctx, m.client)
-		case "/models":
-			m = m.openModal(modalModels, m.modelSelIndex())
-			return m, loadProvidersCmd(m.ctx, m.client)
-		case "/agents":
-			m = m.openModal(modalAgents, m.agentSelIndex())
-			return m, loadAgentsCmd(m.ctx, m.client)
-		case "/themes":
-			m = m.openModal(modalThemes, m.themeSelIndex())
-			return m, nil
-		case "/timeline":
-			m = m.openModal(modalTimeline, 0)
-			return m, nil
-		case "/diff":
-			return m.openDiff()
-		case "/terminal":
-			return m.focusOrOpenPTY()
-		case "/variant":
-			m = m.openModal(modalVariant, m.variantSelIndex())
-			return m, nil
-		case "/stash":
-			m = m.openModal(modalStash, 0)
-			return m, nil
-		case "/status":
-			m = m.openModal(modalStatus, 0)
-			return m, nil
-		case "/connect":
-			// Open the connect overlay (plan 08e §D2): mDNS browser + manual URL.
-			m = m.openConnectModal()
-			var cmd tea.Cmd
-			if m.discoverCtx != nil {
-				cmd = startDiscoverCmd(m.discoverCtx)
-			}
-			return m, cmd
-		case "/help":
-			// Open the help overlay (plan 08e §F3) — same target as F1 and
-			// ctrl+x h. Static content generated from helpRows().
-			m = m.openModal(modalHelp, 0)
-			return m, nil
-		case "/share":
-			return m.shareOrCopyLink()
-		case "/unshare":
-			return m.unshareCurrent()
-		case "/compact":
-			return m.compactSession()
-		case "/export", "/copy":
-			return m.copyTranscript()
-		case "/docs":
-			return m, openDocsCmd()
-		}
+	switch it.name {
+	case "/new":
+		return m, m.createSession()
+	case "/sessions":
+		m = m.openModal(modalSessions, 0)
 		return m, nil
+	case "/models":
+		m = m.openModal(modalModels, m.modelSelIndex())
+		return m, m.requestModels()
+	case "/agents":
+		m = m.openModal(modalAgents, m.agentSelIndex())
+		return m, m.requestAgents()
+	case "/themes":
+		m = m.openModal(modalThemes, m.themeSelIndex())
+		return m, nil
+	case "/timeline":
+		m = m.openModal(modalTimeline, 0)
+		return m, nil
+	case "/diff":
+		return m.openDiff()
+	case "/terminal":
+		return m.focusOrOpenPTY()
+	case "/workspaces":
+		return m.openNativeWorkspacePicker()
+	case "/inbox":
+		return m.openNativeInbox()
+	case "/persistent-terminal":
+		return m.openPersistentPTY()
+	case "/detach-terminal":
+		return m.detachPersistentPTY()
+	case "/takeover-terminal":
+		return m.takeoverPersistentPTY()
+	case "/close-persistent-terminal":
+		return m.deletePersistentPTY()
+	case "/variant":
+		m = m.openModal(modalVariant, m.variantSelIndex())
+		return m, nil
+	case "/stash":
+		m = m.openModal(modalStash, 0)
+		return m, nil
+	case "/status":
+		m = m.openModal(modalStatus, 0)
+		return m, nil
+	case "/connect":
+		// Open the connect overlay (plan 08e §D2): mDNS browser + manual URL.
+		m = m.openConnectModal()
+		var cmd tea.Cmd
+		if m.discoverCtx != nil {
+			cmd = startDiscoverCmd(m.discoverCtx)
+		}
+		return m, cmd
+	case "/help":
+		// Open the help overlay (plan 08e §F3) — same target as F1 and
+		// ctrl+x h. Static content generated from helpRows().
+		m = m.openModal(modalHelp, 0)
+		return m, nil
+	case "/share", "/unshare":
+		return m.sessionSharingUnavailable()
+	case "/compact":
+		return m.compactSession()
+	case "/export", "/copy":
+		return m.copyTranscript()
+	case "/docs":
+		return m, openDocsCmd()
 	}
-
-	command := it.name[1:]
-	if m.cfg.SessionID == "" {
-		return m, createSessionForCommandCmd(m.ctx, m.client, command, args)
-	}
-	return m, runCommandCmd(m.ctx, m.client, m.cfg.SessionID, command, args)
+	return m, nil
 }
 
 // autocompleteView renders the popup as a left-aligned panel above the composer

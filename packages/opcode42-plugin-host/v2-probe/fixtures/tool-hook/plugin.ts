@@ -24,6 +24,16 @@ export default Plugin.define({
       const prefix = await ctx.storage.get("prefix")
       event.prompt.text = `${prefix}${event.prompt.text}`
     })
+    await ctx.session.hook("compaction", (event) => {
+      event.result = { summary: "## Objective\n- Resume the probe." }
+    })
+    const disposed = await ctx.session.hook("compaction", (event) => {
+      event.result = { summary: "Disposed hook" }
+    })
+    await ctx.session.hook("compaction", (event) => {
+      if (event.result) event.result.summary += "\n- Provider-specific detail."
+    }, { providerID: "fixture" })
+    await disposed.dispose()
     return async () => {
       await ctx.storage.remove("prefix")
     }

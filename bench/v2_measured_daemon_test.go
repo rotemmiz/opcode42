@@ -118,6 +118,18 @@ func runMeasuredV2Daemon(
 		defer func() {
 			processes, err := cgroup.processIDs()
 			run.shutdown.ForcedCleanup = run.shutdown.ForcedCleanup || len(processes) > 0
+			// Read the kernel's counters before removing the private cgroup.
+			events, _ := os.ReadFile(filepath.Join(cgroup.dir, "memory.events"))
+			for line := range strings.SplitSeq(string(events), "\n") {
+				value, found := strings.CutPrefix(line, "oom_kill ")
+				if !found {
+					continue
+				}
+				if count, err := strconv.ParseUint(value, 10, 64); err == nil && count > 0 {
+					runErr = errors.Join(runErr, fmt.Errorf("daemon cgroup recorded %d OOM kills", count))
+				}
+				break
+			}
 			runErr = errors.Join(runErr, err, cgroup.close())
 		}()
 	}

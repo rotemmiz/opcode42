@@ -26,7 +26,7 @@ var darwinCPUSecondsPerTick = func() float64 {
 	return float64(info.numer) / float64(info.denom) / 1e9
 }()
 
-func readDarwinProcessCPU(row *processReading) error {
+func readDarwinProcessUsage(row *processReading) error {
 	var usage C.struct_rusage_info_v2
 	result, err := C.read_process_rusage(C.int(row.PID), &usage)
 	if result != 0 {
@@ -36,6 +36,7 @@ func readDarwinProcessCPU(row *processReading) error {
 		return fmt.Errorf("unavailable Darwin Mach timebase")
 	}
 	row.CPUSeconds = float64(usage.ri_user_time+usage.ri_system_time) * darwinCPUSecondsPerTick
+	row.FootprintBytes = uint64(usage.ri_phys_footprint)
 	row.WaitedCPU = float64(usage.ri_child_user_time+usage.ri_child_system_time) * darwinCPUSecondsPerTick
 	return nil
 }

@@ -1,16 +1,20 @@
 package tui
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 // H2 tests — ctrl+v clipboard paste + usage chip (plan 08f G.2 / G.4).
 
 func TestH2_CtrlV_DispatchesReadClipboard(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m.screen = ScreenSession
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	_, cmd := step(t, m, key("ctrl+v"))
@@ -24,7 +28,7 @@ func TestH2_CtrlV_DispatchesReadClipboard(t *testing.T) {
 }
 
 func TestH2_ClipboardRead_InsertsText(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m.screen = ScreenSession
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m, _ = step(t, m, clipboardReadMsg{Mime: "text/plain", Data: []byte("from clip")})
@@ -34,7 +38,7 @@ func TestH2_ClipboardRead_InsertsText(t *testing.T) {
 }
 
 func TestH2_ClipboardRead_ImageStagesPendingFile(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m.screen = ScreenSession
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	png := []byte{0x89, 0x50, 0x4e, 0x47} // not a real PNG; staging only checks mime
@@ -57,7 +61,7 @@ func TestH2_ClipboardRead_ImageStagesPendingFile(t *testing.T) {
 // TestH2_EmptyPaste_DispatchesClipboardRead pins Cmd+V-with-image: bracketed
 // paste arrives empty, so we read the system clipboard (image-first).
 func TestH2_EmptyPaste_DispatchesClipboardRead(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m.screen = ScreenSession
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	_, cmd := step(t, m, tea.PasteMsg{Content: ""})
@@ -67,7 +71,7 @@ func TestH2_EmptyPaste_DispatchesClipboardRead(t *testing.T) {
 }
 
 func TestH2_UsageChip_LastAssistantTokens(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "anthropic", Model: "claude-sonnet-4", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "anthropic", Model: "claude-sonnet-4", SessionID: "ses_1"})
 	m.screen = ScreenSession
 	m.choices = []modelChoice{{Provider: "anthropic", Model: "claude-sonnet-4", ContextLimit: 200000}}
 	m.store.sessions = []Session{{ID: "ses_1", Cost: 0.0123}}
@@ -96,7 +100,7 @@ func TestH2_UsageChip_LastAssistantTokens(t *testing.T) {
 }
 
 func TestH2_CtrlC_ClearsPendingFiles(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m.screen = ScreenSession
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.pendingFiles = []pendingFile{{Filename: "clipboard", Mime: "image/png", URL: "data:image/png;base64,xx"}}
@@ -106,44 +110,63 @@ func TestH2_CtrlC_ClearsPendingFiles(t *testing.T) {
 	}
 }
 
-// TestH2_Submit_CreateSessionCarriesPendingFiles locks the cold-start path:
-// submit() must thread staged clipboard images through createSessionCmd →
-// sessionCreatedMsg → promptCmd (not drop them when SessionID is empty).
 func TestH2_Submit_CreateSessionCarriesPendingFiles(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m"}) // no SessionID
-	m.screen = ScreenSplash
-	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.input.SetValue("look at this")
-	files := []pendingFile{{
-		Filename: "clipboard",
-		Mime:     "image/png",
-		URL:      "data:image/png;base64,abcd",
-	}}
-	m.pendingFiles = files
-	next, cmd := m.submit()
-	nm := next.(Model)
-	if len(nm.pendingFiles) != 0 {
-		t.Fatalf("submit should clear pendingFiles on model, got %d", len(nm.pendingFiles))
-	}
-	if cmd == nil {
-		t.Fatal("submit with empty SessionID should return createSessionCmd")
-	}
-	// Simulate a successful create carrying the files submit threaded through.
-	nm2, cmd2 := step(t, nm, sessionCreatedMsg{
-		session: Session{ID: "ses_new"},
-		text:    "look at this",
-		files:   files,
+	const endpoint = "http://fixture"
+	const prompt = "look at this"
+	const fileURI = "data:image/png;base64,abcd"
+	var sessionID string
+	transport := commandFixtureTransport(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodPost {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/session":
+			var create openv2.SessionCreate
+			if err := json.NewDecoder(r.Body).Decode(&create); err != nil || create.ID == "" {
+				t.Errorf("new session payload = %+v, %v", create, err)
+			}
+			sessionID = create.ID
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": openv2.Session{ID: sessionID}})
+		case "/api/session/" + sessionID + "/prompt":
+			var request openv2.Prompt
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.ID == "" || request.Text != prompt ||
+				len(request.Files) != 1 || request.Files[0].URI != fileURI || request.Files[0].Name != "clipboard" {
+				t.Errorf("prompt payload = %+v, %v", request, err)
+			}
+			item := openv2.InboxItem{ID: request.ID, SessionID: sessionID, Type: "user", Payload: openv2.InboxPayload{Text: prompt}}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": item})
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
 	})
-	if nm2.cfg.SessionID != "ses_new" {
-		t.Fatalf("SessionID = %q, want ses_new", nm2.cfg.SessionID)
+	client, err := openv2.New(endpoint, openv2.Options{HTTPClient: &http.Client{Transport: transport}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if cmd2 == nil {
-		t.Fatal("sessionCreatedMsg with files must return promptCmd")
+	m := NewV2(Config{URL: endpoint})
+	defer m.Close()
+	m.native, m.conn = client, Connected
+	m.input.SetValue(prompt)
+	m.pendingFiles = []pendingFile{{Filename: "clipboard", Mime: "image/png", URL: fileURI}}
+
+	next, cmd := m.submit()
+	m = next.(Model)
+	if cmd == nil || m.cfg.SessionID != "" || len(m.pendingFiles) != 1 {
+		t.Fatal("the draft and file should remain on the home screen until admission")
 	}
-	// Direct contract: createSessionCmd embeds files on the result message
-	// even when the POST fails (err set, files preserved).
-	msg := sessionCreatedMsg{text: "look at this", files: files, err: errString("forced")}
-	if len(msg.files) != 1 || msg.files[0].Mime != "image/png" {
-		t.Fatalf("sessionCreatedMsg must carry files, got %+v", msg.files)
+	result := cmd().(nativePromptMsg)
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	m, _ = step(t, m, result)
+	if sessionID == "" || m.cfg.SessionID != sessionID || m.screen != ScreenSession {
+		t.Fatalf("admission should open the new session: got %q, want %q", m.cfg.SessionID, sessionID)
+	}
+	if len(m.pendingFiles) != 0 || m.input.Value() != "" {
+		t.Fatal("admission should clear the submitted draft and attachment")
 	}
 }

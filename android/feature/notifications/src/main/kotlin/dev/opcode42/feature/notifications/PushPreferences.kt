@@ -93,9 +93,6 @@ class PushPreferences internal constructor(
 
     override suspend fun getOrCreate(serverKey: String): PushLocalDevice = withContext(Dispatchers.IO) {
         val scope = PushScope(serverKey)
-        val current = store.data.first()
-        if (current[scope.server] != null) return@withContext current.readDevice(scope)
-
         val persisted = store.edit { prefs ->
             if (prefs[scope.server] == null) {
                 val deviceId = UUID.randomUUID().toString()

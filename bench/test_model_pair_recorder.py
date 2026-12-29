@@ -89,13 +89,13 @@ class ProviderRecorderTests(unittest.TestCase):
             self.skipTest("loopback sockets are unavailable in this sandbox")
 
     @contextmanager
-    def request(self, recorder, *, key=ACCESS_KEY, extra_headers=None):
+    def request(self, recorder, *, key=ACCESS_KEY, extra_headers=None, body=REQUEST):
         address = urlsplit(recorder.base_url)
         self.assertEqual(address.hostname, "127.0.0.1")
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}", **(extra_headers or {})}
         connection = HTTPConnection(address.hostname, address.port, timeout=7)
         try:
-            connection.request("POST", COMPLETIONS, REQUEST, headers)
+            connection.request("POST", COMPLETIONS, body, headers)
             with connection.getresponse() as response:
                 yield response
         finally:
@@ -104,6 +104,22 @@ class ProviderRecorderTests(unittest.TestCase):
     def journal(self):
         self.stack.close()
         return (self.evidence / "provider-responses.jsonl").read_text(encoding="utf-8").splitlines()
+
+    def test_pinned_model_output_limit_is_checked_before_dispatch(self):
+        upstream_url, seen = self.upstream(complete_stream)
+        options = {"model": "fixture", "stream": True, "stream_options": {"include_usage": True}, "max_tokens": 4096}
+        trace = self.recorder(upstream_url, required_options=options)
+        for body in (REQUEST, json.dumps({**options, "max_tokens": 4097}).encode(),
+                     json.dumps({**options, "max_tokens": 4096.0}).encode(),
+                     json.dumps({**options, "max_completion_tokens": 4096}).encode()):
+            with self.request(trace, body=body) as response:
+                self.assertEqual(response.status, 400)
+                response.read()
+        body = json.dumps({**options, "messages": [{"role": "user", "content": "Begin"}]}).encode()
+        with self.request(trace, body=body) as response:
+            self.assertEqual(response.status, 200)
+            response.read()
+        self.assertEqual([request[3] for request in seen], [body])
 
     def test_fragmented_sse_relays_before_end_and_journals_exact_bytes_without_credentials(self):
         first_received = threading.Event()

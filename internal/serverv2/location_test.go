@@ -1,6 +1,7 @@
 package serverv2
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -11,10 +12,44 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/rotemmiz/opcode42/internal/worktree"
 )
+
+func TestLocationReloadReleasesWatchesOnRebuildFailure(t *testing.T) {
+	t.Setenv("OPENCODE_CONFIG_DIR", t.TempDir())
+	t.Setenv("OPENCODE_CONFIG", "")
+	t.Setenv("OPENCODE_CONFIG_CONTENT", "")
+	t.Setenv("OPENCODE_DISABLE_PROJECT_CONFIG", "")
+	handler, _ := newPromptRuntimeServer(t)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := handler.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	path := filepath.Join(handler.config.cwd, "opencode.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	callPromptAPI(t, handler, http.MethodGet, "/api/config", "", http.StatusOK)
+	if err := os.WriteFile(path, []byte(`{`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	callPromptAPI(t, handler, http.MethodPost, "/api/location/reload", "", http.StatusServiceUnavailable)
+	if got := callPromptAPI(t, handler, http.MethodGet, "/api/debug/location", "", http.StatusOK); strings.TrimSpace(got) != "[]" {
+		t.Fatalf("failed location still listed: %s", got)
+	}
+	handler.config.mu.Lock()
+	defer handler.config.mu.Unlock()
+	if len(handler.config.scopes) != 0 || len(handler.config.inputs) != 0 {
+		t.Fatal("failed location retained configuration state or watches")
+	}
+}
 
 func TestLocationDirectorySelection(t *testing.T) {
 	const cwd = "/fixture/default"
@@ -60,7 +95,7 @@ func TestLocationReturnsCheckoutPathsAndFilesystemErrors(t *testing.T) {
 	if got := locationID("", "/sample/markerless"); got != "33fc87a8d7207bfed8c8e4c56fae4ba0b6f7ee68" {
 		t.Fatalf("directory ID = %q", got)
 	}
-	handler := locationHandler(root, testProjectCatalog(t))
+	handler := locationHandler(root, testProjectCatalog(t), newEventFeed(nil))
 	for _, tc := range []struct {
 		name, query, requested, project string
 		status                          int
@@ -114,6 +149,109 @@ func TestLocationReturnsCheckoutPathsAndFilesystemErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLocationPublishesProjectDiscovery(t *testing.T) {
+	cwd := worktree.Resolve(t.TempDir())
+	catalog := testProjectCatalog(t)
+	events := newEventFeed(nil)
+	subscriber := events.subscribe(eventFilter{"project.updated": {}})
+	defer events.unsubscribe(subscriber)
+	handler := locationHandler(cwd, catalog, events)
+	for range 2 {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/location", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("lookup status = %d: %s", w.Code, w.Body)
+		}
+	}
+	projects, err := catalog.List(t.Context(), false)
+	if err != nil || len(projects) != 1 {
+		t.Fatalf("expected one saved project, got %v (%v)", projects, err)
+	}
+	if len(subscriber.frames) != 1 {
+		t.Fatalf("expected one discovery event, got %d", len(subscriber.frames))
+	}
+	frame := bytes.TrimSpace(bytes.TrimPrefix(<-subscriber.frames, []byte("data: ")))
+	var event struct {
+		Type     string
+		Location *sessionLocation
+		Data     json.RawMessage
+	}
+	if err := json.Unmarshal(frame, &event); err != nil || event.Type != "project.updated" || event.Location == nil || event.Location.Directory != cwd {
+		t.Fatalf("invalid discovery event: %s (%v)", frame, err)
+	}
+	want, err := json.Marshal(projects[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(event.Data, want) {
+		t.Fatalf("event project = %s, want %s", event.Data, want)
+	}
+}
+
+func TestLocationGitUsesTheExecutableFromPATH(t *testing.T) {
+	directory := t.TempDir()
+	git := filepath.Join(directory, "git")
+	if err := os.WriteFile(git, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", directory)
+	if command := locationGitCommand(t.Context(), directory, "--version"); command.Path != git {
+		t.Fatalf("Git executable = %q, want %q", command.Path, git)
+	}
+}
+
+func TestConcurrentLocationRequestsDiscoverGitOnce(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("the Git fixture requires a shell")
+	}
+	root := worktree.Resolve(t.TempDir())
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	trace := filepath.Join(bin, "trace")
+	t.Setenv("OPCODE42_TEST_GIT_TRACE", trace)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const git = `#!/bin/sh
+case "$1" in
+    rev-parse)
+        printf 'discovery\n' >> "$OPCODE42_TEST_GIT_TRACE"
+        sleep 0.2
+        printf '.git\n.git\n%s\n' "$PWD"
+        ;;
+    remote) printf 'https://example.invalid/location-test.git\n' ;;
+    *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	locations := &locationLifecycle{loaded: make(map[string]*liveLocation)}
+	handler := locations.middleware(locationHandler(root, testProjectCatalog(t), newEventFeed(nil)))
+	const clients = 12
+	start := make(chan struct{})
+	var ready, requests sync.WaitGroup
+	ready.Add(clients)
+	for range clients {
+		requests.Go(func() {
+			ready.Done()
+			<-start
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/location", nil))
+			if w.Code != http.StatusOK {
+				t.Errorf("lookup status = %d: %s", w.Code, w.Body)
+			}
+		})
+	}
+	ready.Wait()
+	close(start)
+	requests.Wait()
+	got, err := os.ReadFile(trace)
+	if err != nil || string(got) != "discovery\n" {
+		t.Fatalf("expected one Git discovery, got %q (%v)", got, err)
 	}
 }
 

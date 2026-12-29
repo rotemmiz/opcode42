@@ -41,7 +41,7 @@ class SseColdStartTest {
                 val request = assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
                 assertEquals("/api/event", request.path)
                 assertNull(withTimeoutOrNull(500) {
-                    store.state.first { it.connectionState == ConnectionState.Connected }
+                    store.state.first { it.connectionState is ConnectionState.Connected }
                 })
             } finally {
                 manager.stop()
@@ -123,7 +123,7 @@ class SseColdStartTest {
 
     private suspend fun awaitConnected(store: AppStore) {
         withTimeout(5_000) {
-            store.state.first { it.connectionState == ConnectionState.Connected }
+            store.state.first { it.connectionState is ConnectionState.Connected }
         }
     }
 

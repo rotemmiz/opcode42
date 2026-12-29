@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.opcode42.core.model.CommandInfo
 import dev.opcode42.core.model.Message
 import dev.opcode42.core.model.ModelRef
 import dev.opcode42.core.model.PromptDelivery
@@ -64,7 +65,9 @@ import dev.opcode42.feature.chat.commands.ChatCommandActions
 import dev.opcode42.feature.chat.commands.PaletteEntry
 import dev.opcode42.feature.chat.commands.buildPaletteEntries
 import dev.opcode42.feature.chat.commands.builtinCommands
+import dev.opcode42.feature.chat.commands.parseSlashCommand
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -122,7 +125,6 @@ fun ChatScreen(
             viewModel.loadDraftWorkspace(workspaceConnection, workspaceDirectory)
         }
     }
-    val commands by viewModel.commands.collectAsStateWithLifecycle()
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val agents by viewModel.agents.collectAsStateWithLifecycle()
     val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
@@ -206,6 +208,24 @@ fun ChatScreen(
     var showTimelineSheet by remember { mutableStateOf(false) }
     var showStashSheet by remember { mutableStateOf(false) }
     val composerDraft = viewModel.composerDraft
+    val composerEnabled = !uiState.isSending && pendingPermission == null && pendingForm == null &&
+        !(isDraft && draftLocationPending)
+    val slashOpen by remember(composerDraft) {
+        derivedStateOf { parseSlashCommand(composerDraft.field.text) != null }
+    }
+    val loadCommands = slashOpen && composerEnabled && workspaceConnection != null &&
+        (isDraft || uiState.session != null)
+    var commands by remember(workspaceConnection, workspaceDirectory, loadCommands) {
+        mutableStateOf<List<CommandInfo>>(emptyList())
+    }
+    // Looking up commands can activate the workspace's plugins.
+    if (loadCommands) {
+        LaunchedEffect(workspaceConnection, workspaceDirectory) {
+            viewModel.catalogRevision.collectLatest {
+                viewModel.listCommands(workspaceConnection, workspaceDirectory).onSuccess { commands = it }
+            }
+        }
+    }
     // Outbound channel: a draft loaded from the StashSheet flows back into the
     // composer. Cleared (→ null) by PromptInput once applied.
     var stashLoadDraft by remember { mutableStateOf<String?>(null) }
@@ -316,8 +336,7 @@ fun ChatScreen(
                 onSend = { text, attachments, accepted ->
                     viewModel.sendPrompt(text, attachments, draftDirectory, onAccepted = accepted)
                 },
-                enabled = !uiState.isSending && pendingPermission == null && pendingForm == null &&
-                    !(isDraft && draftLocationPending),
+                enabled = composerEnabled,
                 busy = uiState.sessionStatus in activeTurnStatuses,
                 onStop = { viewModel.abort() },
                 paletteEntries = paletteEntries,

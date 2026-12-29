@@ -5,6 +5,7 @@ package bench
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -56,6 +57,31 @@ func TestCgroupCountersAndPhaseKeepChargedMemorySeparate(t *testing.T) {
 		result.MedianRSSKiB != 768 || *result.MedianCgroupMemoryBytes != 3<<20 ||
 		*result.PeakSampledCgroupMemoryBytes != 4<<20 {
 		t.Fatalf("incorrect cgroup/RSS accounting: %+v", result)
+	}
+}
+
+func TestCgroupReadKeepsOptionalMemoryBreakdown(t *testing.T) {
+	cgroup := pilotCgroup{dir: t.TempDir(), memory: true}
+	for name, value := range map[string]string{
+		"cpu.stat":       "usage_usec 3\nuser_usec 2\nsystem_usec 1\n",
+		"memory.current": "1024\n",
+		"memory.stat":    "file 128\npgfault 25\nshmem 0\nanon 512\nkernel 384\n",
+	} {
+		if err := os.WriteFile(filepath.Join(cgroup.dir, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reading, err := cgroup.read()
+	want := map[string]uint64{"anon": 512, "file": 128, "kernel": 384, "shmem": 0}
+	if err != nil || !maps.Equal(reading.MemoryStat, want) || *reading.MemoryCurrent != 1024 {
+		t.Fatalf("incorrect charged memory breakdown: %+v (%v)", reading, err)
+	}
+	if err := os.Remove(filepath.Join(cgroup.dir, "memory.stat")); err != nil {
+		t.Fatal(err)
+	}
+	reading, err = cgroup.read()
+	if err != nil || reading.MemoryStat != nil || *reading.MemoryCurrent != 1024 {
+		t.Fatalf("missing memory.stat disrupted sampling: %+v (%v)", reading, err)
 	}
 }
 

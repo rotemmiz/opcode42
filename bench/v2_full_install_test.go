@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -28,6 +29,17 @@ import (
 
 const fullInstallExtensionID = "opcode42-tui-extension-fixture"
 
+const fullInstallTypecheckSource = `package benchmark
+
+func jobCounts(names []string) map[string]int {
+	counts := make(map[string]int)
+	for _, name := range names {
+		counts[name]++
+	}
+	return counts
+}
+`
+
 type fullInstallLocation struct {
 	Label         string  `json:"name"`
 	ProjectID     string  `json:"project_id"`
@@ -36,7 +48,10 @@ type fullInstallLocation struct {
 	PersistentPID int     `json:"persistent_pty_pid"`
 	MCPPID        int     `json:"mcp_pid"`
 	MCPParent     int     `json:"mcp_parent_pid"`
+	QueueMS       float64 `json:"queue_ms"`
 	ServiceMS     float64 `json:"service_ms"`
+	TypecheckMS   float64 `json:"typecheck_ms"`
+	TypecheckExit *int    `json:"typecheck_exit"`
 	dir           string
 	events        string
 	model         *scripted.Model
@@ -46,20 +61,22 @@ type fullInstallLocation struct {
 }
 
 type fullInstallReport struct {
-	Oracle        json.RawMessage        `json:"oracle"`
-	Daemon        pilotLaunch            `json:"daemon"`
-	Machine       MachineInfo            `json:"machine"`
-	FixtureSHA256 map[string]string      `json:"fixture_sha256"`
-	Accounting    processAccounting      `json:"process_accounting"`
-	Requested     int                    `json:"requested_locations"`
-	Completed     int                    `json:"completed_jobs"`
-	Concurrency   int                    `json:"job_concurrency_limit"`
-	Locations     []fullInstallLocation  `json:"locations"`
-	ReadyMS       float64                `json:"ready_ms"`
-	Activation    phaseResult            `json:"activation"`
-	Warm          phaseResult            `json:"warm"`
-	Active        phaseResult            `json:"active"`
-	Shutdown      measuredDaemonShutdown `json:"shutdown"`
+	Oracle           json.RawMessage        `json:"oracle"`
+	Daemon           pilotLaunch            `json:"daemon"`
+	Machine          MachineInfo            `json:"machine"`
+	FixtureSHA256    map[string]string      `json:"fixture_sha256"`
+	TypecheckCommand string                 `json:"typecheck_command"`
+	Accounting       processAccounting      `json:"process_accounting"`
+	Requested        int                    `json:"requested_locations"`
+	Completed        int                    `json:"completed_jobs"`
+	Concurrency      int                    `json:"job_concurrency_limit"`
+	Locations        []fullInstallLocation  `json:"locations"`
+	ReadyMS          float64                `json:"ready_ms"`
+	Activation       phaseResult            `json:"activation"`
+	Warm             phaseResult            `json:"warm"`
+	Active           phaseResult            `json:"active"`
+	PostWorkPSS      []proportionalMemory   `json:"post_work_pss,omitempty"`
+	Shutdown         measuredDaemonShutdown `json:"shutdown"`
 	processTeardown
 	Passed bool   `json:"passed"`
 	Error  string `json:"error,omitempty"`
@@ -86,12 +103,14 @@ func TestV2FullInstallComponents(t *testing.T) {
 	python := os.Getenv("OPCODE42_PILOT_FIXTURE_PYTHON")
 	mcp := os.Getenv("OPCODE42_PILOT_MCP_FIXTURE")
 	extension := os.Getenv("OPCODE42_PILOT_FIXTURE_EXTENSION")
-	if !filepath.IsAbs(python) || !filepath.IsAbs(mcp) || !filepath.IsAbs(extension) {
+	compiler := os.Getenv("OPCODE42_PILOT_FIXTURE_COMPILER")
+	if !filepath.IsAbs(python) || !filepath.IsAbs(mcp) || !filepath.IsAbs(extension) || !filepath.IsAbs(compiler) {
 		t.Fatal("full-install fixtures require absolute paths")
 	}
-	hashes := make(map[string]string)
+	typecheckCommand := "exec '" + strings.ReplaceAll(compiler, "'", "'\"'\"'") + "' -p benchmark -o /dev/null typecheck.go"
+	hashes := map[string]string{"typecheck.go": fmt.Sprintf("%x", sha256.Sum256([]byte(fullInstallTypecheckSource)))}
 	for label, file := range map[string]string{
-		"mcp_echo.py": mcp, "worktree/index.ts": filepath.Join(plugin, "index.ts"),
+		"compile": compiler, "mcp_echo.py": mcp, "worktree/index.ts": filepath.Join(plugin, "index.ts"),
 		"extension/package.json": filepath.Join(extension, "package.json"), "extension/server.js": filepath.Join(extension, "server.js"),
 	} {
 		raw, err := os.ReadFile(file)
@@ -110,6 +129,7 @@ func TestV2FullInstallComponents(t *testing.T) {
 			report := fullInstallReport{
 				Oracle: provenance, Daemon: launch, Machine: collectMachineInfo(), Requested: count,
 				FixtureSHA256: hashes, Locations: make([]fullInstallLocation, count), Concurrency: fullInstallConcurrency,
+				TypecheckCommand: typecheckCommand,
 			}
 			output, err := os.MkdirTemp(os.Getenv("OPCODE42_PILOT_OUTPUT"), fmt.Sprintf("v2-full-install-%02d-", count))
 			if err != nil {
@@ -174,6 +194,9 @@ func prepareFullInstall(workspace, output, plugin, extension, python, mcp, model
 		if err := initBenchmarkProject(loc.dir, loc.Label); err != nil {
 			return nil, err
 		}
+		if err := os.WriteFile(filepath.Join(loc.dir, "typecheck.go"), []byte(fullInstallTypecheckSource), 0o600); err != nil {
+			return nil, err
+		}
 		model, err := fullInstallEchoModel(loc.Label)
 		if err != nil {
 			return nil, err
@@ -181,16 +204,10 @@ func prepareFullInstall(workspace, output, plugin, extension, python, mcp, model
 		loc.model = model
 		prefix := "/" + loc.Label
 		mux.Handle(prefix+"/", http.StripPrefix(prefix, model))
-		provider, err := scriptedTurnConfig(scriptedTurnWorkload{
+		config := scriptedTurnConfig(scriptedTurnWorkload{
 			ProviderID: fullInstallProvider, Script: scripted.Script{Model: fullInstallModel},
 		}, modelURL+prefix+"/v1")
-		if err != nil {
-			return nil, err
-		}
-		var config map[string]any
-		if err := json.Unmarshal(provider, &config); err != nil {
-			return nil, err
-		}
+		config["shell"] = "/bin/sh"
 		config["plugins"] = []map[string]any{
 			{"package": plugin, "options": map[string]string{"strategy": soakWorktreeStrategy}},
 			{"package": extension},
@@ -262,6 +279,7 @@ func driveFullInstall(ctx context.Context, daemon measuredV2Run, report *fullIns
 	report.Active, err = samplePhase(ctx, daemon.sampler, interval, func(ctx context.Context) error {
 		group, work := errgroup.WithContext(ctx)
 		group.SetLimit(fullInstallConcurrency)
+		queuedAt := time.Now()
 		for i := range report.Locations {
 			if work.Err() != nil {
 				break
@@ -273,6 +291,9 @@ func driveFullInstall(ctx context.Context, daemon measuredV2Run, report *fullIns
 				defer cancel()
 				process, err := verifyFullInstallEcho(ctx, client, loc)
 				if err == nil {
+					err = loc.typecheck(ctx, api, report.TypecheckCommand)
+				}
+				if err == nil {
 					err = loc.standard.probe(ctx, 2)
 				}
 				if err == nil {
@@ -281,6 +302,7 @@ func driveFullInstall(ctx context.Context, daemon measuredV2Run, report *fullIns
 				if err != nil {
 					return fmt.Errorf("%s active work: %w", loc.Label, err)
 				}
+				loc.QueueMS = milliseconds(began.Sub(queuedAt))
 				loc.MCPPID, loc.MCPParent, loc.ServiceMS = process.PID, process.Parent, milliseconds(time.Since(began))
 				return nil
 			})
@@ -298,7 +320,30 @@ func driveFullInstall(ctx context.Context, daemon measuredV2Run, report *fullIns
 	if report.Completed != report.Requested {
 		return fmt.Errorf("completed %d of %d requested jobs", report.Completed, report.Requested)
 	}
+	if runtime.GOOS == "linux" {
+		last := report.Active.Samples[len(report.Active.Samples)-1]
+		report.PostWorkPSS = daemon.sampler.linuxPSS(last.Processes)
+	}
 	return verifyFullInstallAccounting(report)
+}
+
+func (loc *fullInstallLocation) typecheck(ctx context.Context, api *v2.Client, command string) error {
+	id := "msg_fullinstalltypecheck" + strings.ReplaceAll(loc.Label, "-", "")
+	start := time.Now()
+	if err := api.RunShell(ctx, loc.SessionID, id, command); err != nil {
+		return fmt.Errorf("run typecheck: %w", err)
+	}
+	row, err := api.Message(ctx, loc.SessionID, id)
+	if err != nil {
+		return fmt.Errorf("read typecheck result: %w", err)
+	}
+	if row.ID != id || row.Type != "shell" || row.Command != command || row.Status != "exited" || string(row.Exit) != "0" {
+		return fmt.Errorf("unexpected typecheck result: id=%q type=%q command=%q status=%q exit=%s output=%+v",
+			row.ID, row.Type, row.Command, row.Status, row.Exit, row.Output)
+	}
+	loc.TypecheckMS = milliseconds(time.Since(start))
+	loc.TypecheckExit = new(0)
+	return nil
 }
 
 func (loc *fullInstallLocation) activate(ctx context.Context, client pilotClient, api *v2.Client, index int) error {

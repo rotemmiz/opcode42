@@ -7,8 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/rotemmiz/opcode42/internal/transcript"
 )
@@ -110,7 +114,7 @@ type historyPage struct {
 	} `json:"cursor"`
 }
 
-func sessionHistoryHandler(store *transcript.Store) http.HandlerFunc {
+func sessionHistoryHandler(store *transcript.Store, prompts *promptRuntime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := sessionPathID(w, r)
 		if !ok {
@@ -138,6 +142,10 @@ func sessionHistoryHandler(store *transcript.Store) http.HandlerFunc {
 			filter.Order = cursor.Order
 			filter.Anchor = &transcript.Anchor{ID: cursor.ID, Direction: cursor.Direction}
 		}
+		if prompts.writer.mediaRefs(r, id) {
+			filter.Media = transcript.MediaRefs
+		}
+		live := prompts.liveText(id)
 		entries, err := store.List(r.Context(), id, filter)
 		if errors.Is(err, transcript.ErrSessionNotFound) {
 			writeSessionNotFound(w, id)
@@ -149,14 +157,10 @@ func sessionHistoryHandler(store *transcript.Store) http.HandlerFunc {
 		}
 		page := historyPage{Data: make([]json.RawMessage, 0, len(entries))}
 		for _, entry := range entries {
-			raw := entry.Native
-			if entry.Legacy != nil {
-				var err error
-				raw, err = transcript.ProjectLegacy(*entry.Legacy, entry.LegacyPartTimes)
-				if err != nil {
-					writeUnexpected(w, r, fmt.Errorf("project transcript entry %q: %w", entry.ID, err))
-					return
-				}
+			raw, err := projectHistoryEntry(entry, live)
+			if err != nil {
+				writeUnexpected(w, r, err)
+				return
 			}
 			page.Data = append(page.Data, raw)
 		}
@@ -168,24 +172,118 @@ func sessionHistoryHandler(store *transcript.Store) http.HandlerFunc {
 	}
 }
 
+func sessionMessageHandler(store *transcript.Store, prompts *promptRuntime) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sessionID, ok := sessionPathID(w, r)
+		if !ok {
+			return
+		}
+		messageID, err := url.PathUnescape(chi.URLParam(r, "messageID"))
+		if err != nil || !utf8.ValidString(messageID) {
+			notFound(w, r)
+			return
+		}
+		if !strings.HasPrefix(messageID, "msg_") {
+			writeJSON(w, http.StatusBadRequest, invalidRequest("Params", "messageID", `Expected a string starting with "msg_"`))
+			return
+		}
+		live := prompts.liveText(sessionID)
+		filter := transcript.Filter{MessageID: messageID, Limit: 1}
+		if prompts.writer.mediaRefs(r, sessionID) {
+			filter.Media = transcript.MediaRefs
+		}
+		entries, err := store.List(r.Context(), sessionID, filter)
+		switch {
+		case errors.Is(err, transcript.ErrSessionNotFound):
+			writeSessionNotFound(w, sessionID)
+		case err != nil:
+			writeUnexpected(w, r, err)
+		case len(entries) == 0:
+			writeMessageNotFound(w, sessionID, messageID)
+		default:
+			raw, err := projectHistoryEntry(entries[0], live)
+			if err != nil {
+				writeUnexpected(w, r, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, dataResponse[json.RawMessage]{Data: raw})
+		}
+	}
+}
+
+func writeMessageNotFound(w http.ResponseWriter, sessionID, messageID string) {
+	writeJSON(w, http.StatusNotFound, struct {
+		apiError
+		SessionID string `json:"sessionID"`
+		MessageID string `json:"messageID"`
+	}{apiError{Tag: "MessageNotFoundError", Message: "Message not found: " + messageID}, sessionID, messageID})
+}
+
+func projectHistoryEntry(entry transcript.Entry, live livePromptText) (json.RawMessage, error) {
+	raw := entry.Native
+	if entry.Legacy != nil {
+		var err error
+		raw, err = transcript.ProjectLegacy(*entry.Legacy, entry.LegacyPartTimes)
+		if err != nil {
+			return nil, fmt.Errorf("project transcript entry %q: %w", entry.ID, err)
+		}
+	}
+	if entry.Type == "assistant" && entry.ID == live.messageID && live.text != "" {
+		raw = overlayLivePromptText(raw, live)
+	}
+	return raw, nil
+}
+
 func writeInvalidHistoryCursor(w http.ResponseWriter, message string) {
 	writeJSON(w, http.StatusBadRequest, apiError{Tag: "InvalidCursorError", Message: message})
 }
 
 // JavaScript emits line separators literally. Match escaped backslash pairs
-// first so textual escape sequences in IDs remain intact.
-var historyCursorLineSeparators = strings.NewReplacer(
+// first so textual escape sequences in strings remain intact.
+var jsonLineSeparators = strings.NewReplacer(
 	"\\\\", "\\\\",
 	"\\u2028", "\u2028",
 	"\\u2029", "\u2029",
 )
 
-func encodeHistoryCursor(id, order, direction string) *string {
+func compactJavaScriptJSON(value any) ([]byte, error) {
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
-	_ = encoder.Encode(historyCursor{ID: id, Order: order, Direction: direction})
-	canonical := historyCursorLineSeparators.Replace(strings.TrimSuffix(encoded.String(), "\n"))
-	token := base64.RawURLEncoding.EncodeToString([]byte(canonical))
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return []byte(jsonLineSeparators.Replace(strings.TrimSuffix(encoded.String(), "\n"))), nil
+}
+
+func encodeHistoryCursor(id, order, direction string) *string {
+	encoded, _ := compactJavaScriptJSON(historyCursor{ID: id, Order: order, Direction: direction})
+	token := base64.RawURLEncoding.EncodeToString(encoded)
 	return &token
+}
+
+// History reads can see in-flight deltas. Only completed spans are projected
+// to SQLite, so a passive reopen preserves the committed transcript prefix.
+func overlayLivePromptText(record json.RawMessage, live livePromptText) json.RawMessage {
+	var row map[string]any
+	if err := json.Unmarshal(record, &row); err != nil {
+		return record
+	}
+	content, ok := row["content"].([]any)
+	if !ok || live.index >= len(content) {
+		return record
+	}
+	part, ok := content[live.index].(map[string]any)
+	if !ok {
+		return record
+	}
+	if persisted, _ := part["text"].(string); len(persisted) >= len(live.text) {
+		return record
+	}
+	part["text"] = live.text
+	wire, err := json.Marshal(row)
+	if err != nil {
+		return record
+	}
+	return wire
 }

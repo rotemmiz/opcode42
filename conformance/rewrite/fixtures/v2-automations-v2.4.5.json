@@ -450,7 +450,7 @@
       "tz": "UTC",
       "action": {
         "type": "shell",
-        "command": "i=0; while [ ! -f manual.release ]; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.05; done; printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
+        "command": "cat < manual.release > /dev/null && printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
       },
       "status": "active",
       "nextDueAt": "<next-due>",
@@ -474,7 +474,7 @@
       "tz": "UTC",
       "action": {
         "type": "shell",
-        "command": "i=0; while [ ! -f manual.release ]; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.05; done; printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
+        "command": "cat < manual.release > /dev/null && printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
       },
       "status": "paused",
       "nextDueAt": "<next-due>",
@@ -498,7 +498,7 @@
       "tz": "UTC",
       "action": {
         "type": "shell",
-        "command": "i=0; while [ ! -f manual.release ]; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.05; done; printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
+        "command": "cat < manual.release > /dev/null && printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
       },
       "status": "active",
       "nextDueAt": "<next-due>",
@@ -522,7 +522,7 @@
       "tz": "UTC",
       "action": {
         "type": "shell",
-        "command": "i=0; while [ ! -f manual.release ]; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.05; done; printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
+        "command": "cat < manual.release > /dev/null && printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
       },
       "status": "active",
       "nextDueAt": "<next-due>",
@@ -547,7 +547,7 @@
       "tz": "UTC",
       "action": {
         "type": "shell",
-        "command": "i=0; while [ ! -f manual.release ]; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.05; done; printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
+        "command": "cat < manual.release > /dev/null && printf '%s\\n' 'opcode42-manual-fixture' >> 'manual.txt'; printf '%s\\n' 'opcode42-manual-fixture'"
       },
       "status": "active",
       "nextDueAt": "<next-due>",

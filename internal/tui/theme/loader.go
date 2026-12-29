@@ -18,7 +18,7 @@
 //     cross-token refs like "textMuted", "diffContext").  Circular refs are caught
 //     by a chain-depth guard.
 //   - A JSON object with "dark"/"light" keys is resolved for the requested mode.
-//   - An 8-digit #rrggbbaa hex is accepted: the alpha byte is stripped and the
+//   - An alpha nibble or byte (#rgba / #rrggbbaa) is stripped and the
 //     RGB portion is used directly (Lipgloss and most terminals ignore per-cell
 //     alpha anyway; stripping prevents malformed ANSI output).
 //   - Any token omitted from the JSON falls back to the corresponding field from
@@ -102,6 +102,10 @@ func ParseThemeJSON(data []byte, dark bool) (Palette, error) {
 		return Palette{}, fmt.Errorf("theme: unmarshal: %w", err)
 	}
 
+	return paletteFromTheme(tj, dark), nil
+}
+
+func paletteFromTheme(tj themeJSON, dark bool) Palette {
 	// Baseline palette — provides fallback values for any token the JSON omits,
 	// and serves as the fallback for "transparent"/"none" foreground tokens.
 	base := Default()
@@ -152,9 +156,14 @@ func ParseThemeJSON(data []byte, dark bool) (Palette, error) {
 			return "transparent", nil
 		}
 
-		// Literal hex color (3-, 6-, or 8-digit).
 		if strings.HasPrefix(s, "#") {
-			return normalizeHex(s), nil
+			switch len(s) {
+			case 4, 5, 7, 9:
+				if strings.Trim(s[1:], "0123456789abcdefABCDEF") == "" {
+					return normalizeHex(s), nil
+				}
+			}
+			return "", fmt.Errorf("theme: invalid hex color %q", s)
 		}
 
 		// Reference: look up in defs first, then in theme map.
@@ -319,7 +328,7 @@ func ParseThemeJSON(data []byte, dark bool) (Palette, error) {
 		p.BgSel = p.BgElev
 	}
 
-	return p, nil
+	return p
 }
 
 // clampLightElevated returns elev unless it is near-white on a light terminal,
@@ -386,13 +395,17 @@ func darkenHex(hex string, fraction float64) string {
 	)
 }
 
-// normalizeHex strips the alpha byte from an 8-digit #rrggbbaa hex literal and
-// returns the canonical 6-digit form.  Lipgloss and most terminal emulators
+// normalizeHex strips the alpha nibble or byte from a hex color.  Lipgloss and most terminal emulators
 // accept only RGB; including the alpha byte produces malformed ANSI output.
 // 3-digit shorthand (#rgb) is returned unchanged — Lipgloss handles it.
 func normalizeHex(h string) string {
-	if len(h) == 9 && h[0] == '#' { // #rrggbbaa → #rrggbb
-		return h[:7]
+	if strings.HasPrefix(h, "#") {
+		switch len(h) {
+		case 5:
+			return h[:4] // #rgba → #rgb
+		case 9:
+			return h[:7] // #rrggbbaa → #rrggbb
+		}
 	}
 	return h
 }

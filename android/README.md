@@ -1,7 +1,8 @@
 # Opcode42 for Android
 
-The native Android client connects to an Opcode42 or opencode daemon over HTTP, SSE,
-and WebSockets. It uses Material 3 adaptive layouts for phones, foldables, and tablets.
+The native Android client connects to Opcode42 or OpenCode 2.4.5 over the V2 HTTP,
+SSE, and WebSocket API. It uses Material 3 adaptive layouts for phones, foldables,
+and tablets.
 
 - **Min SDK 26 / Target SDK 35**, Kotlin 2.1, Compose, Hilt, Material 3 adaptive.
 - Single APK, no flavors. Debug variant installs as `dev.opcode42.app.debug` alongside release.
@@ -55,9 +56,9 @@ The app needs cleartext HTTP to `http://` daemon URLs on the LAN (declared via
 interface, set a password first:
 
 ```sh
-OPENCODE_SERVER_PASSWORD=secret opcoded --host 0.0.0.0 --port 4096
+OPENCODE_PASSWORD=secret opcoded --host 0.0.0.0 --port 4096
 # or, with mDNS advertising:
-OPENCODE_SERVER_PASSWORD=secret opcoded --mdns --host 0.0.0.0
+OPENCODE_PASSWORD=secret opcoded --mdns --host 0.0.0.0
 ```
 
 See [`plans/13-remote-ops.md`](../plans/13-remote-ops.md) for Tailscale / SSH-tunnel / reverse-proxy setups.
@@ -67,7 +68,7 @@ See [`plans/13-remote-ops.md`](../plans/13-remote-ops.md) for Tailscale / SSH-tu
 - **Adaptive chat** — single-pane conversation on phone, room for session context on
   foldable, and sessions, conversation, and context side by side on tablet.
   (`AdaptiveChatScreen.kt`, `ChatScreen.kt`)
-- **Streaming chat** — SSE `message.part.delta` events stream live; markdown, fenced code
+- **Streaming chat** — V2 events stream Markdown, fenced code
   with syntax highlighting, GFM tables, reasoning ("Thought for N.NNs") blocks, file
   attachments, and inline unified diffs with word-level highlighting and line numbers.
   (`feature/chat`, `core/design/SyntaxHighlight.kt`, `PartRenderer.kt`)
@@ -77,14 +78,12 @@ See [`plans/13-remote-ops.md`](../plans/13-remote-ops.md) for Tailscale / SSH-tu
 - **Sessions** — searchable, filtered (All / Working / Needs input), grouped by date,
   long-press or swipe to rename / fork / archive / delete. Inline Approve/Deny and
   Reply/Skip affordances when a background session needs you.
-- **Terminal** — embedded PTY over WebSocket (`ws://host/pty/{id}/connect`). Binary control
-  frames (`0x00 + {"cursor":N}`) track the server cursor for reconnect resume; viewport
-  cols/rows are reported via `PUT /pty/{id}`. Pure-Kotlin terminal emulator handles CSI/SGR.
-  (`feature/terminal`, `core/sdk/PtyClient.kt`, `TerminalEmulator.kt`)
+- **Terminal** — standard and persistent V2 PTY sessions over WebSocket. The Kotlin
+  terminal emulator handles CSI/SGR. Persistent sessions can reconnect and replay output.
+  (`feature/terminal`, `core/sdk/V2PtyClient.kt`, `V2PersistentPtyClient.kt`)
 - **Slash-command palette** — `/` opens a palette of built-ins (`/new`, `/sessions`,
   `/models`, `/agents`, `/terminal`, `/info`, `/rename`, `/fork`, `/summarize`, `/share`,
-  `/archive`, `/delete`) merged with the daemon's own `GET /command` commands. `@` triggers
-  file-mention autocomplete against `GET /find/file`.
+  `/archive`, `/delete`) merged with the daemon's commands. `@` opens file-mention autocomplete.
 - **Voice dictation** — continuous `SpeechRecognizer` with an amplitude-halo mic button.
   (`feature/chat/VoiceInput.kt`)
 - **Push notifications** — opt-in FCM. Permission requests, agent questions, and

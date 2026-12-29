@@ -1,0 +1,142 @@
+package serverv2
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/rotemmiz/opcode42/internal/engine/llm"
+	"github.com/rotemmiz/opcode42/internal/transcript"
+	"github.com/rotemmiz/opcode42/internal/v2provider"
+)
+
+func modelContextBoundary(selected v2provider.Selection) transcript.ContextBoundary {
+	_, native := selected.Provider.(llm.NativeCompactor)
+	return transcript.ModelContext(selected.ProviderID, selected.ModelID, native)
+}
+
+func (turn promptExecution) writeNativeCheckpoint(ctx context.Context, work *compactionRecord, selected v2provider.Selection,
+	request llm.Request, history transcript.ContextWindow, keep int, buffer any, overflowInput int) error {
+	provider, ok := selected.Provider.(llm.NativeCompactor)
+	if !ok {
+		return promptFault{Type: "provider.unsupported-operation", Message: "The selected provider cannot produce native checkpoints"}
+	}
+	var result llm.NativeCheckpoint
+	err := deliverCompaction(selected, request, history, "", buffer, 0, overflowInput, func(request llm.Request, _ int) error {
+		var err error
+		result, err = retryProvider(ctx, retrySession, func() (llm.NativeCheckpoint, error) {
+			return provider.Compact(ctx, &request)
+		})
+		return err
+	})
+	if err != nil {
+		var failure llm.ProviderHTTPError
+		if errors.As(err, &failure) {
+			switch {
+			case failure.Code == "invalid_output":
+				return promptFault{Type: "provider.invalid-output", Message: failure.Message}
+			case failure.Status == http.StatusTooManyRequests:
+				return promptFault{Type: "provider.rate-limit", Message: failure.Message, Status: failure.Status,
+					Response: &promptFaultResponse{Body: failure.Body}}
+			}
+		}
+		return err
+	}
+	if result.Usage != nil {
+		if err := turn.recordCompactionUsage(ctx, work, selected, *result.Usage); err != nil {
+			return err
+		}
+	}
+	messages := result.Messages
+	if result.RetainLocalUsers {
+		users, err := turn.retainedNativeUsers(ctx, keep, selected.Provider.Capability())
+		if err != nil {
+			return err
+		}
+		messages = append(users, messages...)
+	}
+	window, err := transcript.EncodeModelMessages(messages, nil)
+	if err != nil {
+		return err
+	}
+	work.Native, err = json.Marshal(nativeCompaction{Messages: window})
+	return err
+}
+
+type promptFile struct {
+	Data string `json:"data"`
+	MIME string `json:"mime"`
+	Name string `json:"name"`
+}
+
+func (file promptFile) modelPart() (llm.ContentPart, error) {
+	if strings.HasPrefix(file.MIME, "text/") || file.MIME == "application/json" {
+		data, err := base64.StdEncoding.DecodeString(file.Data)
+		if err != nil {
+			return llm.ContentPart{}, fmt.Errorf("decode text attachment %q: %w", file.Name, err)
+		}
+		return llm.ContentPart{Kind: llm.ContentText, Text: string(data)}, nil
+	}
+	return llm.ContentPart{Kind: llm.ContentFile, MediaType: file.MIME,
+		URL: "data:" + file.MIME + ";base64," + file.Data, Filename: file.Name}, nil
+}
+
+func (turn promptExecution) retainedNativeUsers(ctx context.Context, keep int, capability llm.Capability) ([]llm.ModelMessage, error) {
+	window, err := turn.runtime.history.Context(ctx, turn.row.ID, transcript.LocalContext)
+	if err != nil {
+		return nil, err
+	}
+	var messages []llm.ModelMessage
+	for index := len(window.Entries) - 1; keep > 0 && index >= 0; index-- {
+		entry := window.Entries[index]
+		if entry.Type != "user" {
+			continue
+		}
+		raw, err := projectHistoryEntry(entry, livePromptText{})
+		if err != nil {
+			return nil, err
+		}
+		var user struct {
+			Text  string       `json:"text"`
+			Files []promptFile `json:"files"`
+		}
+		if err := json.Unmarshal(raw, &user); err != nil {
+			return nil, err
+		}
+		message := textMessage(llm.RoleUser, user.Text)
+		message.SourceID = entry.ID
+		for _, file := range user.Files {
+			part, err := file.modelPart()
+			if err != nil {
+				return nil, err
+			}
+			if part.Kind == llm.ContentFile {
+				switch {
+				case strings.HasPrefix(part.MediaType, "image/"):
+					if !capability.Vision {
+						continue
+					}
+				case part.MediaType == "application/pdf":
+					if !capability.PDFInput {
+						continue
+					}
+				default:
+					continue
+				}
+			}
+			message.Content = append(message.Content, part)
+		}
+		keep -= compactionMessageTokens([]llm.ModelMessage{message})
+		if keep < 0 {
+			break
+		}
+		messages = append(messages, message)
+	}
+	slices.Reverse(messages)
+	return messages, nil
+}

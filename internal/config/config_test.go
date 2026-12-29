@@ -22,17 +22,16 @@ func withCleanEnv(t *testing.T) string {
 	return home
 }
 
-// TestEmptyConfigDefaults locks the GET /config shape for an empty config and a
-// non-project directory against the recorded opencode truth:
+// TestEmptyConfigDefaults checks the defaults in the merged V2 config:
 //
 //	{"$schema":..., "agent":{}, "command":{}, "mode":{}, "plugin":[], "username":...}
 func TestEmptyConfigDefaults(t *testing.T) {
 	withCleanEnv(t)
 	dir := t.TempDir()
 
-	cfg, err := Load(dir)
+	cfg, err := LoadV2(dir)
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
 
 	if cfg["$schema"] != schemaURL {
@@ -62,9 +61,9 @@ func TestDeepMergeLastWins(t *testing.T) {
 	write(t, filepath.Join(cfgDir, "opencode.json"), `{"model":"a","server":{"port":1}}`)
 	write(t, filepath.Join(cfgDir, "opencode.jsonc"), `{"model":"b"}`)
 
-	cfg, err := Load(t.TempDir())
+	cfg, err := LoadV2(t.TempDir())
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
 	if cfg["model"] != "b" {
 		t.Errorf("model = %v, want b (last wins)", cfg["model"])
@@ -73,6 +72,38 @@ func TestDeepMergeLastWins(t *testing.T) {
 	srv, _ := cfg["server"].(map[string]any)
 	if srv == nil || srv["port"].(float64) != 1 {
 		t.Errorf("server.port = %v, want 1 (deep-merge preserved)", cfg["server"])
+	}
+}
+
+func TestV2LegacyProviderBodyOptions(t *testing.T) {
+	withCleanEnv(t)
+	directory := t.TempDir()
+	path := filepath.Join(directory, "opencode.json")
+	source := `{"provider":{"custom":{"options":{"baseURL":"http://localhost:1234/v1","body":{"temperature":0.11,"top_p":0.81}}},
+		"explicit":{"options":{"body":{"temperature":0.22}},"body":{"temperature":0.44}}},
+		"providers":{"native":{"options":{"body":{"temperature":0.55}}}}}`
+	write(t, path, source)
+	write(t, filepath.Join(directory, "opencode.jsonc"), `{"provider":{"custom":{"options":{"body":{"temperature":0.31}}}}}`)
+
+	v2, err := LoadV2(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBody := map[string]any{"temperature": 0.31, "top_p": 0.81}
+	wantLegacy := map[string]any{
+		"custom": map[string]any{"body": wantBody,
+			"options": map[string]any{"baseURL": "http://localhost:1234/v1"}},
+		"explicit": map[string]any{"body": map[string]any{"temperature": 0.44}, "options": map[string]any{}},
+	}
+	if got := v2["provider"]; !reflect.DeepEqual(got, wantLegacy) {
+		t.Errorf("V2 legacy providers = %#v, want %#v", got, wantLegacy)
+	}
+	wantNative := map[string]any{"native": map[string]any{"options": map[string]any{"body": map[string]any{"temperature": 0.55}}}}
+	if got := v2["providers"]; !reflect.DeepEqual(got, wantNative) {
+		t.Errorf("V2 native providers = %#v, want %#v", got, wantNative)
+	}
+	if saved, err := os.ReadFile(path); err != nil || string(saved) != source {
+		t.Fatalf("provider source changed: %v", err)
 	}
 }
 
@@ -85,9 +116,9 @@ func TestInstructionsConcatDedup(t *testing.T) {
 	write(t, filepath.Join(cfgDir, "opencode.json"), `{"instructions":["a","b"]}`)
 	write(t, filepath.Join(cfgDir, "opencode.jsonc"), `{"instructions":["b","c"]}`)
 
-	cfg, err := Load(t.TempDir())
+	cfg, err := LoadV2(t.TempDir())
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
 	got := cfg["instructions"].([]any)
 	want := []any{"a", "b", "c"}
@@ -104,9 +135,9 @@ func TestDeprecatedTUIKeysStripped(t *testing.T) {
 	}
 	write(t, filepath.Join(cfgDir, "opencode.json"), `{"theme":"x","keybinds":{},"tui":{},"model":"keep"}`)
 
-	cfg, err := Load(t.TempDir())
+	cfg, err := LoadV2(t.TempDir())
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
 	for _, k := range deprecatedKeys {
 		if _, ok := cfg[k]; ok {
@@ -127,9 +158,9 @@ func TestConfigContentWins(t *testing.T) {
 	write(t, filepath.Join(cfgDir, "opencode.json"), `{"model":"file"}`)
 	t.Setenv("OPENCODE_CONFIG_CONTENT", `{"model":"content"}`)
 
-	cfg, err := Load(t.TempDir())
+	cfg, err := LoadV2(t.TempDir())
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
 	if cfg["model"] != "content" {
 		t.Errorf("model = %v, want content (OPENCODE_CONFIG_CONTENT highest priority)", cfg["model"])
@@ -142,14 +173,17 @@ func TestServerSettings(t *testing.T) {
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(cfgDir, "opencode.json"),
-		`{"server":{"port":4321,"hostname":"0.0.0.0","mdns":true,"mdnsDomain":"opcode42.local"}}`)
+	write(t, filepath.Join(cfgDir, "config.json"),
+		`{"server":{"port":4000,"hostname":"0.0.0.0","mdns":true,"mdnsDomain":"opcode42.local"}}`)
+	override := t.TempDir()
+	write(t, filepath.Join(override, "opencode.json"), `{"server":{"port":4320}}`)
+	t.Setenv("OPENCODE_CONFIG_DIR", override)
+	t.Setenv("OPENCODE_CONFIG_CONTENT", `{"server":{"port":4321}}`)
 
-	cfg, err := Load(t.TempDir())
+	s, err := LoadServerSettings()
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
-	s := Server(cfg)
 	if s.Port == nil || *s.Port != 4321 {
 		t.Errorf("port = %v, want 4321", s.Port)
 	}
@@ -166,11 +200,10 @@ func TestServerSettings(t *testing.T) {
 
 func TestServerSettingsEmpty(t *testing.T) {
 	withCleanEnv(t)
-	cfg, err := Load(t.TempDir())
+	s, err := LoadServerSettings()
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
-	s := Server(cfg)
 	if s.Port != nil || s.Hostname != nil || s.MDNS != nil {
 		t.Errorf("empty config should yield nil settings, got %+v", s)
 	}

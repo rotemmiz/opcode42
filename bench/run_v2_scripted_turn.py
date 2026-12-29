@@ -35,6 +35,7 @@ def main():
     parser.add_argument("--workload", type=Path, default=ROOT / "bench/workloads/streamed-text.v1.json")
     parser.add_argument("--pairs", type=int, default=1, help="fresh runs of each selected daemon")
     parser.add_argument("--turns", type=int, default=12, help="measured turns in each fresh run")
+    parser.add_argument("--without-browser", action="store_true", help="exclude the built-in Browser plugin from both daemons")
     parser.add_argument("--cgroup-parent", type=Path, help="optional writable delegated Linux cgroup v2 parent")
     args = parser.parse_args()
     if (args.candidate is None) != (args.candidate_config is None):
@@ -67,6 +68,7 @@ def main():
         settings = state / "options.json"
         settings.write_text(json.dumps({
             "targets": targets, "workload": str(workload), "turns": args.turns, "pairs": args.pairs,
+            "without_browser": args.without_browser,
             "cgroup_parent": str(args.cgroup_parent.resolve()) if args.cgroup_parent else "",
             "oracle": {
                 "tag": oracle["tag"], "commit": oracle["commit"], "platform": host,

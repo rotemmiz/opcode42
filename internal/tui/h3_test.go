@@ -5,10 +5,12 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 func TestH3_SmartPaste_StagesLargePaste(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	big := "line1\nline2\nline3\nline4"
 	m, _ = step(t, m, tea.PasteMsg{Content: big})
@@ -28,7 +30,7 @@ func TestH3_SmartPaste_StagesLargePaste(t *testing.T) {
 }
 
 func TestH3_SmartPaste_SmallPasteInserts(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m, _ = step(t, m, tea.PasteMsg{Content: "hi"})
 	if len(m.pasteParts) != 0 {
@@ -40,7 +42,7 @@ func TestH3_SmartPaste_SmallPasteInserts(t *testing.T) {
 }
 
 func TestH3_SmartPaste_DisabledInsertsFull(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m.pasteSummaryEnabled = false
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	big := "a\nb\nc\nd"
@@ -54,24 +56,29 @@ func TestH3_SmartPaste_DisabledInsertsFull(t *testing.T) {
 }
 
 func TestH3_Submit_ExpandsPasteParts(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_1"})
+	defer m.Close()
+	m.conn = Connected
 	m.pasteParts = []pastePart{{Text: "one\ntwo\nthree", Lines: 3}}
 	m.input.SetValue("and more")
-	if got := m.composeSubmitText(); got != "one\ntwo\nthree\nand more" {
-		t.Fatalf("composeSubmitText = %q", got)
-	}
 	next, cmd := m.submit()
-	nm := next.(Model)
-	if len(nm.pasteParts) != 0 {
-		t.Fatal("submit should clear pasteParts")
+	m = next.(Model)
+	attempt := m.nativePrompt
+	if cmd == nil || attempt == nil || attempt.text != "one\ntwo\nthree\nand more" {
+		t.Fatalf("submit should send the staged text followed by the draft: %+v", attempt)
 	}
-	if cmd == nil {
-		t.Fatal("submit should dispatch promptCmd")
+	if len(m.pasteParts) != 1 || m.input.Value() != "and more" {
+		t.Fatal("staged text and draft should remain until admission")
+	}
+	m, _ = step(t, m, nativePromptMsg{client: m.native, attempt: attempt, applied: attempt.draft,
+		admitted: openv2.InboxItem{ID: attempt.id, SessionID: "ses_1"}})
+	if len(m.pasteParts) != 0 || m.input.Value() != "" {
+		t.Fatal("admission should clear the submitted draft and staged text")
 	}
 }
 
 func TestH3_CtrlC_ClearsPasteParts(t *testing.T) {
-	m := New(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
+	m := NewV2(Config{URL: "http://x", Provider: "p", Model: "m", SessionID: "ses_1"})
 	m, _ = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.pasteParts = []pastePart{{Text: "a\nb\nc", Lines: 3}}
 	m, _ = step(t, m, key("ctrl+c"))
@@ -81,7 +88,7 @@ func TestH3_CtrlC_ClearsPasteParts(t *testing.T) {
 }
 
 func TestH3_LongSingleLine_Stages(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	long := strings.Repeat("x", 151)
 	m, _ = m.maybeSmartPaste(long)
 	if len(m.pasteParts) != 1 || m.pasteParts[0].Lines != 1 {

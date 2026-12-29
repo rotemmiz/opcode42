@@ -71,7 +71,7 @@ func key(s string) tea.KeyPressMsg {
 }
 
 func TestPalette_OpensNavigatesSwitches(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m, _ = step(t, m, key("ctrl+p"))
 	if m.modal != modalPalette {
 		t.Fatalf("ctrl+p should open palette, got %v", m.modal)
@@ -81,13 +81,14 @@ func TestPalette_OpensNavigatesSwitches(t *testing.T) {
 		t.Fatalf("down should move selection to 1, got %d", m.modalSel)
 	}
 	m, cmd := step(t, m, key("enter")) // select "Switch session"
-	if m.modal != modalSessions || cmd == nil {
-		t.Fatalf("Switch session should open the sessions modal + load, modal=%v cmd=%v", m.modal, cmd != nil)
+	if m.modal != modalSessions || cmd != nil {
+		t.Fatalf("Switch session should open the cached sessions modal, modal=%v cmd=%v", m.modal, cmd != nil)
 	}
 }
 
 func TestPalette_NewSessionDispatches(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
+	m.serverVersion = "2.4.5"
 	m, _ = step(t, m, key("ctrl+p"))
 	m, cmd := step(t, m, key("enter")) // sel 0 = New session
 	if m.modal != modalNone || cmd == nil {
@@ -105,7 +106,7 @@ func TestModal_EscCloses(t *testing.T) {
 }
 
 func TestSessionsModal_SelectOpensNewestFirst(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m.store.sessions = []Session{{ID: "ses_a", Title: "A"}, {ID: "ses_b", Title: "B"}} // ascending
 	m.modal, m.modalSel = modalSessions, 0
 	m, cmd := step(t, m, key("enter"))
@@ -115,7 +116,7 @@ func TestSessionsModal_SelectOpensNewestFirst(t *testing.T) {
 }
 
 func TestSessionDeleted_RemovesAndSwitches(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m.store.sessions = []Session{{ID: "ses_a"}, {ID: "ses_b"}}
 	m.cfg.SessionID, m.screen = "ses_b", ScreenSession
 	m, cmd := step(t, m, sessionDeletedMsg{id: "ses_b"})
@@ -128,7 +129,7 @@ func TestSessionDeleted_RemovesAndSwitches(t *testing.T) {
 }
 
 func TestSessionDeleted_LastGoesToSplash(t *testing.T) {
-	m := New(Config{URL: "http://x"})
+	m := NewV2(Config{URL: "http://x"})
 	m.store.sessions = []Session{{ID: "ses_a"}}
 	m.cfg.SessionID, m.screen = "ses_a", ScreenSession
 	m, _ = step(t, m, sessionDeletedMsg{id: "ses_a"})

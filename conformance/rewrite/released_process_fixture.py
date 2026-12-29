@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import os
+from pathlib import Path
 import select
 import signal
 import subprocess
@@ -17,6 +18,13 @@ def isolated_environment(home):
         "OPENCODE_DISABLE_ADS": "true",
         **{f"XDG_{key}_HOME": str(home / key.lower()) for key in ("CONFIG", "DATA", "STATE", "CACHE")},
     }
+
+
+def go_tui_check(test, port, directory, password):
+    env = dict(os.environ, OPCODE42_TUI_FIXTURE_URL=f"http://127.0.0.1:{port}",
+               OPCODE42_TUI_FIXTURE_DIRECTORY=str(directory), OPCODE42_TUI_FIXTURE_PASSWORD=password)
+    subprocess.run(["go", "test", "./internal/tui", "-run", f"^{test}$", "-count=1", "-v"],
+                   cwd=Path(__file__).resolve().parents[2], env=env, check=True)
 
 
 @contextmanager

@@ -142,7 +142,7 @@ def request(port, method, path, directory, body=None):
 
 
 @contextmanager
-def server(binary, db, cwd, provider, output, phase):
+def server(binary, db, cwd, provider, output, phase, *, v2=False):
     env = fixture_environment(output / f"{phase}-home")
     # Both daemons consult a fresh model cache before fetching. Keep every
     # provider call on the scripted loopback endpoint.
@@ -152,10 +152,18 @@ def server(binary, db, cwd, provider, output, phase):
     for prefix in ("FORGE", "OPCODE"):
         env.update({f"{prefix}_DB": str(db), f"{prefix}_MODELS_CACHE": str(catalog),
                     f"{prefix}_PROVIDER_BASE_URL": base_url, f"{prefix}_PROVIDER_API_KEY": "fixture"})
-    with daemon(binary, ["--host", "127.0.0.1", "--port", "0"], cwd, env,
+    arguments = ["--host", "127.0.0.1", "--port", "0"]
+    if v2:
+        env["OPENCODE_PASSWORD"] = PASSWORD
+        arguments.insert(0, "serve")
+    with daemon(binary, arguments, cwd, env,
                 output / f"{phase}.log", r"listening on (http://127\.0\.0\.1:\d+)") as (port, process):
-        info = request(port, "GET", "/global/health", cwd)
-        assert info["healthy"] is True, info
+        if v2:
+            info = request(port, "GET", "/api/info", cwd)
+            assert info["version"], info
+        else:
+            info = request(port, "GET", "/global/health", cwd)
+            assert info["healthy"] is True, info
         yield port, process
 
 
@@ -192,6 +200,45 @@ def read_sessions(port, sessions):
     return state
 
 
+def read_v2_sessions(port, expected, cwd):
+    projects = {row["id"]: row for row in request(port, "GET", "/api/project", cwd)}
+    listed = {row["id"]: row for row in request(port, "GET", "/api/session", cwd)["data"]}
+    assert listed.keys() == expected.keys(), listed
+    assert projects.keys() == {row["session"]["projectID"] for row in expected.values()}, projects
+    histories = {}
+    for session_id, row in expected.items():
+        session = row["session"]
+        directory = Path(session["directory"])
+        project = projects[session["projectID"]]
+        assert project["canonical"] == str(directory), project
+        path = f"/api/session/{session_id}"
+        detail = request(port, "GET", path, directory)["data"]
+        assert detail == listed[session_id], detail
+        for key in ("id", "projectID", "title", "time", "cost", "tokens"):
+            assert detail[key] == session[key], (key, detail, session)
+        assert detail["location"] == {"directory": str(directory)}, detail
+        messages = path + "/message"
+        history = request(port, "GET", messages + "?order=asc", directory)["data"]
+        assert [entry["id"] for entry in history] == [entry["info"]["id"] for entry in row["history"]], history
+        for native, legacy in zip(history, row["history"]):
+            info = legacy["info"]
+            assert native["type"] == info["role"] and native["time"] == info["time"], native
+            text = [part["text"] for part in legacy["parts"] if part["type"] == "text"]
+            if native["type"] == "user":
+                assert native["text"] == "\n".join(text), native
+                files = [{"data": part["url"].split(",", 1)[1], "mime": part["mime"],
+                          "name": part["filename"], "source": {"type": "inline"}}
+                         for part in legacy["parts"] if part["type"] == "file"]
+                assert native.get("files", []) == files, native
+            else:
+                assert [part["text"] for part in native["content"] if part["type"] == "text"] == text, native
+                assert native["model"] == {"id": info["modelID"], "providerID": info["providerID"]}, native
+                assert native["tokens"] == {key: value for key, value in info["tokens"].items() if key != "total"}, native
+            assert request(port, "GET", f"{messages}/{native['id']}", directory)["data"] == native
+        histories[session_id] = history
+    return {"projects": projects, "sessions": listed, "histories": histories}
+
+
 def inspect_db(path):
     with closing(sqlite3.connect(path.as_uri() + "?immutable=1", uri=True)) as db:
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], path
@@ -224,7 +271,32 @@ def writable_copy(source, target):
     assert sha256(source) == sha256(target), target
 
 
-def verify(output, state):
+def verify_v2(candidate, old, provider, output, backup, snapshot, sessions, expected, git_env):
+    path = output / "v2-upgrade.sqlite"
+    cwd = sessions[0][0]
+    writable_copy(backup, path)
+    with server(candidate, path, cwd, provider, output, "v2-upgrade", v2=True) as (port, _):
+        upgraded = read_v2_sessions(port, expected, cwd)
+    upgraded_db = inspect_db(path)
+    assert upgraded_db["user_version"] > 2 and upgraded_db["legacy_tables"] == snapshot["legacy_tables"], upgraded_db
+    with server(candidate, path, cwd, provider, output, "v2-restart", v2=True) as (port, _):
+        assert read_v2_sessions(port, expected, cwd) == upgraded
+    assert inspect_db(path) == upgraded_db
+
+    extra = workspace(output, "project-after-v1-rollback", git_env)
+    with server(old, path, cwd, provider, output, "v2-rollback-to-v1") as (port, _):
+        assert read_sessions(port, sessions) == expected
+        project_session = request(port, "POST", "/session", extra, {})
+        after_rollback = read_sessions(port, [*sessions, (extra, project_session["id"])])
+    rollback_db = inspect_db(path)
+    with server(candidate, path, cwd, provider, output, "v2-reupgrade", v2=True) as (port, _):
+        reupgraded = read_v2_sessions(port, after_rollback, cwd)
+    assert inspect_db(path) == rollback_db
+    return {"candidate_sha256": sha256(candidate), "storage": upgraded_db, "upgrade_readback": upgraded,
+            "reupgrade_readback": reupgraded}
+
+
+def verify(output, state, candidate=None):
     old, current, provider, workload_file = build_binaries(state)
     git_env = fixture_environment(state / "git-home")
     directories = [workspace(output, f"project-{name}", git_env) for name in ("alpha", "beta")]
@@ -274,6 +346,7 @@ def verify(output, state):
         with server(old, rollback, directories[0], provider_port, output, "old-rollback") as (port, _):
             assert read_sessions(port, sessions) == expected
         assert inspect_db(rollback) == snapshot
+        v2 = verify_v2(candidate, old, provider_port, output, backup, snapshot, sessions, expected, git_env) if candidate else None
         assert sha256(backup) == custody["backup_sha256"], "backup changed after rollback rehearsal"
 
     return {
@@ -288,18 +361,20 @@ def verify(output, state):
         "rollback": "old daemon reopened a separate copy of the unchanged backup",
         "attachment_sha256": hashlib.sha256(base64.b64decode(PNG, validate=True)).hexdigest(),
         "backup_http_readback": expected,
+        **({"v2": v2} if v2 else {}),
     }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="new private directory for generated fixture data and evidence")
+    parser.add_argument("--candidate", type=Path, help="also rehearse the upgrade and rollback with this V2 opcoded")
     args = parser.parse_args()
     os.umask(0o077)
     output = args.output.resolve()
     output.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix="opcode42-migration-build-") as directory:
-        result = verify(output, Path(directory).resolve())
+        result = verify(output, Path(directory).resolve(), args.candidate.resolve(strict=True) if args.candidate else None)
     (output / "evidence.json").write_text(json.dumps(result, indent=2) + "\n")
     print(output / "evidence.json")
 

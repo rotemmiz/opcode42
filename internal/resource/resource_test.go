@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/rotemmiz/opcode42/internal/engine/catalog"
 	"github.com/rotemmiz/opcode42/internal/engine/permission"
 )
 
@@ -225,75 +224,5 @@ func TestLoadCommands(t *testing.T) {
 	}
 	if _, ok := byName["nested/deep"]; !ok {
 		t.Errorf("nested command name wrong; got %v", byName)
-	}
-}
-
-func TestBuildProviderList(t *testing.T) {
-	t.Setenv("OPENCODE_AUTH_CONTENT", "")
-	t.Setenv("ACME_KEY", "secret") // marks acme connected
-	t.Setenv("OTHER_KEY", "")      // beta stays disconnected
-	cat := catalog.Catalog{
-		"acme": {ID: "acme", Name: "Acme", Env: []string{"ACME_KEY"}, Models: map[string]catalog.Model{
-			"z-model": {ID: "z-model"}, "a-model": {ID: "a-model"},
-		}},
-		"beta": {ID: "beta", Name: "Beta", Env: []string{"OTHER_KEY"}, Models: map[string]catalog.Model{
-			"only": {ID: "only"},
-		}},
-	}
-	got := BuildProviderList(cat, map[string]any{})
-
-	if len(got.All) != 2 {
-		t.Fatalf("all len = %d", len(got.All))
-	}
-	if got.All[0].ID != "acme" { // sorted
-		t.Errorf("all not sorted: %v", got.All)
-	}
-	if len(got.Connected) != 1 || got.Connected[0] != "acme" {
-		t.Errorf("connected = %v; want [acme]", got.Connected)
-	}
-	if got.Default["acme"] != "a-model" { // lowest id
-		t.Errorf("default[acme] = %q; want a-model", got.Default["acme"])
-	}
-	// Env + Options must be non-nil for wire validity.
-	for _, p := range got.All {
-		if p.Env == nil || p.Options == nil {
-			t.Errorf("provider %q has nil Env/Options", p.ID)
-		}
-	}
-}
-
-func TestBuildProviderList_AuthAndConfig(t *testing.T) {
-	t.Setenv("OPENCODE_AUTH_CONTENT", `{"acme":{"type":"api","key":"k"}}`)
-	cat := catalog.Catalog{
-		"acme":  {ID: "acme", Name: "Acme", Models: map[string]catalog.Model{"m": {ID: "m"}}},
-		"gamma": {ID: "gamma", Name: "Gamma", Models: map[string]catalog.Model{"m": {ID: "m"}}},
-	}
-	cfg := map[string]any{"provider": map[string]any{"gamma": map[string]any{}}}
-	got := BuildProviderList(cat, cfg)
-	connected := map[string]bool{}
-	for _, c := range got.Connected {
-		connected[c] = true
-	}
-	if !connected["acme"] || !connected["gamma"] {
-		t.Errorf("connected = %v; want acme (auth.json) + gamma (config)", got.Connected)
-	}
-}
-
-func TestBuildProviderList_DisabledEnabled(t *testing.T) {
-	cat := catalog.Catalog{
-		"a": {ID: "a", Models: map[string]catalog.Model{"m": {ID: "m"}}},
-		"b": {ID: "b", Models: map[string]catalog.Model{"m": {ID: "m"}}},
-		"c": {ID: "c", Models: map[string]catalog.Model{"m": {ID: "m"}}},
-	}
-	got := BuildProviderList(cat, map[string]any{
-		"enabled_providers":  []any{"a", "b"},
-		"disabled_providers": []any{"b"},
-	})
-	ids := map[string]bool{}
-	for _, p := range got.All {
-		ids[p.ID] = true
-	}
-	if !ids["a"] || ids["b"] || ids["c"] {
-		t.Errorf("enabled/disabled filter wrong: %v", ids)
 	}
 }

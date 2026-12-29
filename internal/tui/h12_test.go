@@ -140,14 +140,3 @@ func TestH12_Route_OverridesFastBoot(t *testing.T) {
 		t.Fatalf("SessionID = %q, want cleared", m.cfg.SessionID)
 	}
 }
-
-// TestH12_TUIConfigPath_StoredOnConfig pins the G.14 "plumb onto Config"
-// requirement: OPENCODE_TUI_CONFIG has no consumer yet (that's H13 / G.15),
-// but the value must round-trip through Config so main.go's env read has
-// somewhere to land.
-func TestH12_TUIConfigPath_StoredOnConfig(t *testing.T) {
-	m := New(Config{URL: "http://x", TUIConfigPath: "/tmp/opencode.json"})
-	if m.cfg.TUIConfigPath != "/tmp/opencode.json" {
-		t.Fatalf("cfg.TUIConfigPath = %q, want /tmp/opencode.json", m.cfg.TUIConfigPath)
-	}
-}

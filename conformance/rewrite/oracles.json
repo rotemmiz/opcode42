@@ -115,6 +115,10 @@
         "sha256": "97077ee772f5ec5f6a5ab9c8365b1022c3fe83368f4aec83d38eb544dfb3400e",
         "binary_sha256": "946d56e33f6887931a8b4a77169084ac9efe8da5865d3f4f5b71cfb9f38d726d"
       },
+      "linux-arm64": {
+        "url": "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-linux-arm64.tar.gz",
+        "sha256": "d9728b00903624972871c9c19d5c66a1851f8499d532c93666acf5a465454a5e"
+      },
       "linux-x64": {
         "url": "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-linux-x64.tar.gz",
         "sha256": "51a439e5522d4dd05c2ac8e97cf3cfddeffdc3d4116f644acb901741d940fdff"

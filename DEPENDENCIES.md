@@ -6,12 +6,6 @@ prunes unused `require`s on `go mod tidy`, so runtime libraries are added to
 declared ahead of use. This file is the source of truth for *which* library and
 *why*, so later milestones don't re-litigate the choice or pick a different one.
 
-The one exception is the build tool, which is pinned now (needed in S3):
-
-| Tool | Module | Pinned | Purpose |
-|------|--------|--------|---------|
-| oapi-codegen | `github.com/oapi-codegen/oapi-codegen/v2` | v2.7.0 (`tool` directive) | Generate server interfaces + types from the OpenAPI reference (S3). Run via `go tool oapi-codegen`. |
-
 ## Runtime libraries (added on first import, per plan 01)
 
 | Concern | Module | Plan ref | Rationale |
@@ -26,12 +20,6 @@ The one exception is the build tool, which is pinned now (needed in S3):
 | mDNS | `github.com/grandcat/zeroconf` | §9, M6 | Pure Go; richer TXT support than hashicorp/mdns. |
 | PTY spawn | `github.com/creack/pty` | §3, M5 | Standard Go PTY allocation. |
 | Glob matching | `github.com/bmatcuk/doublestar/v4` | plan 02 M5 | Pure-Go `**` glob support for the `glob`/`grep` built-in tools; `filepath.Glob` lacks `**`. |
-
-## Notes
-
-- A Go-native OpenAPI differ for the spec-drift gate (C0) may reuse
-  `github.com/getkin/kin-openapi` / `oasdiff`, which are already in the indirect
-  set via oapi-codegen — avoids the `npx openapi-diff` Node dependency.
 
 ## TUI client (added plan 08, on first import)
 

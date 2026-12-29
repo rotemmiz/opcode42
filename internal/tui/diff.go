@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"fmt"
 	"regexp"
 	"sort"
@@ -12,37 +11,16 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/rotemmiz/opcode42/internal/tui/theme"
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
-// Diff viewer (plan 08b §1 / 08e §E1). Full-screen reviewer over either:
-//   - working tree: GET /vcs/diff?directory=&mode=git  (default — matches
-//     opencode diff.open which navigates with mode: "git")
-//   - session:      GET /session/{id}/diff             (ctrl+x s toggle)
-// Same file-tree + unified patch UI for both sources.
+// SnapshotFileDiff is a V2 patch shown in the working-tree or session reviewer.
+type SnapshotFileDiff = openv2.FileDiff
 
-// SnapshotFileDiff is one file's change in a session diff (wire shape
-// SnapshotFileDiff: file path, unified patch text, line counts, status).
-// The VcsFileDiff wire shape (GET /vcs/diff) is identical, so the working-tree
-// source decodes into the same struct (opencode packages/sdk/openapi.json:22402).
-type SnapshotFileDiff struct {
-	File      string `json:"file"`
-	Patch     string `json:"patch"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
-	Status    string `json:"status"` // added | deleted | modified
-}
-
-// diffSource selects where the reviewer draws its files from.
 type diffSource int
 
 const (
-	// sourceSession is GET /session/{id}/diff — the accumulated session patch
-	// ("last turn" / session snapshot in opencode). Often empty while the
-	// working tree still has live edits — hence not the open default.
 	sourceSession diffSource = iota
-	// sourceWorkingTree is GET /vcs/diff?directory=<dir>&mode=git — the live
-	// working-tree changes (opencode's default diff.open mode: "git").
 	sourceWorkingTree
 )
 
@@ -61,6 +39,7 @@ type diffState struct {
 	open     bool
 	loading  bool
 	err      error
+	turnID   string
 	source   diffSource         // session or working tree (ctrl+x s)
 	leader   bool               // ctrl+x pressed inside the reviewer, awaiting the chord key
 	gen      int                // load generation: a stale diffLoadedMsg is discarded
@@ -83,27 +62,6 @@ type diffLoadedMsg struct {
 	err   error
 }
 
-// loadDiffCmd fetches the session's accumulated diff (no messageID anchor in v1
-// — a message cursor would let "diff this turn"; that's a follow-up). When
-// source is sourceWorkingTree it fetches GET /vcs/diff?directory=<dir>&mode=git
-// instead (plan 08e §E1); directory comes from the resolved config and may be
-// empty (the daemon falls back to its cwd). Both paths return the same
-// SnapshotFileDiff shape, so the loaded handler is unchanged. gen stamps the
-// returned msg so the handler can discard a stale fetch (from a prior source).
-func loadDiffCmd(ctx context.Context, c *opcode42client.Opcode42Client, sessionID, directory string, source diffSource, gen int) tea.Cmd {
-	return func() tea.Msg {
-		var files []SnapshotFileDiff
-		var err error
-		switch source {
-		case sourceWorkingTree:
-			err = c.VCSDiff(ctx, directory, "git", &files)
-		default:
-			err = c.GetJSON(ctx, "/session/"+sessionID+"/diff", &files)
-		}
-		return diffLoadedMsg{gen: gen, files: files, err: err}
-	}
-}
-
 // openDiff opens the reviewer for the current session and kicks off the fetch.
 // Default source is the working tree (opencode diff.open → mode: "git"). The
 // session snapshot source is reached via ctrl+x s — opening on session was the
@@ -113,13 +71,12 @@ func (m Model) openDiff() (Model, tea.Cmd) {
 		m.status = "open a session to review its diff"
 		return m, nil
 	}
-	m.diff = diffState{open: true, loading: true, source: sourceWorkingTree, showTree: !m.diffTreeHidden, folded: map[int]bool{}}
-	m.diff.gen = 1
-	return m, loadDiffCmd(m.ctx, m.client, m.cfg.SessionID, m.diffDirectory(), sourceWorkingTree, m.diff.gen)
+	m.diff = diffState{open: true, loading: true, source: sourceWorkingTree, showTree: !m.diffTreeHidden,
+		unified: m.clientCLI.Diffs.View == "unified", folded: map[int]bool{}}
+	return m.reloadDiff()
 }
 
-// diffDirectory is the workspace path for GET /vcs/diff. Prefer the session's
-// directory (opencode uses session.directory) over the process cwd config.
+// diffDirectory uses the open session workspace when available.
 func (m Model) diffDirectory() string {
 	if ss := m.currentSession(); ss != nil && ss.Directory != "" {
 		return ss.Directory
@@ -133,14 +90,15 @@ func (m Model) diffDirectory() string {
 // because the file set changes entirely between sources (a stale folded[idx]
 // would wrongly collapse the new set's same-indexed file).
 func (m Model) reloadDiff() (Model, tea.Cmd) {
-	m.diff.gen++
+	m.diffSequence++
+	m.diff.gen = m.diffSequence
 	m.diff.loading = true
 	m.diff.err = nil
 	m.diff.files = nil
 	m.diff.treeRows = nil
 	m.diff.sel, m.diff.scroll = 0, 0
 	m.diff.folded = map[int]bool{}
-	return m, loadDiffCmd(m.ctx, m.client, m.cfg.SessionID, m.diffDirectory(), m.diff.source, m.diff.gen)
+	return m, m.requestDiff(m.diff.source, m.diff.turnID)
 }
 
 // handleDiffKey routes keys while the diff reviewer is open.
@@ -669,27 +627,18 @@ func (m Model) diffPatchPane(width, height int) string {
 func (m Model) diffPatchPaneSplit(f SnapshotFileDiff, width, height int) string {
 	s := m.styles
 	rows := unifiedToSplit(f.Patch)
-	// Prefix filename + blank so scroll offsets match the unified path
-	// (first-change scroll lands on the first hunk at index 2+).
-	type line struct {
-		kind string // "hdr" | "blank" | "row"
-		row  splitRow
-	}
-	raw := make([]line, 0, len(rows)+2)
-	raw = append(raw, line{kind: "hdr"}, line{kind: "blank"})
-	for _, r := range rows {
-		raw = append(raw, line{kind: "row", row: r})
-	}
-	start, end := windowFromAnchor(m.diff.scroll, len(raw), height)
+	layout := newSplitLayout(rows, width)
+	// Prefix filename + blank so scroll offsets match the unified path.
+	start, end := windowFromAnchor(m.diff.scroll, len(rows)+2, height)
 	out := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
-		switch raw[i].kind {
-		case "hdr":
+		switch i {
+		case 0:
 			out = append(out, padRow(s.Base.Bold(true).Render(truncate(f.File, width)), width, s.P.Bg))
-		case "blank":
+		case 1:
 			out = append(out, padRow("", width, s.P.Bg))
 		default:
-			out = append(out, strings.Split(renderSplitRows([]splitRow{raw[i].row}, f.File, s.P, width), "\n")[0])
+			out = append(out, layout.renderRow(rows[i-2], f.File, s.P))
 		}
 	}
 	return padLinesWidth(out, height, width, s.P.Bg)

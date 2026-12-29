@@ -89,12 +89,16 @@ func (m Model) persist() {
 	if !m.persistEnabled {
 		return
 	}
+	serverURL := m.cfg.URL
+	if m.nativeMode {
+		serverURL = m.nativeVerifiedURL
+	}
 	saveKV(kvData{
 		Theme:                   m.themeName,
 		Provider:                m.model.Provider,
 		Model:                   m.model.Model,
 		Variant:                 m.model.Variant,
-		ServerURL:               m.cfg.URL,
+		ServerURL:               serverURL,
 		History:                 m.history,
 		Stash:                   m.stash,
 		HideDiffTree:            m.diffTreeHidden,

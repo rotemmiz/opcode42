@@ -9,8 +9,7 @@ package tui
 //  2. TestChildSessionID_ParsedFromTaskInput — a `task` tool with
 //     metadata.sessionId records the child id; the <task id="…"> output
 //     wrapper is the fallback when metadata is absent.
-//  3. TestLoadChildMessages_FiresCmd — loadChildMessagesCmd calls
-//     GET /session/{id}/message (exercised via a stub server).
+//  3. Expanded cards fetch V2 history for children of the current session.
 //  4. TestSidebar_AgentsSection_WhenChildrenExist — children present → AGENTS
 //     section renders; no children → no AGENTS section.
 //  5. TestSessionsModal_SubtreeToggle — pressing `t` in the sessions modal
@@ -22,6 +21,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 // taskStateJSON builds a tool state JSON for a `task` tool with the given
@@ -134,65 +135,22 @@ func TestChildSessionID_ParsedFromTaskInput(t *testing.T) {
 	}
 }
 
-// ── 3. loadChildMessagesCmd ──────────────────────────────────────────────────
-
-func TestLoadChildMessages_FiresCmd(t *testing.T) {
+func TestReadNativeChildHistory_RejectsAnotherParent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("expected GET, got %s", r.Method)
-		}
-		wantPath := "/session/ses_child/message"
-		if r.URL.Path != wantPath {
-			t.Errorf("expected path %q, got %q", wantPath, r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/session/ses_child" {
+			t.Errorf("unexpected request for another parent's child: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[
-			{"info":{"id":"m1","sessionID":"ses_child","role":"user"},"parts":[{"id":"p1","type":"text","text":"hi"}]},
-			{"info":{"id":"m2","sessionID":"ses_child","role":"assistant"},"parts":[{"id":"p2","type":"text","text":"done"}]}
-		]`))
+		_, _ = w.Write([]byte(`{"data":{"id":"ses_child","parentID":"ses_other"}}`))
 	}))
 	defer srv.Close()
 
-	m := New(Config{URL: srv.URL})
-	cmd := loadChildMessagesCmd(m.ctx, m.client, "ses_child")
-	if cmd == nil {
-		t.Fatal("loadChildMessagesCmd returned nil")
-	}
-	msg := cmd()
-	loaded, ok := msg.(childMessagesLoadedMsg)
-	if !ok {
-		t.Fatalf("cmd produced %T, want childMessagesLoadedMsg", msg)
-	}
-	if loaded.err != nil {
-		t.Fatalf("load error: %v", loaded.err)
-	}
-	if loaded.childID != "ses_child" {
-		t.Errorf("childID = %q, want ses_child", loaded.childID)
-	}
-	if len(loaded.items) != 2 {
-		t.Errorf("items = %d, want 2", len(loaded.items))
-	}
-}
-
-// TestLoadChildMessages_IngestsIntoStore verifies the model handler ingests
-// the child messages into the store keyed by the child id, so taskTranscript
-// can render them.
-func TestLoadChildMessages_IngestsIntoStore(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_parent"})
-	m.store.sessions = []Session{
-		{ID: "ses_parent", Title: "parent"},
-		{ID: "ses_child", ParentID: "ses_parent", Title: "@general subagent"},
-	}
-	items := []wireWithParts{
-		{Info: Message{ID: "m1", SessionID: "ses_child", Role: "user"}, Parts: []Part{{ID: "p1", Type: "text", Text: "hi"}}},
-		{Info: Message{ID: "m2", SessionID: "ses_child", Role: "assistant"}, Parts: []Part{{ID: "p2", Type: "text", Text: "done"}}},
-	}
-	next, _ := step(t, m, childMessagesLoadedMsg{childID: "ses_child", items: items})
-	if got := len(next.store.messages["ses_child"]); got != 2 {
-		t.Fatalf("child messages ingested = %d, want 2", got)
-	}
-	if got := len(next.store.parts["m1"]); got != 1 {
-		t.Errorf("child parts ingested = %d, want 1", got)
+	m := NewV2(Config{URL: srv.URL, SessionID: "ses_parent"})
+	defer m.Close()
+	if msg := m.readNativeChildHistory("ses_child")(); msg != nil {
+		t.Fatalf("history read returned %T for a child owned by another session", msg)
 	}
 }
 
@@ -385,52 +343,76 @@ func TestLeaderKey_GreaterThan_NoOp(t *testing.T) {
 
 // ── Leader key: ctrl+x v expands task card + fires load ──────────────────────
 
-func TestLeaderKey_V_ExpandsTaskCardAndLoadsChild(t *testing.T) {
+func TestLeaderKey_V_ExpandsSubagentCardAndLoadsChild(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/session/ses_child/message" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`[{"info":{"id":"m1","sessionID":"ses_child","role":"assistant"},"parts":[{"id":"p1","type":"text","text":"child response"}]}]`))
-			return
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/session/ses_child":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_child","parentID":"ses_parent"}}`))
+		case "GET /api/session/ses_child/message":
+			_, _ = w.Write([]byte(`{"data":[
+				{"id":"msg_answer","type":"assistant","time":{"created":2},"content":[{"type":"text","text":"child response"}]},
+				{"id":"msg_prompt","type":"user","time":{"created":1},"text":"child prompt"}
+			],"cursor":{}}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	}))
 	defer srv.Close()
 
-	m := New(Config{URL: srv.URL, SessionID: "ses_parent"})
+	m := NewV2(Config{URL: srv.URL, SessionID: "ses_parent"})
+	defer m.Close()
 	m.width, m.height = 100, 40
 	m.screen = ScreenSession
 	m.store.sessions = []Session{
 		{ID: "ses_parent", Title: "parent"},
 		{ID: "ses_child", ParentID: "ses_parent", Title: "@general subagent"},
 	}
-	state := taskStateJSON(t, "completed", "do work", "general", "ses_child")
-	m.store.messages["ses_parent"] = []Message{{ID: "msg_1", SessionID: "ses_parent", Role: "assistant"}}
-	m.store.parts["msg_1"] = []Part{
-		{ID: "p_task", MessageID: "msg_1", SessionID: "ses_parent", Type: "tool", Tool: "task", State: state},
+	var response openv2.Message
+	if err := json.Unmarshal([]byte(`{"id":"msg_1","type":"assistant","content":[{
+		"type":"tool","id":"call_1","name":"subagent","state":{
+			"status":"completed","input":{"agent":"explore","description":"Review this workspace"},
+			"metadata":{"sessionID":"ses_child","status":"running"},
+			"content":[{"type":"text","text":"The subagent is working in the background."}]
+		}
+	}]}`), &response); err != nil {
+		t.Fatal(err)
 	}
+	message := nativeMessage("ses_parent", response)
+	m.store = m.store.ingestNativePage("ses_parent", []wireWithParts{message}, false)
+	part := message.Parts[0]
 
 	// ctrl+x v on the task card (expanded by default → collapses, no cmd).
 	// Toggle again (collapsed → expanded) to fire the load.
 	m, _ = step(t, m, key("ctrl+x"))
 	next, _ := step(t, m, key("v"))
-	if !next.view.isToolCollapsed("p_task") {
+	if !next.view.isToolCollapsed(part.ID) {
 		t.Fatal("first ctrl+x v should collapse the expanded task card")
 	}
 	next, _ = step(t, next, key("ctrl+x"))
 	next, cmd := step(t, next, key("v"))
 	if cmd == nil {
-		t.Fatal("ctrl+x v expanding a task card should fire loadChildMessagesCmd")
+		t.Fatal("expanding a task card should load the child history")
 	}
-	msg := cmd()
-	if _, ok := msg.(childMessagesLoadedMsg); !ok {
-		t.Fatalf("cmd produced %T, want childMessagesLoadedMsg", msg)
+	next, _ = step(t, next, cmd())
+	if got := len(next.store.messages["ses_child"]); got != 2 {
+		t.Fatalf("loaded %d child messages, want 2", got)
+	}
+	transcript := stripANSI(next.toolRow(part))
+	if !strings.Contains(transcript, "Explore Task — Review this workspace") {
+		t.Fatalf("subagent card lost the agent or description: %q", transcript)
+	}
+	prompt := strings.Index(transcript, "child prompt")
+	if prompt < 0 || strings.Index(transcript, "child response") <= prompt {
+		t.Fatalf("child transcript is missing or out of order: %q", transcript)
 	}
 }
 
 // TestMaybeLoadTaskChildMessages_Idempotent verifies the helper doesn't
 // re-fire when the child messages are already loaded.
 func TestMaybeLoadTaskChildMessages_Idempotent(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_parent"})
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_parent"})
 	m.screen = ScreenSession
 	state := taskStateJSON(t, "completed", "x", "general", "ses_child")
 	m.store.messages["ses_parent"] = []Message{{ID: "msg_1", SessionID: "ses_parent", Role: "assistant"}}

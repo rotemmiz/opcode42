@@ -58,7 +58,11 @@ def grade_workspace(name, variant, directory):
     shutdown = read_optional_json(directory / "shutdown.json")
     if shutdown.get("verified") is True:
         try:
-            return audit_workspace(name, variant, directory / "workspace")
+            # Old shutdown receipts only captured the final tree.
+            observation = shutdown.get("protected_file")
+            if "protected_file" in shutdown and observation is None:
+                raise ValueError("missing protected file observation")
+            return audit_workspace(name, variant, directory / "workspace", observation)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             reason = type(error).__name__
     else:

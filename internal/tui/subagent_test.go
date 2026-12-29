@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -48,6 +50,7 @@ func TestSubagentLabel(t *testing.T) {
 
 func TestEnterFirstChild(t *testing.T) {
 	m := withSubagents()
+	m = m.configureNativeURL("http://x")
 	next, cmd := m.enterFirstChild()
 	nm := next.(Model)
 	if nm.cfg.SessionID != "ses_child1" {
@@ -68,6 +71,7 @@ func TestEnterFirstChild(t *testing.T) {
 
 func TestGotoParent(t *testing.T) {
 	m := withSubagents()
+	m = m.configureNativeURL("http://x")
 	m.cfg.SessionID = "ses_child2"
 	next, cmd := m.gotoParent()
 	if next.(Model).cfg.SessionID != "ses_parent" || cmd == nil {
@@ -148,5 +152,30 @@ func TestSubagentNav_ViaLeader(t *testing.T) {
 	m, _ = step(t, m, key("up"))
 	if m.cfg.SessionID != "ses_parent" {
 		t.Fatalf("↑ → %q, want ses_parent", m.cfg.SessionID)
+	}
+}
+
+func TestSubagentBackground_ViaKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/session/ses_child/background" {
+			t.Errorf("unexpected background request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	m := NewV2(Config{URL: server.URL, SessionID: "ses_child"})
+	defer m.Close()
+	m.screen = ScreenSession
+	m.store.sessions = []Session{{ID: "ses_child", ParentID: "ses_parent"}}
+	m, cmd := step(t, m, key("ctrl+b"))
+	if cmd == nil {
+		t.Fatal("ctrl+b should background children of the active session")
+	}
+	m, _ = step(t, m, cmd())
+	if m.status != "subagents backgrounded" {
+		t.Fatalf("background status = %q", m.status)
 	}
 }

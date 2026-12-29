@@ -61,7 +61,11 @@ func (c *Client) Stream(ctx context.Context, req *llm.Request) (<-chan llm.Event
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(), bytes.NewReader(body))
+	endpoint := c.endpoint()
+	if req.BaseURL != "" {
+		endpoint = strings.TrimRight(req.BaseURL, "/") + "/messages"
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +94,8 @@ func (c *Client) Stream(ctx context.Context, req *llm.Request) (<-chan llm.Event
 		_ = resp.Body.Close()
 		go func() {
 			defer close(ch)
-			emit(ctx, ch, llm.Event{Type: llm.EventProviderError, StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(errBody))})
+			emit(ctx, ch, llm.Event{Type: llm.EventProviderError, StatusCode: resp.StatusCode,
+				Message: strings.TrimSpace(string(errBody)), RetryAfter: llm.HTTPRetryAfter(resp.Header.Get("Retry-After"))})
 		}()
 		return ch, nil
 	}
@@ -127,6 +132,10 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 	reader := bufio.NewReader(body)
 	for {
 		line, readErr := reader.ReadString('\n')
+		if c.requireFinish && readErr != nil && readErr != io.EOF {
+			emit(ctx, ch, llm.Event{Type: llm.EventProviderError, Message: "provider stream read failed"})
+			return
+		}
 		if data, ok := sseData(line); ok && data != "" {
 			var ev streamEvent
 			if json.Unmarshal([]byte(data), &ev) != nil {
@@ -140,15 +149,20 @@ func (c *Client) consume(ctx context.Context, body io.ReadCloser, ch chan<- llm.
 			}
 		}
 		if readErr != nil {
+			if c.requireFinish {
+				emit(ctx, ch, llm.Event{Type: llm.EventProviderError, Message: "provider stream ended without a completion marker"})
+				return
+			}
 			break
 		}
 	}
 
-	if stopReason == "" {
-		stopReason = "stop"
+	reason := "stop"
+	if stopReason != "" {
+		reason = mapStopReason(stopReason)
 	}
 	u := usage
-	if !emit(ctx, ch, llm.Event{Type: llm.EventStepFinish, Reason: stopReason, Usage: &u}) {
+	if !emit(ctx, ch, llm.Event{Type: llm.EventStepFinish, Reason: reason, RawReason: stopReason, Usage: &u}) {
 		return
 	}
 	emit(ctx, ch, llm.Event{Type: llm.EventFinish})
@@ -169,7 +183,7 @@ func (c *Client) handleEvent(ctx context.Context, ch chan<- llm.Event, ev stream
 		return c.stopBlock(ctx, ch, ev, blocks)
 	case "message_delta":
 		if ev.Delta != nil && ev.Delta.StopReason != "" {
-			*stopReason = mapStopReason(ev.Delta.StopReason)
+			*stopReason = ev.Delta.StopReason
 		}
 		if ev.Usage != nil {
 			applyUsage(usage, ev.Usage)

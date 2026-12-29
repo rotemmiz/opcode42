@@ -30,11 +30,12 @@ package tui
 //   - webfetch:   url (string)
 //   - websearch:  query (string)
 //   - todowrite:  todos (array of {id,status,content,priority})
-//   - task:       description (string), subagent_type (string)
+//   - subagent:   description (string), agent (string)
 //   - skill:      name (string)
 //   - apply_patch: (no salient single field)
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -60,36 +61,21 @@ type toolState struct {
 	Error    string          `json:"error"`
 }
 
-// taskMeta is the metadata block the opencode TaskTool attaches to the tool
-// state (task.ts:171-176): it carries the spawned child session id under the
-// JSON key "sessionId", alongside the parent session id and the resolved
-// model. Android's SubAgentBlock.kt:60-71 reads the same field as the primary
-// source of the child id, with a fallback to the <task id="…"> wrapper in the
-// output text — childSessionID below mirrors that priority order.
-type taskMeta struct {
-	ParentSessionID string `json:"parentSessionId"`
-	SessionID       string `json:"sessionId"`
-	Background      bool   `json:"background,omitempty"`
-}
-
-// taskIDRe extracts the child session id from the <task id="…" state="…">
-// wrapper that opencode's TaskTool emits around its output (task.ts:72).
-// Fallback when the metadata.sessionId field is absent (e.g. an older
-// daemon, or a part whose metadata hasn't arrived yet).
+// Imported task results can carry the child ID in their output wrapper.
 var taskIDRe = regexp.MustCompile(`<task id="([^"]+)"`)
 
-// childSessionID extracts the spawned sub-agent session id from a task tool
-// part, in priority order (matches Android SubAgentBlock.kt:60-71):
-//  1. the tool state's metadata.sessionId field (set by opencode TaskTool), or
-//  2. the id attribute of the <task id="…" …> wrapper in the output/error text.
-//
-// Returns "" when no child id can be recovered (the part predates the
-// metadata, or the daemon isn't opencode-compatible).
+func isSubagentTool(name string) bool {
+	return name == "subagent" || name == "task"
+}
+
+// childSessionID reads the native tool metadata or an imported task wrapper.
 func childSessionID(st toolState) string {
 	if len(st.Metadata) > 0 {
-		var tm taskMeta
-		if json.Unmarshal(st.Metadata, &tm) == nil && tm.SessionID != "" {
-			return tm.SessionID
+		var metadata struct {
+			SessionID string `json:"sessionID"`
+		}
+		if json.Unmarshal(st.Metadata, &metadata) == nil && metadata.SessionID != "" {
+			return metadata.SessionID
 		}
 	}
 	haystack := st.Output
@@ -118,7 +104,8 @@ type toolInput struct {
 	URL string `json:"url"`
 	// websearch
 	Query string `json:"query"`
-	// task: subagent type qualifier (e.g. "coding", "research")
+	// subagent and imported task calls
+	Agent        string `json:"agent"`
 	SubagentType string `json:"subagent_type"`
 	// skill
 	Name string `json:"name"`
@@ -223,13 +210,10 @@ func toolHeader(tool string, inp toolInput) string {
 		return "WebSearch"
 	case "todowrite", "todo_write":
 		return "Todos"
-	case "task":
+	case "subagent", "task":
 		if inp.Description != "" {
-			t := inp.SubagentType
-			if t == "" {
-				t = "General"
-			}
-			return titlecase(t) + " Task — " + inp.Description
+			agent := cmp.Or(inp.Agent, inp.SubagentType, "General")
+			return titlecase(agent) + " Task — " + inp.Description
 		}
 		return "Task"
 	case "skill":
@@ -311,9 +295,10 @@ func (m Model) toolRow(p Part) string {
 	hasOutput := strings.TrimSpace(st.Output) != ""
 	hasInlineDiff := inlineDiff != ""
 	isTodo := p.Tool == "todowrite" || p.Tool == "todo_write"
+	isSubagent := isSubagentTool(p.Tool)
 	isCollapsed := m.view.isToolCollapsed(p.ID)
 	foldIcon := ""
-	if hasOutput || isTodo || hasInlineDiff {
+	if hasOutput || isTodo || hasInlineDiff || isSubagent {
 		if isCollapsed {
 			foldIcon = " ▸"
 		} else {
@@ -374,24 +359,6 @@ func (m Model) toolRow(p Part) string {
 	var lines []string
 	lines = append(lines, headerLine)
 
-	// ── Task card (plan 08e §C1) ──────────────────────────────────────────────
-	// The `task` tool renders as an in-stream card mirroring Android's
-	// SubAgentBlock: header (already rendered above) + a meta line (toolcall
-	// count + running/done state) + an inline expandable transcript of the
-	// child session's message stream. The expand is toggled by the same
-	// view.toggleToolCollapse(partID) key the generic output panel uses
-	// (ctrl+x v), so a single chord covers both; ctrl+x > descends into the
-	// child as a full chat view (model.go handleLeaderKey). The child id is
-	// parsed from the tool state's metadata.sessionId (task.ts:173) with a
-	// fallback to the <task id="…"> output wrapper.
-	if p.Tool == "task" {
-		card := m.taskCardBody(st, cw, isCollapsed)
-		if card != "" {
-			lines = append(lines, card)
-		}
-		return strings.Join(lines, "\n")
-	}
-
 	// ── Error sub-line ─────────────────────────────────────────────────────────
 	if st.Status == "error" && st.Error != "" {
 		errBudget := cw - 2
@@ -402,6 +369,11 @@ func (m Model) toolRow(p Part) string {
 		for _, el := range strings.Split(errBody, "\n") {
 			lines = append(lines, "  "+s.Ink(s.P.Red).Render(el))
 		}
+	}
+
+	// Ctrl+X V expands the subagent's inline transcript.
+	if isSubagent {
+		return strings.Join(append(lines, m.taskCardBody(st, cw, isCollapsed)), "\n")
 	}
 
 	// ── Collapsed: header only ─────────────────────────────────────────────────
@@ -597,50 +569,29 @@ func (m Model) lastToolPartID() string {
 	return ""
 }
 
-// maybeLoadTaskChildMessages returns a loadChildMessagesCmd when the given tool
-// part is a `task` whose child session id is known AND whose child messages
-// aren't already mirrored in the store. This is fired on expand (ctrl+x v) so
-// the inline transcript populates on first expand rather than showing an empty
-// card (plan 08e §C1). Returns nil when the part isn't a task, the child id
-// is unknown, or the child's messages are already loaded (idempotent).
+// maybeLoadTaskChildMessages fetches the transcript when expanding a task
+// whose child session is known and has no history in the store.
 func (m Model) maybeLoadTaskChildMessages(partID string) tea.Cmd {
-	if partID == "" || m.client == nil {
+	if partID == "" || m.native == nil {
 		return nil
 	}
 	for _, msg := range m.store.messages[m.cfg.SessionID] {
 		for _, p := range m.store.parts[msg.ID] {
-			if p.ID != partID || p.Tool != "task" {
+			if p.ID != partID || !isSubagentTool(p.Tool) {
 				continue
 			}
 			st, _ := parseToolState(p.State)
 			cid := childSessionID(st)
-			if cid == "" {
+			if cid == "" || len(m.store.messages[cid]) != 0 {
 				return nil
 			}
-			if _, ok := m.store.messages[cid]; ok && len(m.store.messages[cid]) > 0 {
-				return nil
-			}
-			return loadChildMessagesCmd(m.ctx, m.client, cid)
+			return m.readNativeChildHistory(cid)
 		}
 	}
 	return nil
 }
 
-// taskCardBody renders the body of a `task` tool card (plan 08e §C1): a meta
-// line (toolcall count + running/done state) and, when expanded, an indented
-// transcript of the child session's message stream. Returns "" when there is
-// nothing to show. The header line is rendered by the caller (toolRow) —
-// this is the body below it.
-//
-// The child id is parsed from the tool state's metadata.sessionId (set by
-// opencode's TaskTool, task.ts:173) with a fallback to the <task id="…">
-// wrapper in the output text (Android SubAgentBlock.kt:60-71 mirrors this).
-// The toolcall count comes from the child session's message stream already
-// mirrored in the store (loadChildrenCmd populates the child sessions;
-// loadChildMessagesCmd populates their messages on first expand).
-//
-// isCollapsed controls the transcript expand: when true only the meta line is
-// shown; when false the transcript is rendered indented under the card.
+// taskCardBody shows the tool call's status and the child transcript when expanded.
 func (m Model) taskCardBody(st toolState, cw int, isCollapsed bool) string {
 	s := m.styles
 	childID := childSessionID(st)
@@ -674,11 +625,7 @@ func (m Model) taskCardBody(st toolState, cw int, isCollapsed bool) string {
 	lines = append(lines, metaLine)
 
 	// ── Inline transcript (expandable) ─────────────────────────────────────
-	// On expand, the child session's messages are loaded via
-	// loadChildMessagesCmd (model.go fires it when the collapse state
-	// flips). The transcript renders each message indented under the card,
-	// mirroring Android's ChildTranscript but inlined into the terminal
-	// scrollback — the TUI's advantage over the mobile card.
+	// The child transcript is indented under the expanded task card.
 	if childID != "" {
 		if transcript := m.taskTranscript(childID, cw); transcript != "" {
 			lines = append(lines, transcript)
@@ -701,8 +648,7 @@ func (m Model) taskCardBody(st toolState, cw int, isCollapsed bool) string {
 // session's mirrored message stream — the "toolcalls" count shown in the task
 // card's meta line. Each assistant message in the child session corresponds
 // to one toolcall-bearing turn (the child agent's reasoning + tool use). When
-// the child's messages haven't been loaded yet (expand hasn't fired), this
-// returns 0; the count populates once loadChildMessagesCmd resolves.
+// the child's messages haven't been loaded yet, the count is zero.
 func (m Model) childToolcallCount(childID string) int {
 	n := 0
 	for _, msg := range m.store.messages[childID] {

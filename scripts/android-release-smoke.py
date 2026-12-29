@@ -22,14 +22,17 @@ PACKAGE = "dev.opcode42.app"
 DRIVER = PACKAGE + ".e2e"
 TEST_PACKAGE = DRIVER + ".test"
 CLASS = DRIVER + ".SignedReleaseV2Probe"
-READ_METHOD = "signedReleaseConnectsAndPagesHistory"
+RELEASE_METHOD = "signedReleaseConnectsPagesAndPrompts"
 FIREBASE_METHOD = "signedReleaseVerifiesFirebaseDelivery"
 RUNNER = TEST_PACKAGE + "/androidx.test.runner.AndroidJUnitRunner"
 APKS = ROOT / "android/app/build/outputs/apk"
 PROOF_MARKER = "Signed release authenticated and paginated its V2 session and history"
+TURN_MARKER = "Signed release submitted a V2 prompt and verified the stored reply"
+RELAUNCH_MARKER = "Signed release reopened the reply using the saved server after relaunch"
 PUSH_DISABLED_MARKER = "Signed release verified unavailable Firebase notification settings"
 FIREBASE_MARKER = "Signed release verified live Firebase registration, tap, silent clear, and revoke"
-READ_VERIFIED = ["authenticated V2 build", "primary project", "session pagination", "history pagination"]
+RELEASE_VERIFIED = ["authenticated V2 build", "primary project", "session pagination", "history pagination",
+                    "prompt submission", "durable assistant reply", "saved server after relaunch"]
 FIREBASE_VERIFIED = ["authenticated V2 build", "native Android registration", "background Firebase delivery",
                      "notification tap opens the session", "silent clear", "native revocation"]
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -87,11 +90,14 @@ def installed_fixture(adb, args):
 
 
 @contextmanager
-def release_fixture(archive, profile):
+def release_fixture(daemon_file, profile, candidate_config):
     with tempfile.TemporaryDirectory(prefix="opcode42-android-release-smoke-") as temp:
         state = Path(temp)
+        command = [sys.executable, ROOT / "android/e2e/v2_fixture.py", daemon_file, state, "--profile", profile]
+        if candidate_config is not None:
+            command.extend(("--candidate-config", candidate_config))
         with (state / "fixture.log").open("wb") as log, subprocess.Popen(
-            [sys.executable, ROOT / "android/e2e/v2_fixture.py", archive, state, "--profile", profile],
+            command,
             stdout=log, stderr=log, start_new_session=True,
         ) as process:
             try:
@@ -99,7 +105,7 @@ def release_fixture(archive, profile):
                 deadline = time.monotonic() + 40
                 while not ready.is_file():
                     if process.poll() is not None or time.monotonic() >= deadline:
-                        raise RuntimeError(f"Pinned OpenCode {profile} fixture failed to become ready")
+                        raise RuntimeError(f"V2 {profile} fixture failed to become ready")
                     time.sleep(.1)
                 port, _, password = ready.read_text().splitlines()
                 yield port, password, json.loads((state / "v2-fixture.json").read_bytes())
@@ -135,11 +141,12 @@ def exercise(adb, url, password, output, physical_push, verify_push_disabled, fi
     if not re.fullmatch(r"/data/(?:user/0|data)/dev\.opcode42\.app\.e2e", driver_home):
         raise RuntimeError("The device did not resolve the separate debug driver data directory")
     filename = f"release-v2-{secrets.token_hex(6)}.png"
-    method = FIREBASE_METHOD if physical_push else READ_METHOD
-    markers = [FIREBASE_MARKER if physical_push else PROOF_MARKER]
+    method = FIREBASE_METHOD if physical_push else RELEASE_METHOD
+    markers = [FIREBASE_MARKER] if physical_push else [PROOF_MARKER, TURN_MARKER, RELAUNCH_MARKER]
     args = [
         "am", "instrument", "-w", "-r", "-e", "class", f"{CLASS}#{method}", "-e", "releaseUrl", url,
         "-e", "releasePassword", password, "-e", "releaseEvidencePath", f"{driver_home}/files/{filename}",
+        "-e", "serverVersion", fixture["daemon"]["version"],
     ]
     if physical_push:
         push = fixture["firebase"]
@@ -182,7 +189,8 @@ def stop(signum, _frame):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path, help="signed production APK")
-    parser.add_argument("archive", type=Path, help="checksum-pinned OpenCode 2.4.5 archive")
+    parser.add_argument("daemon_file", type=Path, help="pinned OpenCode 2.4.5 archive or local candidate")
+    parser.add_argument("--candidate-config", type=Path, help="launch settings for a local candidate executable")
     parser.add_argument("output", type=Path, help="new directory for smoke evidence")
     parser.add_argument("--serial", required=True, help="ADB serial for the dedicated test device")
     parser.add_argument("--version-name", required=True)
@@ -209,17 +217,20 @@ def main():
         signatures = verify_apks(args, tools / "aapt", tools / "apksigner")
         args.output.mkdir(parents=True)
         (args.output / "signature.txt").write_bytes(signatures)
-        profile = "firebase" if args.physical_push else "read"
-        with release_fixture(args.archive, profile) as (port, password, fixture), installed_fixture(adb, args):
-            with fixture_endpoint(adb, port, args.physical_push) as url:
-                exercise(adb, url, password, args.output, args.physical_push, args.verify_push_disabled, fixture)
+        profile = "firebase" if args.physical_push else "release"
+        with (
+            release_fixture(args.daemon_file, profile, args.candidate_config) as (port, password, fixture),
+            installed_fixture(adb, args),
+            fixture_endpoint(adb, port, args.physical_push) as url,
+        ):
+            exercise(adb, url, password, args.output, args.physical_push, args.verify_push_disabled, fixture)
         evidence = {
             "apk_sha256": hashlib.sha256(args.apk.read_bytes()).hexdigest(),
             "application_id": PACKAGE, "version_name": args.version_name, "version_code": args.version_code,
             "device_fingerprint": adb("shell", "getprop ro.build.fingerprint").stdout.decode().strip(),
             "oracle": fixture["oracle"], "daemon": fixture["daemon"], "daemon_sha256": fixture["binary_sha256"],
             "verified": (FIREBASE_VERIFIED if args.physical_push else
-                         READ_VERIFIED + (["Firebase unavailable"] if args.verify_push_disabled else [])),
+                         RELEASE_VERIFIED + (["Firebase unavailable"] if args.verify_push_disabled else [])),
         }
         report = args.output / "evidence.json"
         report.write_text(json.dumps(evidence, indent=2) + "\n")

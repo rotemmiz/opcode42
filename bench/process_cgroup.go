@@ -34,11 +34,12 @@ type pilotCgroup struct {
 }
 
 type cgroupReading struct {
-	UsageUsec     uint64  `json:"usage_usec"`
-	UserUsec      uint64  `json:"user_usec"`
-	SystemUsec    uint64  `json:"system_usec"`
-	MemoryCurrent *uint64 `json:"memory_current_bytes,omitempty"`
-	MemoryPeak    *uint64 `json:"memory_lifetime_peak_bytes,omitempty"`
+	UsageUsec     uint64            `json:"usage_usec"`
+	UserUsec      uint64            `json:"user_usec"`
+	SystemUsec    uint64            `json:"system_usec"`
+	MemoryCurrent *uint64           `json:"memory_current_bytes,omitempty"`
+	MemoryPeak    *uint64           `json:"memory_lifetime_peak_bytes,omitempty"`
+	MemoryStat    map[string]uint64 `json:"memory_stat_bytes,omitempty"`
 }
 
 func startMeasuredDaemon(newCommand func() *exec.Cmd, parent string) (*exec.Cmd, *pilotCgroup, processAccounting, error) {
@@ -130,6 +131,24 @@ func cgroupCounter(path string) (*uint64, error) {
 	return &value, nil
 }
 
+func cgroupMemoryStat(path string) map[string]uint64 {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	stats := make(map[string]uint64, 4)
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		name, text, _ := strings.Cut(line, " ")
+		switch name {
+		case "anon", "file", "kernel", "shmem":
+			if value, err := strconv.ParseUint(strings.TrimSpace(text), 10, 64); err == nil {
+				stats[name] = value
+			}
+		}
+	}
+	return stats
+}
+
 func (c pilotCgroup) read() (*cgroupReading, error) {
 	raw, err := os.ReadFile(filepath.Join(c.dir, "cpu.stat"))
 	if err != nil {
@@ -144,6 +163,7 @@ func (c pilotCgroup) read() (*cgroupReading, error) {
 		if err != nil {
 			return nil, err
 		}
+		row.MemoryStat = cgroupMemoryStat(filepath.Join(c.dir, "memory.stat"))
 	}
 	if c.memoryPeak {
 		row.MemoryPeak, err = cgroupCounter(filepath.Join(c.dir, "memory.peak"))

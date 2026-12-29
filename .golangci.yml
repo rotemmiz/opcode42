@@ -10,17 +10,6 @@ linters:
     - bodyclose
     - misspell
     - revive
-  exclusions:
-    rules:
-      # Generated oapi-codegen output (task S3 / plan 06) is not hand-maintained.
-      - path: internal/api/gen/
-        linters:
-          - revive
-          - staticcheck
-      - path: sdk/go/gen/
-        linters:
-          - revive
-          - staticcheck
 
 formatters:
   enable:

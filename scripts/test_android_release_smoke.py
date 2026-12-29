@@ -41,7 +41,8 @@ class ReleaseSmokeTests(unittest.TestCase):
 
     def test_physical_selector_and_success_marker_are_required(self):
         password = "test-only-fixture-password"
-        fixture = {"firebase": {"session_id": "ses_test", "session_title": "Firebase check"}}
+        fixture = {"daemon": {"version": "0.0.1"},
+                   "firebase": {"session_id": "ses_test", "session_title": "Firebase check"}}
         home = outcome(b"/data/user/0/dev.opcode42.app.e2e\n")
         with TemporaryDirectory() as directory:
             output = Path(directory)
@@ -53,8 +54,21 @@ class ReleaseSmokeTests(unittest.TestCase):
             self.assertTrue(extra["class"].endswith("#signedReleaseVerifiesFirebaseDelivery"))
             self.assertEqual(extra["releaseUrl"], "http://127.0.0.1:47000")
             self.assertEqual(extra["firebaseSessionId"], "ses_test")
+            self.assertEqual(extra["serverVersion"], "0.0.1")
             self.assertNotIn(password, (output / "instrumentation.log").read_text())
             self.assertFalse((output / "verified-build.png").exists())
+
+    def test_signed_smoke_requires_saved_server_relaunch_evidence(self):
+        fixture = {"daemon": {"version": "2.4.5"}}
+        home = outcome(b"/data/user/0/dev.opcode42.app.e2e\n")
+        old_trace = "\n".join([RUNNER["PROOF_MARKER"], RUNNER["TURN_MARKER"], "OK (1 test)"])
+        with TemporaryDirectory() as directory:
+            adb = Mock(side_effect=[home, outcome(old_trace.encode())])
+            with self.assertRaisesRegex(RuntimeError, "smoke failed"):
+                RUNNER["exercise"](
+                    adb, "http://10.0.2.2:8080", "fixture-password", Path(directory), False, False, fixture,
+                )
+            self.assertEqual(adb.call_count, 2)
 
 
 if __name__ == "__main__":

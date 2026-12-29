@@ -78,16 +78,13 @@ func TestDisplayVariant(t *testing.T) {
 	}
 }
 
-func TestSyncPromptFromLastUser_RestoresVariant(t *testing.T) {
-	m := New(Config{URL: "http://x", SessionID: "ses_1"})
+func TestNativeSessionSelectionRendersVariant(t *testing.T) {
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_1"})
 	m.agents = []agentItem{{name: "build", mode: "primary"}, {name: "plan", mode: "primary"}}
 	m.model = promptModel{Provider: "anthropic", Model: "claude-sonnet-4"}
-	m.store.messages["ses_1"] = []Message{
-		{ID: "u1", SessionID: "ses_1", Role: "user", Agent: "plan",
-			Model: &MessageModel{ProviderID: "openai", ModelID: "gpt-4o", Variant: "high"}},
-		{ID: "a1", SessionID: "ses_1", Role: "assistant", ProviderID: "openai", ModelID: "gpt-4o"},
-	}
-	m = m.syncPromptFromLastUser()
+	m, _ = step(t, m, nativeSessionInfoMsg{client: m.native, id: "ses_1", session: Session{
+		ID: "ses_1", native: nativeSessionState{agent: "plan", model: promptModel{Provider: "openai", Model: "gpt-4o", Variant: "high"}},
+	}})
 	if m.agent != "plan" {
 		t.Fatalf("agent = %q, want plan", m.agent)
 	}

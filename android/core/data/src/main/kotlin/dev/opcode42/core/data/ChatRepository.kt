@@ -109,7 +109,7 @@ interface ChatRepository {
      *  diff viewer renders. Heavier than [vcsStatus]; fetched lazily when a CHANGES row is tapped. */
     suspend fun vcsDiff(directory: String): Result<List<SnapshotFileDiff>>
 
-    suspend fun listCommands(directory: String?): Result<List<CommandInfo>>
+    suspend fun listCommands(identity: Any?, directory: String?): Result<List<CommandInfo>>
     val catalogRevision: Flow<Long>
     suspend fun invalidateCatalog(revision: Long): Result<Unit>
     suspend fun listProviders(directory: String?): Result<ProvidersResponse>
@@ -312,7 +312,7 @@ class DefaultChatRepository @Inject constructor(
                     client.v2.sessionStatus(target, sessionId).also { idle = it.status == "idle" }
                 }
             }
-            if (idle && store.state.value.connectionState != ConnectionState.Connected) {
+            if (idle && store.state.value.connectionState !is ConnectionState.Connected) {
                 resultOf { readHistory(target, sessionId, older = false) }
             }
         }
@@ -377,8 +377,14 @@ class DefaultChatRepository @Inject constructor(
     override suspend fun vcsDiff(directory: String): Result<List<SnapshotFileDiff>> =
         resultOf { client.v2.vcsDiff(client.v2.target(), directory) }
 
-    override suspend fun listCommands(directory: String?): Result<List<CommandInfo>> =
-        resultOf { client.v2.commands(client.v2.target(), directory) }
+    override suspend fun listCommands(identity: Any?, directory: String?): Result<List<CommandInfo>> =
+        resultOf {
+            val target = client.v2.target()
+            if (target.identity !== identity) throw CancellationException("The active server changed")
+            val commands = client.v2.commands(target, directory)
+            if (store.state.value.connectionIdentity !== identity) throw CancellationException("The active server changed")
+            commands
+        }
 
     override val catalogRevision: Flow<Long> =
         store.state.map { it.catalogRevision }.distinctUntilChanged()

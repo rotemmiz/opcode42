@@ -293,7 +293,7 @@ class SessionListViewModel @Inject constructor(
         viewModelScope.launch {
             var connectedGeneration: Any? = null
             sessionRepo.connectionState.collect { state ->
-                if (state != ConnectionState.Connected) return@collect
+                if (state !is ConnectionState.Connected) return@collect
                 val generation = connectionProvider.active?.generation ?: return@collect
                 val reconnect = connectedGeneration === generation
                 connectedGeneration = generation

@@ -11,11 +11,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/rotemmiz/opcode42/internal/httptransport"
 )
 
 // Hosted MCP endpoints (mcp-websearch.ts:4-7).
@@ -35,7 +38,17 @@ type Client struct {
 // New builds a Client with the default hosted endpoints.
 func New() *Client {
 	return &Client{
-		HTTP:        &http.Client{Timeout: 25 * time.Second},
+		HTTP: &http.Client{
+			Transport: httptransport.WithSystemTrust(), Timeout: 25 * time.Second,
+			CheckRedirect: func(request *http.Request, previous []*http.Request) error {
+				if len(previous) >= 10 ||
+					(request.Header.Get("X-API-Key") != "" &&
+						(request.URL.Scheme != previous[0].URL.Scheme || request.URL.Host != previous[0].URL.Host)) {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			},
+		},
 		ExaBase:     exaBase,
 		ParallelURL: parallelURL,
 	}
@@ -112,48 +125,83 @@ type mcpResult struct {
 // callMCP POSTs a JSON-RPC tools/call and returns the first content text. The
 // response is either a direct JSON object or an SSE stream of data: lines.
 func (c *Client) callMCP(ctx context.Context, endpoint string, headers map[string]string, tool string, args map[string]any) (string, error) {
-	payload, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-		"params": map[string]any{"name": tool, "arguments": args},
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	body, _, err := c.post(ctx, endpoint, headers, "application/json, text/event-stream", mcpCall(tool, args), 4<<20)
 	if err != nil {
 		return "", err
 	}
+	return parseResponse(string(body)), nil
+}
+
+func mcpCall(tool string, args map[string]any) map[string]any {
+	return map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": tool, "arguments": args},
+	}
+}
+
+// HTTPError retains the status and retry information from a failed search.
+type HTTPError struct {
+	Status     int
+	RetryAfter string
+}
+
+func (err *HTTPError) Error() string {
+	return fmt.Sprintf("websearch: provider returned HTTP %d", err.Status)
+}
+
+func (c *Client) post(ctx context.Context, endpoint string, headers map[string]string, accept string,
+	input any, limit int64,
+) ([]byte, http.Header, error) {
+	payload, err := json.Marshal(input)
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, nil, err
+	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Accept", accept)
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return "", err
-	}
 	if resp.StatusCode/100 != 2 {
-		return "", fmt.Errorf("websearch: provider returned HTTP %d", resp.StatusCode)
+		return nil, nil, &HTTPError{resp.StatusCode, resp.Header.Get("Retry-After")}
 	}
-	return parseResponse(string(body)), nil
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if int64(len(body)) > limit {
+		return nil, nil, fmt.Errorf("websearch: provider response exceeded %d bytes", limit)
+	}
+	return body, resp.Header, err
 }
 
 // parseResponse extracts the result text from a direct JSON body or an SSE
 // stream (mcp-websearch.ts:29-43).
 func parseResponse(body string) string {
-	if t := parsePayload(strings.TrimSpace(body)); t != "" {
-		return t
-	}
-	for _, line := range strings.Split(body, "\n") {
-		if data, ok := strings.CutPrefix(line, "data: "); ok {
-			if t := parsePayload(strings.TrimSpace(data)); t != "" {
-				return t
-			}
+	for payload := range mcpPayloads(body) {
+		if text := parsePayload(payload); text != "" {
+			return text
 		}
 	}
 	return ""
+}
+
+func mcpPayloads(body string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if !yield(strings.TrimSpace(body)) {
+			return
+		}
+		for line := range strings.SplitSeq(body, "\n") {
+			if data, ok := strings.CutPrefix(line, "data: "); ok && !yield(strings.TrimSpace(data)) {
+				return
+			}
+		}
+	}
 }
 
 func parsePayload(s string) string {

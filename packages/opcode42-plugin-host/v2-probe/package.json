@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@opencode/plugin": "2.4.5"
+    "@opencode/codemode": "2.4.5",
+    "@opencode/plugin": "2.4.5",
+    "@opencode/plugin-browser": "2.4.5",
+    "@opencode/util": "2.4.5",
+    "effect": "4.1.0"
   }
 }

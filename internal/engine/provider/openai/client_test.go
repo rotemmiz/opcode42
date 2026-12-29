@@ -14,7 +14,7 @@ import (
 
 // sseServer returns a server that replays the given SSE body for one request,
 // plus a pointer to capture the decoded request body.
-func sseServer(t *testing.T, body string, captured *chatRequest) *httptest.Server {
+func sseServer(t *testing.T, body string, captured any) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if captured != nil {
@@ -152,7 +152,7 @@ func TestStream_ProviderError(t *testing.T) {
 }
 
 func TestBuildRequest_RendersRolesAndTools(t *testing.T) {
-	var captured chatRequest
+	var captured chatRequest[chatMessage]
 	srv := sseServer(t, "data: [DONE]\n\n", &captured)
 	defer srv.Close()
 	c := New(Options{BaseURL: srv.URL, Model: "gpt-4o", APIKey: "sk-test", HTTPClient: srv.Client()})
@@ -203,5 +203,76 @@ func TestBuildRequest_RendersRolesAndTools(t *testing.T) {
 	}
 	if len(captured.Tools) != 1 || captured.Tools[0].Function.Name != "get_weather" || captured.ToolChoice != "auto" {
 		t.Fatalf("tools/tool_choice wrong: %+v choice=%q", captured.Tools, captured.ToolChoice)
+	}
+}
+
+func TestStream_DoesNotEmitTruncatedToolCall(t *testing.T) {
+	const body = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{\"filePath\":"}}]}}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"length"}]}
+
+data: [DONE]
+
+`
+	server := sseServer(t, body, nil)
+	defer server.Close()
+	client := New(Options{BaseURL: server.URL, HTTPClient: server.Client()})
+	got := types(collect(t, client, &llm.Request{}))
+	want := []llm.EventType{llm.EventStepStart, llm.EventToolInputStart, llm.EventToolInputDelta,
+		llm.EventToolInputEnd, llm.EventStepFinish, llm.EventFinish}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("event types = %v, want %v", got, want)
+	}
+}
+
+func TestStream_ReplaysReasoning(t *testing.T) {
+	for _, test := range []struct {
+		name, configured, delta, field, reasoning string
+		required                                  bool
+	}{
+		{name: "reasoning", delta: `,"reasoning":"thinking"`, field: "reasoning", reasoning: "thinking"},
+		{name: "fallback order", delta: `,"reasoning":"other","reasoning_content":"thinking"`, field: "reasoning_content", reasoning: "thinking"},
+		{name: "reasoning_text", delta: `,"reasoning_text":"thinking"`, field: "reasoning_text", reasoning: "thinking"},
+		{name: "configured field", configured: "notes", delta: `,"notes":"thinking","reasoning":"other"`, field: "notes", reasoning: "thinking"},
+		{name: "configured fallback", configured: "notes", delta: `,"reasoning":"thinking"`, field: "notes", reasoning: "thinking"},
+		{name: "required default", required: true, field: "reasoning_content"},
+		{name: "required custom", required: true, configured: "notes", field: "notes"},
+		{name: "optional", configured: "notes"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := `data: {"choices":[{"delta":{"content":"answer"` + test.delta + `}}]}` + "\n\ndata: [DONE]\n\n"
+			var captured chatRequest[map[string]any]
+			server := sseServer(t, body, &captured)
+			defer server.Close()
+			client := New(Options{BaseURL: server.URL, HTTPClient: server.Client(),
+				ReasoningField: test.configured, RequireReasoning: test.required})
+			message := llm.ModelMessage{Role: llm.RoleAssistant}
+			var reasoning string
+			for _, event := range collect(t, client, &llm.Request{}) {
+				switch event.Type {
+				case llm.EventReasoningDelta:
+					if event.ProviderMetadata["reasoningField"] != test.field || len(message.Content) != 0 {
+						t.Fatalf("reasoning event = %+v, prior content = %+v", event, message.Content)
+					}
+					reasoning += event.Text
+					message.Content = append(message.Content, llm.ContentPart{
+						Kind: llm.ContentReasoning, Text: event.Text, ProviderMetadata: event.ProviderMetadata,
+					})
+				case llm.EventTextDelta:
+					message.Content = append(message.Content, llm.ContentPart{Kind: llm.ContentText, Text: event.Text})
+				}
+			}
+			if reasoning != test.reasoning {
+				t.Fatalf("reasoning = %q, want %q", reasoning, test.reasoning)
+			}
+			collect(t, client, &llm.Request{Messages: []llm.ModelMessage{message}})
+			want := map[string]any{"role": "assistant", "content": "answer"}
+			if test.field != "" {
+				want[test.field] = test.reasoning
+			}
+			if len(captured.Messages) != 1 || !reflect.DeepEqual(captured.Messages[0], want) {
+				t.Fatalf("replayed messages = %+v, want [%+v]", captured.Messages, want)
+			}
+		})
 	}
 }

@@ -40,7 +40,6 @@ package tui
 //     underneath is untouched.
 
 import (
-	"math"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -168,6 +167,11 @@ func (m Model) composeCanvas() *lipgloss.Canvas {
 				canvas.SetCell(x, y, &uv.Cell{Content: " ", Width: 1, Style: bgStyle})
 				continue
 			}
+			// A wide grapheme owns the following zero-width cells. Painting
+			// those placeholders as spaces shifts all later columns on this row.
+			if c.Width == 0 {
+				continue
+			}
 			if c.Style.IsZero() {
 				c.Style = bgStyle
 				if c.Content == "" || c.Content == " " {
@@ -183,12 +187,11 @@ func (m Model) composeCanvas() *lipgloss.Canvas {
 	// Splash logo: paint the block-pixel wordmark per-cell onto the canvas
 	// (plan 08e §B1 — the native opentui idiom, replacing the v1 string-splice
 	// render path). Each glyph cell carries the shimmer Fg and, when the
-	// bg-pulse toggle is on (§B2), the breath-tinted Bg. splashContent left
-	// 5 blank rows where the logo goes so the body's centered geometry is
-	// preserved; we compute the same (x0, y0) the string-based wordmark
-	// would have occupied and SetCell each glyph directly. With --no-anim
-	// (§B3) the frame is the static peak frame (logoStatic), freezing the
-	// shimmer and bg-pulse for deterministic capture / accessibility.
+	// bg-pulse toggle is on (§B2), the breath-tinted Bg. splashContent leaves
+	// 5 blank rows at splashTopPad so paintLogoOnCanvas can SetCell the glyph
+	// at the same (x0, y0). With --no-anim (§B3) the frame is the static peak
+	// frame (logoStatic), freezing the shimmer and bg-pulse for deterministic
+	// capture / accessibility.
 	if m.screen == ScreenSplash && !modalClassActive && !m.footerPanelActive() {
 		x0, y0 := m.splashLogoOrigin()
 		frame := m.animFrame
@@ -285,7 +288,7 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 	//    centeredCardPos so the session body stays visible underneath
 	//    (opencode DialogSelect).
 	//  - Full-screen diff: placed at (0,0); body skipped via modalClassActive.
-	//  - Footer panels (permission, question): plan 17 §B1 — bottom of screen
+	//  - Footer panels (permission, form): plan 17 §B1 — bottom of screen
 	//    with the stream still visible above. Placed at X(streamGutter) so the
 	//    panel surface aligns with the stream (plan 18 §B2) and
 	//    Y = m.height - panelH.
@@ -299,14 +302,10 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 			}
 			layers = append(layers, lipgloss.NewLayer(p).X(streamGutter).Y(y).Z(zModal))
 		}
-	case m.pendingQuestion() != nil:
-		if q := m.questionView(); q != "" {
-			panelH := lipgloss.Height(q)
-			y := m.height - panelH
-			if y < 0 {
-				y = 0
-			}
-			layers = append(layers, lipgloss.NewLayer(q).X(streamGutter).Y(y).Z(zModal))
+	case m.pendingNativeForm() != nil:
+		if form := m.nativeFormView(); form != "" {
+			y := max(0, m.height-lipgloss.Height(form))
+			layers = append(layers, lipgloss.NewLayer(form).X(streamGutter).Y(y).Z(zModal))
 		}
 	case m.diff.open:
 		// The diff reviewer is full-screen, not centered — it renders at
@@ -340,21 +339,15 @@ func (m Model) overlayLayers() []*lipgloss.Layer {
 // modalClassActive reports whether a full-screen overlay is active and the
 // session body should be skipped. Only the diff reviewer is full-screen —
 // command palette / sessions / models / agents / themes float as a card over
-// the live session (opencode DialogSelect). Permission/question stay footer
+// the live session (opencode DialogSelect). Permissions and forms stay in footer
 // panels (footerPanelActive). Used by composeCanvas and the which-key guard.
 func (m Model) modalClassActive() bool {
 	return m.diff.open
 }
 
-// footerPanelActive reports whether a footer-region panel (permission or
-// question) is currently active. Plan 17 §A4: these are NOT centered modals
-// — opencode renders them as a footer panel with the stream still visible
-// above it, so composeCanvas keeps the body layers when only a footer panel
-// is up. This is a prerequisite for Workstream B (the footer-panel render of
-// permission/question); for now the overlayLayers path still places them at
-// (0,0) via centerScreen, but the body is no longer hidden behind them.
+// footerPanelActive reports whether a pending permission or form owns the footer.
 func (m Model) footerPanelActive() bool {
-	return m.pendingPermission() != nil || m.pendingQuestion() != nil
+	return m.pendingPermission() != nil || m.pendingNativeForm() != nil
 }
 
 // sessionLayers returns the layers for the session screen: an optional right
@@ -443,17 +436,15 @@ func (m Model) sessionLayers() []*lipgloss.Layer {
 	return layers
 }
 
-// splashLayers returns the layers for the splash screen: a centered wordmark
-// + composer + status. Each is its own layer so the canvas positions them
-// without the v1 lipgloss.Place whole-frame-centering hack.
+// splashLayers returns the layers for the splash screen: wordmark near the
+// top, composer pinned near the terminal floor. One full-frame layer; the
+// canvas positions it without the v1 lipgloss.Place full-frame-centering hack.
 //
 // The wordmark itself is NOT in the layer string — splashContent leaves 5
-// blank rows where the logo goes so the body's centered geometry is
-// preserved, and composeCanvas paints the logo directly onto the canvas via
-// per-cell SetCell (plan 08e §B1: the native opentui idiom, and the only way
-// to set a per-cell Bg for the bg-pulse field §B2). The string-based logo
-// render is retained only for the pre-resize fallback (viewSplash →
-// splashContent with w<=0, which renders the glyph text plainly).
+// blank rows at splashTopPad where the logo goes, and composeCanvas paints
+// the logo via per-cell SetCell (plan 08e §B1). The string-based logo render
+// is retained only for the pre-resize fallback (viewSplash → splashContent
+// with w<=0).
 func (m Model) splashLayers() []*lipgloss.Layer {
 	w, h := m.width, m.height
 	if w <= 0 || h <= 0 {
@@ -463,82 +454,94 @@ func (m Model) splashLayers() []*lipgloss.Layer {
 	return []*lipgloss.Layer{lipgloss.NewLayer(content).X(0).Y(0).Z(zPane)}
 }
 
-// splashContent builds the splash screen body (wordmark, blank, composer,
-// blank, hint, blank, status) and centers it on a w×h frame. Shared by
-// splashLayers (the canvas path) and viewSplash (the pre-resize fallback).
+// splashTopPad is ~7vh (design/tui splash padding-top), floored to at least 1.
+func splashTopPad(h int) int {
+	if h <= 0 {
+		return 0
+	}
+	p := h * 7 / 100
+	if p < 1 {
+		return 1
+	}
+	return p
+}
+
+// splashBottomPad is blank rows under the splash status line. Kept at 1 so the
+// splash status isn't clipped by some terminals' last-row scroll quirks;
+// session chrome uses sessionBottomMargin=0 (flush floor).
+const splashBottomPad = 1
+
+// splashContent builds the splash screen body and pins it to the frame:
+// top pad (~7vh) → logo → flexible spacer → composer → hint → status →
+// bottom pad. Shared by splashLayers and viewSplash.
 //
-// On the canvas path (w>0, h>0) the wordmark rows are blank — the actual logo
-// is painted per-cell by composeCanvas via paintLogoOnCanvas (plan 08e §B1).
-// The 5 blank rows preserve the body's centered geometry so the logo lands at
-// the correct (x0, y0). For the pre-resize fallback (w<=0) the wordmark is the
-// plain "opcode42" text (no shimmer, no canvas) so something renders before
-// the first WindowSizeMsg.
+// Earlier versions vertically centered the whole stack (lipgloss.Place Center);
+// adding blanks between logo and composer then barely moved the input on
+// screen because centering ate the spacer. Logo stays upper; composer sits
+// near the terminal floor.
+//
+// On the canvas path (w>0) the wordmark rows are blank — paintLogoOnCanvas
+// fills them. For the pre-resize fallback (w<=0) the wordmark is plain text.
 func (m Model) splashContent(w, h int) string {
 	s := m.styles
 	if w <= 0 {
-		// Pre-first-resize: stack the elements plain (no centering, no bg fill).
+		// Pre-first-resize: stack the elements plain (no frame fill).
 		return lipgloss.JoinVertical(lipgloss.Center,
 			s.Base.Bold(true).Render("opcode42"), "", m.composerView(), "",
 			s.Faint.Render("enter send · ctrl+j newline · ctrl+p commands · ctrl+c quit"))
 	}
 
-	// Logo rows: 5 blank full-width rows. The canvas path paints the actual
-	// block-pixel wordmark per-cell onto these rows (plan 08e §B1). Keeping
-	// the rows in the body preserves the centered geometry so the paint
-	// lands at the same (x0, y0) the string-based wordmark would have.
+	blank := lipgloss.NewStyle().Width(w).Render("")
 	logoRows := make([]string, len(opcode42Glyph))
 	for i := range logoRows {
-		logoRows[i] = lipgloss.NewStyle().Width(w).Render("")
+		logoRows[i] = blank
 	}
-	wordmark := lipgloss.JoinVertical(lipgloss.Left, logoRows...)
 
-	composer := m.composerView()
-	composer = lipgloss.PlaceHorizontal(w, lipgloss.Center, composer)
-
+	composer := lipgloss.PlaceHorizontal(w, lipgloss.Center, m.composerView())
 	statusLine := m.statusLine()
-	if m.err != nil {
+	if m.err != nil && !m.nativeMode {
 		statusLine = m.err.Error()
 	}
 	status := s.Faint.Width(w).Align(lipgloss.Center).Render(statusLine)
 	hint := s.Faint.Width(w).Align(lipgloss.Center).Render("enter send · ctrl+j newline · ctrl+p commands · ctrl+c quit")
-	blank := lipgloss.NewStyle().Width(w).Render("")
 
-	body := lipgloss.JoinVertical(lipgloss.Left, wordmark, blank, composer, blank, hint, blank, status)
-	if h <= 0 {
-		return body
+	composerBlock := lipgloss.JoinVertical(lipgloss.Left, composer, blank, hint, blank, status)
+	topPad := splashTopPad(h)
+	logoH := len(opcode42Glyph)
+	composerH := lipgloss.Height(composerBlock)
+	spacerH := h - topPad - logoH - composerH - splashBottomPad
+	if spacerH < 1 {
+		spacerH = 1
 	}
-	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, body)
+
+	parts := make([]string, 0, topPad+logoH+spacerH+composerH+splashBottomPad)
+	for i := 0; i < topPad; i++ {
+		parts = append(parts, blank)
+	}
+	parts = append(parts, logoRows...)
+	for i := 0; i < spacerH; i++ {
+		parts = append(parts, blank)
+	}
+	parts = append(parts, composer, blank, hint, blank, status)
+	for i := 0; i < splashBottomPad; i++ {
+		parts = append(parts, blank)
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
 // splashLogoOrigin returns the canvas (x0, y0) of the logo's top-left corner,
-// matching the centering math of splashContent so the per-cell paint lands
-// exactly where the string-based wordmark would have. Used by composeCanvas
-// to paint the logo via SetCell (plan 08e §B1).
+// matching splashContent so paintLogoOnCanvas lands on the reserved blank
+// logo rows (plan 08e §B1).
 //
-// Horizontal: the logo row is Width(w).Align(Center) on the 19-wide glyph, so
-// the glyph's left padding is (w - logoWidth) / 2 (integer floor; remainder on
-// the right — lipgloss align.go Center case).
-// Vertical: the body is Place'd with PlaceVertical Center, which pads
-// `gap - round(gap*0.5)` blank rows above (lipgloss position.go), where
-// gap = h - bodyHeight. The logo is the top 5 rows of the body, so its y0 is
-// the top padding. bodyHeight = 5 (logo) + 1 (blank) + composerH + 1 + 1 + 1
-// + 1 = 10 + composerH.
+// Horizontal: (w - logoWidth) / 2.
+// Vertical: splashTopPad — logo is top-aligned under the ~7vh pad, not centered.
 func (m Model) splashLogoOrigin() (int, int) {
 	w, h := m.width, m.height
 	x0 := (w - logoWidth) / 2
 	if x0 < 0 {
 		x0 = 0
 	}
-	composerH := lipgloss.Height(m.composerView())
-	bodyHeight := len(opcode42Glyph) + 1 + composerH + 1 + 1 + 1 + 1 // 10 + composerH
-	gap := h - bodyHeight
-	if gap < 0 {
-		gap = 0
-	}
-	y0 := gap - int(math.Round(float64(gap)*0.5))
-	if y0 < 0 {
-		y0 = 0
-	}
+	y0 := splashTopPad(h)
 	return x0, y0
 }
 
@@ -549,8 +552,8 @@ func (m Model) bodyContent() string {
 	switch {
 	case m.pendingPermission() != nil:
 		return m.permissionView()
-	case m.pendingQuestion() != nil:
-		return m.questionView()
+	case m.pendingNativeForm() != nil:
+		return m.nativeFormView()
 	case m.diff.open:
 		return m.diffView()
 	case m.modal != modalNone:
@@ -585,7 +588,6 @@ func (m Model) acPopupY() int {
 		h = lipgloss.Height(m.composerView())
 	}
 	for _, extra := range []string{
-		m.tasksDockView(m.leftColumnWidth()),
 		m.subagentFooterView(m.leftColumnWidth()),
 		m.ptyPaneView(m.leftColumnWidth()),
 	} {

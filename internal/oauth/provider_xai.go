@@ -103,13 +103,6 @@ func (p *xaiProvider) Authorize(_ context.Context, methodIndex int, _ map[string
 	}, hs, nil
 }
 
-// tokenResponse is the OAuth2 token endpoint JSON (xai.ts:99-106).
-type tokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
-}
-
 // exchange swaps the authorization code for tokens (xai.ts:165-186).
 func (p *xaiProvider) exchange(ctx context.Context, code string, pkce PKCE, redirectURI string) (Token, error) {
 	form := url.Values{
@@ -154,15 +147,7 @@ func (p *xaiProvider) Refresh(ctx context.Context, refreshToken string) (Token, 
 // response into a Token. expires is computed as now + expires_in (millis); 0
 // when the server omits expires_in (xai.ts best-effort expires handling).
 func (p *xaiProvider) postToken(ctx context.Context, form url.Values) (Token, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.tokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return Token{}, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	// xAI's auth server attributes requests by User-Agent (xai.ts authHeaders).
-	req.Header.Set("User-Agent", "opcode42")
-	resp, err := p.httpClient.Do(req)
+	resp, err := postTokenForm(ctx, p.httpClient, p.tokenURL, form)
 	if err != nil {
 		return Token{}, fmt.Errorf("xai token request: %w", err)
 	}
@@ -179,8 +164,8 @@ func (p *xaiProvider) postToken(ctx context.Context, form url.Values) (Token, er
 		return Token{}, fmt.Errorf("xai token response missing access_token")
 	}
 	var expires int64
-	if tr.ExpiresIn > 0 {
-		expires = time.Now().Add(time.Duration(tr.ExpiresIn) * time.Second).UnixMilli()
+	if tr.ExpiresIn != nil && *tr.ExpiresIn > 0 {
+		expires = time.Now().Add(time.Duration(*tr.ExpiresIn) * time.Second).UnixMilli()
 	}
 	return Token{Access: tr.AccessToken, Refresh: tr.RefreshToken, Expires: expires}, nil
 }

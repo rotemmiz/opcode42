@@ -9,7 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/rotemmiz/opcode42/internal/mdns"
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 // Connect-overlay messages (plan 08e §D2).
@@ -30,7 +30,7 @@ type (
 		first *mdns.DiscoveredService
 	}
 
-	// serverProbeMsg carries the result of a best-effort GET /global/health
+	// serverProbeMsg carries the result of a best-effort GET /api/info
 	// probe for one discovered daemon. The probe is async and best-effort — a
 	// slow/unreachable daemon reads as "unknown" (amber dot), never blocks
 	// selection, and is re-run only when the service (re)surfaces.
@@ -59,6 +59,7 @@ func (m Model) openConnectModal() Model {
 	m.modalSel = 0
 	m.modalListOff = 0
 	m.connectFieldFocus = false
+	m.connectError = ""
 	m.discoveredServers = nil
 	m.serverProbe = map[string]serverProbeState{}
 	// Pre-fill the URL field with the current/default URL.
@@ -124,23 +125,16 @@ func discoverNextCmd(ctx context.Context, out <-chan mdns.DiscoveredService) tea
 	}
 }
 
-// probeServerCmd issues a best-effort GET /global/health to one discovered
-// daemon and emits serverProbeMsg with the result. The probe uses a fresh
-// http.Client (no auth, no directory header) — reachability is the only
-// question; auth/directory are applied by the real connect path.
-func probeServerCmd(key, url string) tea.Cmd {
+// probeServerCmd checks whether a discovered daemon answers V2 discovery.
+// It uses a fresh, unauthenticated client and a short timeout.
+func (m Model) probeServerCmd(key, endpoint string) tea.Cmd {
 	return func() tea.Msg {
-		client := &http.Client{Timeout: probeTimeout}
-		req, err := http.NewRequest(http.MethodGet, url+"/global/health", nil)
+		client, err := openv2.New(endpoint, openv2.Options{HTTPClient: &http.Client{Timeout: probeTimeout}})
 		if err != nil {
-			return serverProbeMsg{key: key, reachable: false}
+			return serverProbeMsg{key: key}
 		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return serverProbeMsg{key: key, reachable: false}
-		}
-		_ = resp.Body.Close()
-		return serverProbeMsg{key: key, reachable: resp.StatusCode == http.StatusOK}
+		_, err = client.Info(m.ctx)
+		return serverProbeMsg{key: key, reachable: err == nil}
 	}
 }
 
@@ -160,58 +154,24 @@ func (m Model) closeConnectModal() (Model, tea.Cmd) {
 	return m, nil
 }
 
-// connectTo rebuilds the SDK client with the given URL, closes the connect
-// overlay, and re-issues the health + SSE bootstrap — the same path a CLI
-// --url connect takes. On success the URL is pinned to KV (server_url) so
-// subsequent runs skip the overlay (plan 08e §D3). The URL is trimmed before
-// dialing.
+// connectTo binds the selected URL and starts V2 bootstrap. Startup pins the
+// URL after it verifies the endpoint.
 func (m Model) connectTo(url string) (tea.Model, tea.Cmd) {
 	url = strings.TrimSpace(url)
 	if url == "" {
 		m.status = "no URL"
-		return m, nil
+		m.connectError = "Enter the daemon URL"
+		return m.rerenderFull(), nil
 	}
-	c, err := opcode42client.New(url, opcode42client.Options{
-		Directory: m.cfg.Directory, Username: m.cfg.Username, Password: m.cfg.Password,
-	})
+	if m.native != nil && m.cfg.URL == url && m.conn != ConnError {
+		m, _ = m.closeConnectModal()
+		return m.rerenderFull(), nil
+	}
+	next, cleanup, err := m.bindNativeURL(url)
 	if err != nil {
-		m.status = "connect failed: " + err.Error()
-		return m, nil
+		m.connectError = err.Error()
+		return m.rerenderFull(), nil
 	}
-	// Stop the browser, close the overlay, swap the client, persist the URL.
-	if m.discoverCancel != nil {
-		m.discoverCancel()
-	}
-	m.discoverCtx, m.discoverCancel = nil, nil
-	m.discoverOut = nil
-	m.client = c
-	m.cfg.URL = url
-	m.conn = Connecting
-	m.status = "connecting to " + url
-	m.modal, m.modalSel = modalNone, 0
-	m.connectFieldFocus = false
-	m.connectURLInput.Blur()
-	m.persistServerURL(url)
-	return m, tea.Batch(healthCmd(m.ctx, c), m.maybeKickAnim())
-}
-
-// applyServerURL rebinds the model to a different daemon URL without going
-// through the connect overlay. Used by Restore when a KV-pinned server_url
-// is present (plan 08e §D3): the TUI skips the picker and connects directly.
-func (m Model) applyServerURL(url string) Model {
-	url = strings.TrimSpace(url)
-	if url == "" {
-		return m
-	}
-	c, err := opcode42client.New(url, opcode42client.Options{
-		Directory: m.cfg.Directory, Username: m.cfg.Username, Password: m.cfg.Password,
-	})
-	if err != nil {
-		m.conn, m.err = ConnError, err
-		return m
-	}
-	m.client = c
-	m.cfg.URL = url
-	m.status = "connecting to " + url
-	return m
+	next, _ = next.closeConnectModal()
+	return next.rerenderFull(), tea.Batch(next.Init(), cleanup)
 }

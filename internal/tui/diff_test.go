@@ -1,19 +1,16 @@
 package tui
 
 import (
-	"context"
 	"errors"
-	"io"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
 	"charm.land/lipgloss/v2"
 
 	"github.com/rotemmiz/opcode42/internal/tui/theme"
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
 )
 
 // withDiff builds a model with an open, loaded diff reviewer (files pre-sorted
@@ -166,7 +163,7 @@ func TestDiffLoaded_DiscardsStaleGen(t *testing.T) {
 }
 
 func TestOpenDiff_RequiresSession(t *testing.T) {
-	m := New(Config{URL: "http://x"}) // no session
+	m := NewV2(Config{URL: "http://x"}) // no session
 	nm, cmd := m.openDiff()
 	if nm.diff.open || cmd != nil {
 		t.Fatal("openDiff with no session must not open or fetch")
@@ -198,13 +195,11 @@ func TestDiffView_Smoke(t *testing.T) {
 }
 
 func TestDiffOpen_ViaLeader(t *testing.T) {
-	m := withDiff()
-	m.diff = diffState{} // start closed
-	m.cfg.SessionID = "ses_1"
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_1"})
 	m, _ = step(t, m, key("ctrl+x"))
-	m, _ = step(t, m, key("d"))
-	if !m.diff.open || !m.diff.loading {
-		t.Fatalf("ctrl+x d should open + load the reviewer, open=%v loading=%v", m.diff.open, m.diff.loading)
+	m, cmd := step(t, m, key("d"))
+	if !m.diff.open || !m.diff.loading || cmd == nil {
+		t.Fatalf("ctrl+x d should open + load the reviewer, open=%v loading=%v request=%v", m.diff.open, m.diff.loading, cmd != nil)
 	}
 	if m.diff.source != sourceWorkingTree {
 		t.Fatalf("ctrl+x d should open on working tree, source=%v", m.diff.source)
@@ -563,52 +558,10 @@ func TestRenderGutter_VisibleWidth(t *testing.T) {
 
 // ─── E1: VCS working-tree diff source ───────────────────────────────────────
 
-// vcsDiffServer is a stand-in daemon serving /vcs/diff and /session/{id}/diff
-// with canned file lists, recording the paths hit (in order) for assertions.
-type vcsDiffServer struct {
-	srv   *httptest.Server
-	mu    sync.Mutex
-	paths []string
-}
-
-func newVCSDiffServer() *vcsDiffServer {
-	r := &vcsDiffServer{}
-	r.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		r.mu.Lock()
-		r.paths = append(r.paths, req.URL.Path)
-		r.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		switch req.URL.Path {
-		case "/vcs/diff":
-			_, _ = io.WriteString(w, `[{"file":"wt/a.go","patch":"@@ -1 +1 @@\n-x\n+y\n","additions":1,"deletions":1,"status":"modified"}]`)
-		case "/session/ses_1/diff":
-			_, _ = io.WriteString(w, `[{"file":"ses/b.go","patch":"@@ -1 +1 @@\n-old\n+new\n","additions":1,"deletions":1,"status":"modified"}]`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	return r
-}
-
-func (r *vcsDiffServer) hit(p string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, got := range r.paths {
-		if got == p {
-			return true
-		}
-	}
-	return false
-}
-
 // TestDiffCtrlS_TogglesSource presses ctrl+x then s inside the diff reviewer
 // and asserts the source flips session↔working-tree and a reload is issued.
 func TestDiffCtrlS_TogglesSource(t *testing.T) {
-	rs := newVCSDiffServer()
-	defer rs.srv.Close()
-
-	m := New(Config{URL: rs.srv.URL, SessionID: "ses_1"})
-	m.client, _ = opcode42client.New(rs.srv.URL, opcode42client.Options{HTTPClient: rs.srv.Client()})
+	m := NewV2(Config{URL: "http://x", SessionID: "ses_1"})
 	m.diff = diffState{open: true, source: sourceSession, showTree: false, folded: map[int]bool{}, files: []SnapshotFileDiff{{File: "ses/b.go"}}}
 
 	// ctrl+x sets the in-reviewer leader, does not toggle yet.
@@ -635,51 +588,42 @@ func TestDiffCtrlS_TogglesSource(t *testing.T) {
 	}
 }
 
-// TestLoadDiffCmd_WorkingTree fires loadDiffCmd with source=workingTree and
-// asserts the returned msg carries the /vcs/diff files (not the session diff).
-func TestLoadDiffCmd_WorkingTree(t *testing.T) {
-	rs := newVCSDiffServer()
-	defer rs.srv.Close()
-	c, _ := opcode42client.New(rs.srv.URL, opcode42client.Options{HTTPClient: rs.srv.Client()})
-
-	cmd := loadDiffCmd(context.Background(), c, "ses_1", "/repo", sourceWorkingTree, 1)
-	msg := cmd()
-	loaded, ok := msg.(diffLoadedMsg)
-	if !ok {
-		t.Fatalf("expected diffLoadedMsg, got %T", msg)
-	}
-	if loaded.err != nil {
-		t.Fatalf("load err: %v", loaded.err)
-	}
-	if len(loaded.files) != 1 || loaded.files[0].File != "wt/a.go" {
-		t.Fatalf("working-tree files wrong: %+v", loaded.files)
-	}
-	if !rs.hit("/vcs/diff") || rs.hit("/session/ses_1/diff") {
-		t.Fatalf("should hit /vcs/diff only, paths=%v", rs.paths)
-	}
-}
-
-// TestLoadDiffCmd_Session confirms the session source still hits
-// /session/{id}/diff (the pre-E1 path is unchanged).
-func TestLoadDiffCmd_Session(t *testing.T) {
-	rs := newVCSDiffServer()
-	defer rs.srv.Close()
-	c, _ := opcode42client.New(rs.srv.URL, opcode42client.Options{HTTPClient: rs.srv.Client()})
-
-	cmd := loadDiffCmd(context.Background(), c, "ses_1", "/repo", sourceSession, 1)
-	msg := cmd()
-	loaded, ok := msg.(diffLoadedMsg)
-	if !ok {
-		t.Fatalf("expected diffLoadedMsg, got %T", msg)
-	}
-	if loaded.err != nil {
-		t.Fatalf("load err: %v", loaded.err)
-	}
-	if len(loaded.files) != 1 || loaded.files[0].File != "ses/b.go" {
-		t.Fatalf("session files wrong: %+v", loaded.files)
-	}
-	if !rs.hit("/session/ses_1/diff") || rs.hit("/vcs/diff") {
-		t.Fatalf("should hit /session/ses_1/diff only, paths=%v", rs.paths)
+func TestRequestDiff(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source diffSource
+		from   string
+		uri    string
+		file   string
+	}{
+		{"working tree", sourceWorkingTree, "", "/api/vcs/diff?location%5Bdirectory%5D=%2Fsession%2Fdir&mode=working&untracked=files", "wt/a.go"},
+		{"session", sourceSession, "", "/api/session/ses_1/diff", "ses/b.go"},
+		{"session turn", sourceSession, "msg_checkpoint", "/api/session/ses_1/diff?from=msg_checkpoint", "ses/b.go"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.RequestURI() != tc.uri {
+					t.Errorf("request = %s %s, want GET %s", r.Method, r.URL.RequestURI(), tc.uri)
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"data":[{"file":%q,"patch":"@@ -1 +1 @@\n-old\n+new\n","additions":1,"deletions":1,"status":"modified"}]}`, tc.file)
+			}))
+			defer server.Close()
+			m := NewV2(Config{URL: server.URL, SessionID: "ses_1", Directory: "/fallback"})
+			defer m.Close()
+			m.store.sessions = []Session{{ID: "ses_1", Directory: "/session/dir"}}
+			m.diff = diffState{open: true, source: tc.source, turnID: tc.from}
+			m, cmd := m.reloadDiff()
+			if cmd == nil {
+				t.Fatal("reload did not issue a diff request")
+			}
+			m, _ = step(t, m, cmd())
+			if m.diff.err != nil || m.diff.loading || len(m.diff.files) != 1 || m.diff.files[0].File != tc.file {
+				t.Fatalf("loaded diff = %+v", m.diff)
+			}
+		})
 	}
 }
 

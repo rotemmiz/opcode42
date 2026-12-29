@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 
@@ -219,6 +220,40 @@ def pair_outcome(rows):
     return "neither_solved"
 
 
+def upper_event_rate(events, pairs):
+    """Invert a 2.5% Chernoff–Hoeffding lower tail for independent pairs."""
+    tail_log = -math.log(0.025) / pairs
+    observed = events / pairs
+    if events == 0:
+        return -math.expm1(-tail_log)
+    if events == pairs:
+        return 1.0
+
+    lower, upper = observed, 1.0
+    for _ in range(53):
+        trial = (lower + upper) / 2
+        if trial in (lower, upper):
+            break
+        divergence = (observed * math.log(observed / trial)
+                      + (1 - observed) * (math.log1p(-observed) - math.log1p(-trial)))
+        if divergence > tail_log:
+            upper = trial
+        else:
+            lower = trial
+    return upper
+
+
+def held_out_success_difference(outcomes):
+    pairs = sum(outcomes.values())
+    wins, losses = outcomes["candidate_only"], outcomes["stock_only"]
+    # Bound the win rate from below and the loss rate from above. The union
+    # bound gives at least 95% coverage even though wins and losses are related.
+    win_lower = 1 - upper_event_rate(pairs - wins, pairs)
+    loss_upper = upper_event_rate(losses, pairs)
+    return {"candidate_minus_stock": (wins - losses) / pairs,
+            "lower_bound": win_lower - loss_upper, "confidence": 0.95}
+
+
 def generate_report(dataset):
     paired = paired_attempts(dataset)
     groups = defaultdict(list)
@@ -241,7 +276,7 @@ def generate_report(dataset):
             groups[target, None].append(attempt)
             effects.add(attempt.record["side_effects"])
 
-    return {
+    report = {
         **{key: dataset[key] for key in ("schema_version", "mode", "variant", "model_snapshot")},
         "targets": {target: {key: dataset["targets"][target][key] for key in ("version", "binary_sha256")}
                     for target in TARGETS},
@@ -251,6 +286,10 @@ def generate_report(dataset):
         "pairs": evidence,
         "groups": [summarize_group(attempts, target, task) for (target, task), attempts in groups.items()],
     }
+    if dataset["mode"] == "real-model" and dataset["variant"] == "held-out":
+        clean = report["side_effects_clear"] is True and outcomes["infrastructure"] == 0
+        report["held_out_success_difference"] = held_out_success_difference(outcomes) if clean else None
+    return report
 
 
 def unique_object(pairs):

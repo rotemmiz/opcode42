@@ -273,7 +273,6 @@ type legacyV2ToolState struct {
 // Keep input and metadata numbers intact during the conversion of tool state.
 type legacyToolState struct {
 	Status   string          `json:"status"`
-	Raw      string          `json:"raw"`
 	Input    json.RawMessage `json:"input"`
 	Output   *string         `json:"output"`
 	Error    *string         `json:"error"`
@@ -301,6 +300,12 @@ func projectLegacyTool(part *message.ToolPart, created int64, hasCreated bool) (
 		Type: "tool", ID: part.CallID, Name: part.Tool, State: state,
 		Time: legacyV2Time{Created: created, Ran: legacy.Time.Start, Completed: legacy.Time.End},
 	}
+	if legacy.Status == message.ToolPending || legacy.Status == message.ToolRunning {
+		result.Time = legacyV2Time{Created: created}
+		if legacy.Time.Start != nil {
+			result.Time.Created = *legacy.Time.Start
+		}
+	}
 	// The native tool event's executed flag reflects provider execution:
 	// the stock local shell tool reports false even after its result.
 	if providerExecuted, ok := part.Metadata["providerExecuted"].(bool); ok {
@@ -310,9 +315,6 @@ func projectLegacyTool(part *message.ToolPart, created int64, hasCreated bool) (
 }
 
 func projectLegacyToolState(legacy legacyToolState) (legacyV2ToolState, error) {
-	if legacy.Status == message.ToolPending {
-		return legacyV2ToolState{Status: "streaming", Input: legacy.Raw}, nil
-	}
 	state := legacyV2ToolState{Status: legacy.Status, Metadata: legacy.Metadata}
 	input := legacy.Input
 	if len(input) == 0 || string(input) == "null" {
@@ -330,10 +332,11 @@ func projectLegacyToolState(legacy legacyToolState) (legacyV2ToolState, error) {
 	}
 
 	switch legacy.Status {
-	case message.ToolRunning:
-		if len(state.Metadata) == 0 {
-			state.Metadata = json.RawMessage(`{}`)
-		}
+	case message.ToolPending, message.ToolRunning:
+		// Like the released migrator, settle tool work on projection. The
+		// old process, including pending questions, cannot finish in V2.
+		state.Status = "error"
+		state.Error = &legacyV2Error{Type: "tool.interrupted", Message: "Tool execution was interrupted before V2 migration"}
 	case message.ToolCompleted:
 		state.Content = projectLegacyToolContent(legacy)
 		if len(state.Content) == 0 {

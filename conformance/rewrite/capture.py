@@ -53,8 +53,9 @@ def install_binary(archive, metadata, directory):
     return binary
 
 
-def probe(port, method, path, user, body=None, stream=False, *, host="127.0.0.1", password=PASSWORD, extra_headers=None):
-    conn = http.client.HTTPConnection(host, port, timeout=8)
+def probe(port, method, path, user, body=None, stream=False, *, host="127.0.0.1", password=PASSWORD, extra_headers=None,
+          timeout=8):
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
     headers = {"Accept": "text/event-stream" if stream else "application/json"}
     if user is not None:
         credentials = base64.b64encode(f"{user}:{password}".encode()).decode()

@@ -188,12 +188,13 @@ def seed_alternate_project(port, workspace, env):
     return {"project": project, "session": session}
 
 
-def start_read_fixture(stack, binary, config, state, output, fixture):
+def start_read_fixture(stack, binary, config, state, output, fixture, *, model_config=None):
     roles = {}
     ports = []
     for role in ("primary", "secondary"):
         port, workspace, env = stack.enter_context(server(
             binary, config, state / role, output / f"{role}-backend.log", f"{role}-project",
+            model_config=model_config if role == "primary" else None,
         ))
         roles[role] = seed(port, workspace, primary=(role == "primary"))
         if role == "primary":
@@ -256,7 +257,7 @@ def seed_catalog_session(port, workspace):
 
 
 def start_push_fixture(stack, binary, config, state, output, fixture):
-    capture = ROOT / "fixtures" / "android-push-v2.4.5.json"
+    capture = Path(os.environ.get("ANDROID_E2E_PUSH_CAPTURE") or ROOT / "fixtures" / "android-push-v2.4.5.json")
     relay = json.loads(capture.read_text())["relay"]
     session_id = relay["notification"]["decrypted"]["sessionID"]
     endpoints = {}
@@ -304,6 +305,8 @@ def start_stream_fixture(stack, binary, config, state, output, fixture, *, profi
     ))
     if catalog:
         configure_catalog(model)
+    if image_sha256 is not None:
+        model["experimental"] = {"media_blob": True}
     port, workspace, _ = stack.enter_context(server(
         binary, config, state / profile, output / f"{profile}-backend.log", f"{profile}-project", model_config=model,
     ))
@@ -521,7 +524,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument(
         "--profile",
-        choices=("read", "stream", "catalog", "decisions", "workspace", "push", "media",
+        choices=("read", "release", "stream", "catalog", "decisions", "workspace", "push", "media",
                  "events", "events-tool", "media-active-fold", "lan", "firebase"),
         default="read",
     )
@@ -554,8 +557,13 @@ def main():
             from v2_workspace_fixture import start_workspace_fixture, verify_workspace_fixture
 
             primary, secondary = start_workspace_fixture(stack, server, binary, config, state, output, fixture)
-        elif args.profile == "read":
-            primary, secondary = start_read_fixture(stack, binary, config, state, output, fixture)
+        elif args.profile in {"read", "release"}:
+            model = None
+            if args.profile == "release":
+                from v2_scripted_model import scripted_model
+
+                model = stack.enter_context(scripted_model(state / "provider", output / "provider.log"))
+            primary, secondary = start_read_fixture(stack, binary, config, state, output, fixture, model_config=model)
         elif args.profile == "decisions":
             primary, secondary = start_decisions_fixture(stack, binary, config, state, output, fixture)
         elif args.profile == "push":

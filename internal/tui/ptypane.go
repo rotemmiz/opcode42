@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"strconv"
 	"strings"
 
@@ -10,7 +9,7 @@ import (
 	"github.com/hinshun/vt10x"
 
 	"github.com/rotemmiz/opcode42/internal/tui/theme"
-	opcode42client "github.com/rotemmiz/opcode42/sdk/go"
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 // PTY pane (plan 08b §2). An embedded terminal inside the TUI: a vt10x virtual
@@ -34,70 +33,21 @@ type ptyState struct {
 	focused    bool // keystrokes go to the shell
 	connecting bool
 	err        error
-	id         string // pty id (POST /pty)
-	conn       *opcode42client.PTYConn
+	id         string
 	term       vt10x.Terminal // the virtual screen (shared pointer across Model copies)
 	cols, rows int
 	gen        int // monotonic open generation; stamps async msgs so stale ones drop
+	resizing   bool
+	nativeConn *openv2.PTYConn
+	directory  string
+	cursor     int64
+	exitCode   *int
+	writes     [][]byte
+	writing    bool
+	persistent persistentPTYPane
 }
 
-// PTY lifecycle messages. gen identifies the pane open they belong to, so a
-// frame or close from a previous (closed) connection is ignored after reopen.
-type (
-	ptyConnectedMsg struct {
-		gen  int
-		id   string
-		conn *opcode42client.PTYConn
-		err  error
-	}
-	ptyOutputMsg struct {
-		gen  int
-		data []byte
-	}
-	ptyClosedMsg struct {
-		gen int
-		err error
-	}
-)
-
-// openPTYCmd creates a pseudo-terminal in the session directory and dials its
-// WebSocket (replaying from the start so the grid reflects full state).
-func openPTYCmd(ctx context.Context, c *opcode42client.Opcode42Client, cwd string, cols, rows, gen int) tea.Cmd {
-	return func() tea.Msg {
-		info, err := c.CreatePTY(ctx, opcode42client.PTYCreate{Cwd: cwd})
-		if err != nil {
-			return ptyConnectedMsg{gen: gen, err: err}
-		}
-		_ = c.ResizePTY(ctx, info.ID, cols, rows) // best-effort initial size
-		conn, err := c.ConnectPTY(ctx, info.ID, 0)
-		return ptyConnectedMsg{gen: gen, id: info.ID, conn: conn, err: err}
-	}
-}
-
-// ptyReadCmd waits for the next output chunk (re-issued after each, like the SSE
-// listen loop). When the stream closes it surfaces the terminal error.
-func ptyReadCmd(conn *opcode42client.PTYConn, gen int) tea.Cmd {
-	return func() tea.Msg {
-		b, ok := <-conn.Output()
-		if !ok {
-			var err error
-			select {
-			case err = <-conn.Err():
-			default:
-			}
-			return ptyClosedMsg{gen: gen, err: err}
-		}
-		return ptyOutputMsg{gen: gen, data: b}
-	}
-}
-
-// resizePTYCmd pushes a new size to the daemon (PUT /pty/{id}).
-func resizePTYCmd(ctx context.Context, c *opcode42client.Opcode42Client, id string, cols, rows int) tea.Cmd {
-	return func() tea.Msg {
-		_ = c.ResizePTY(ctx, id, cols, rows)
-		return nil
-	}
-}
+type ptyResizedMsg struct{ gen int }
 
 // ptyGridSize computes the terminal grid for the current layout (the gutter-
 // reduced left column width — plan 18 §B1: the PTY pane renders at innerW via
@@ -118,10 +68,18 @@ func (m Model) ptyGridSize() (cols, rows int) {
 // focusOrOpenPTY (leader `) opens the terminal pane focused on first use, or
 // re-focuses an already-open pane. Closing is from the terminal side (ctrl+]).
 func (m Model) focusOrOpenPTY() (tea.Model, tea.Cmd) {
+	if m.pty.persistent.owner != "" {
+		m.closePTY()
+	}
 	if m.pty.open {
 		m.pty.focused = true
 		return m, nil
 	}
+	m.beginPTYPane()
+	return m, m.openNativePTY(m.promptDirectory(), m.pty.cols, m.pty.rows, m.ptyGen)
+}
+
+func (m *Model) beginPTYPane() {
 	cols, rows := m.ptyGridSize()
 	m.ptyGen++ // a fresh generation; output from any prior pane is now stale
 	m.pty = ptyState{
@@ -133,33 +91,72 @@ func (m Model) focusOrOpenPTY() (tea.Model, tea.Cmd) {
 		rows:       rows,
 		gen:        m.ptyGen,
 	}
-	return m, openPTYCmd(m.ctx, m.client, m.cfg.Directory, cols, rows, m.ptyGen)
 }
 
-// resizePTY reflows the terminal grid to the current layout, returning a cmd to
-// push the new size to the daemon (nil when the pane is closed or unchanged).
-func (m *Model) resizePTY() tea.Cmd {
+// applyPTYGridSize reflows the local vt10x grid to the current layout.
+// Returns true when a connected pane still needs a daemon PUT (callers
+// coalesce that separately so resize storms don't spam PUT /pty/{id}).
+func (m *Model) applyPTYGridSize() bool {
 	if !m.pty.open || m.pty.term == nil {
-		return nil
+		return false
 	}
 	cols, rows := m.ptyGridSize()
 	if cols == m.pty.cols && rows == m.pty.rows {
-		return nil
+		return false
 	}
 	m.pty.cols, m.pty.rows = cols, rows
-	m.pty.term.Resize(cols, rows)
-	if m.pty.id == "" {
-		return nil // not connected yet; the initial create already sent this size
+	if m.pty.persistent.owner == "" {
+		m.pty.term.Resize(cols, rows)
 	}
-	return resizePTYCmd(m.ctx, m.client, m.pty.id, cols, rows)
+	return m.pty.id != ""
+}
+
+// flushPTYResize serializes PUTs so a slow request cannot overwrite a newer size.
+func (m *Model) flushPTYResize() tea.Cmd {
+	if m.pty.persistent.owner != "" {
+		return m.flushPersistentPTYResize()
+	}
+	if !m.pendingPTYRemote || m.resizePending || m.pty.resizing || !m.pty.open || m.pty.id == "" || m.native == nil {
+		return nil
+	}
+	m.pendingPTYRemote = false
+	m.pty.resizing = true
+	ctx, client, directory := m.ctx, m.native, m.pty.directory
+	id, cols, rows, gen := m.pty.id, m.pty.cols, m.pty.rows, m.pty.gen
+	return func() tea.Msg {
+		_, _ = client.ResizePTY(ctx, directory, id, openv2.PTYSize{Rows: rows, Cols: cols})
+		return ptyResizedMsg{gen: gen}
+	}
 }
 
 // closePTY tears down the connection and clears the pane.
-func (m *Model) closePTY() {
-	if m.pty.conn != nil {
-		m.pty.conn.Close()
+func (m *Model) closePTY() tea.Cmd {
+	if m.pty.persistent.owner != "" {
+		m.rememberPersistentPTY()
+		if conn := m.pty.persistent.conn; conn != nil {
+			_ = conn.Close()
+		}
+		m.pty = ptyState{}
+		m.pendingPTYRemote = false
+		return nil
+	}
+	cleanup := nativePTYDeleteCmd(m.native, m.pty.directory, m.pty.id)
+	if m.pty.nativeConn != nil {
+		_ = m.pty.nativeConn.Close()
 	}
 	m.pty = ptyState{}
+	m.pendingPTYRemote = false
+	return cleanup
+}
+
+// Close tears down terminal resources after the Bubble Tea loop returns.
+func (m Model) Close() {
+	if cleanup := m.closePTY(); cleanup != nil {
+		cleanup()
+	}
+	if m.cancel != nil {
+		m.cancel()
+	}
 }
 
 // handlePTYKey forwards a keystroke to the shell while the pane is focused.
@@ -169,17 +166,23 @@ func (m Model) handlePTYKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if msg.String() == "ctrl+]" {
 		m.pty.focused = false
 		m.status = "terminal unfocused — ctrl+x ` to refocus"
+		if m.pty.persistent.owner != "" {
+			m.status = "Terminal unfocused · Ctrl+] to detach"
+		}
 		// Plan 20: status changed → re-render footer.
 		m = m.rerenderChrome()
 		return m, nil
 	}
-	if m.pty.conn == nil {
+	if m.pty.persistent.owner != "" {
+		command := m.queuePersistentPTYInput(keyToBytes(msg))
+		return m, command
+	}
+	if m.pty.nativeConn == nil {
 		return m, nil // still connecting; drop input
 	}
-	if b := keyToBytes(msg); len(b) > 0 {
-		conn := m.pty.conn
-		ctx := m.ctx
-		return m, func() tea.Msg { _ = conn.Write(ctx, b); return nil }
+	if input := keyToBytes(msg); len(input) > 0 {
+		command := m.queueNativePTYInput(input)
+		return m, command
 	}
 	return m, nil
 }
@@ -239,10 +242,16 @@ func (m Model) ptyPaneView(width int) string {
 	}
 	s := m.styles
 	title := "terminal"
+	if m.pty.persistent.owner != "" {
+		return m.persistentPTYPaneView(width)
+	}
 	if m.pty.focused {
 		title += " ⌨"
 	} else {
 		title += " (ctrl+x ` to focus)"
+	}
+	if m.pty.exitCode != nil {
+		title += " · shell exited " + strconv.Itoa(*m.pty.exitCode)
 	}
 	bar := lipgloss.NewStyle().Foreground(s.P.Purple).Render("▌ " + title)
 	if m.pty.connecting {
@@ -316,9 +325,17 @@ func (m Model) renderGrid(width int) string {
 	}
 	cur := t.Cursor()
 	curVis := t.CursorVisible() && m.pty.focused
+	if p := m.pty.persistent; p.owner != "" {
+		curVis = curVis && p.conn != nil && p.conn.ControlsTerminal()
+	}
+	firstRow := 0
+	if m.pty.persistent.owner != "" && rows > m.pty.rows {
+		firstRow = max(0, cur.Y-m.pty.rows+1)
+		rows = firstRow + m.pty.rows
+	}
 
 	var b strings.Builder
-	for y := 0; y < rows; y++ {
+	for y := firstRow; y < rows; y++ {
 		var run strings.Builder
 		var runAttrs cellAttrs
 		flush := func() {

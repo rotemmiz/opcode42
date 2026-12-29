@@ -23,7 +23,7 @@ type scriptedModelCall struct {
 	ToolResults    int    `json:"tool_results"`
 }
 
-func scriptedTurnConfig(w scriptedTurnWorkload, baseURL string) ([]byte, error) {
+func scriptedTurnConfig(w scriptedTurnWorkload, baseURL string) map[string]any {
 	model := map[string]any{
 		"name": "Scripted", "capabilities": map[string]any{"tools": true, "input": []string{"text"}, "output": []string{"text"}},
 		"limit": map[string]int{"context": 32768, "output": 4096},
@@ -33,10 +33,10 @@ func scriptedTurnConfig(w scriptedTurnWorkload, baseURL string) ([]byte, error) 
 		"settings": map[string]string{"baseURL": baseURL, "apiKey": "loopback-fixture"},
 		"models":   map[string]any{w.Script.Model: model},
 	}
-	return json.Marshal(map[string]any{
+	return map[string]any{
 		"model":     w.ProviderID + "/" + w.Script.Model,
 		"providers": map[string]any{w.ProviderID: provider},
-	})
+	}
 }
 
 func buildScriptedTurnModel(w scriptedTurnWorkload, project string) (*scripted.Model, error) {

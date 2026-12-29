@@ -1,8 +1,6 @@
-// Package theme is the Opcode42 TUI's color system, lifted verbatim from the
-// design handoff's tokens (design/tui/styles.css :root). It exposes a Palette of
-// truecolor values and the canonical Lipgloss styles the design defines
-// (selection bar, mode chip, semantic text). Lipgloss degrades truecolor to the
-// terminal's best available palette automatically.
+// Package theme defines the Opcode42 TUI's truecolor palette and shared styles
+// for selection, mode indicators, and semantic text. Lip Gloss adapts the colors
+// to the terminal's available palette.
 package theme
 
 import (
@@ -237,18 +235,15 @@ type SyntaxPalette struct {
 // Accent is the UI accent color (the design aliases --accent to --blue).
 func (p Palette) Accent() Color { return p.Blue }
 
-// Default returns the design's charcoal (opcode42-dark) palette.
+// Default returns the Opcode42 dark palette.
 //
 // Sub-struct derivation rationale (plan 08c §1a):
 //
 // Diff:
 //   - Added/Removed/Context/HunkHeader use semantic Green, Red, Cyan directly as
 //     fg since those are the design's established diff foregrounds.
-//   - HighlightAdded/Removed are brighter versions: #b8db87 (lighter green) and
-//     #e26a75 (lighter red) — same values as opencode's dark diff highlights so
-//     intra-line spans pop over AddedBg.
-//   - AddedBg/RemovedBg are deep tinted darks (#1f2e24 / #2e1f23) that read as
-//     subtle green/red wash on the near-black Bg without blowing out the fg text.
+//   - HighlightAdded/Removed distinguish changed spans from their row backgrounds.
+//   - AddedBg/RemovedBg tint the patch panes while keeping syntax and gutters legible.
 //   - ContextBg matches BgPanel so unmodified lines feel like a panel surface.
 //   - LineNumber is FgFaint — same treatment as gutter line numbers everywhere.
 //   - AddedLineNumberBg/RemovedLineNumberBg are slightly darker than AddedBg/RemovedBg.
@@ -266,26 +261,26 @@ func (p Palette) Accent() Color { return p.Blue }
 //     Type=Yellow (type annotations), Operator=Cyan, Punctuation=Fg.
 func Default() Palette {
 	p := Palette{
-		Bg: "#15171a", BgPanel: "#1c1f23", BgElev: "#20242a", BgSel: "#262b31",
-		Border: "#2c3137", BorderSoft: "#23272c", BorderActive: "#585f67",
-		Fg: "#d6dade", FgDim: "#8b929a", FgFaint: "#585f67", FgGhost: "#3a4047",
-		Blue: "#6fa8dc", Green: "#8cc265", Red: "#e0606e", Amber: "#d99a4e",
-		Purple: "#b08cd4", Cyan: "#5fb3c4", Yellow: "#d6c370",
-		SelBg: "#d99a4e", SelFg: "#1a1207",
+		Bg: "#121720", BgPanel: "#1a2230", BgElev: "#222c3e", BgSel: "#293950",
+		Border: "#3b4b65", BorderSoft: "#303e53", BorderActive: "#6688ae",
+		Fg: "#e4eef8", FgDim: "#a6b8d3", FgFaint: "#899cb8", FgGhost: "#8295b1",
+		Blue: "#83baff", Green: "#a8e07b", Red: "#ff818f", Amber: "#ffc165",
+		Purple: "#c9a0ff", Cyan: "#6fdcec", Yellow: "#f3db7a",
+		SelBg: "#f4b75b", SelFg: "#201606",
 	}
 	p.Diff = DiffPalette{
 		Added:               p.Green,
 		Removed:             p.Red,
 		Context:             p.Cyan,
 		HunkHeader:          p.Cyan,
-		HighlightAdded:      "#b8db87",
-		HighlightRemoved:    "#e26a75",
-		AddedBg:             "#1f2e24",
-		RemovedBg:           "#2e1f23",
+		HighlightAdded:      "#c8f694",
+		HighlightRemoved:    "#ff9eab",
+		AddedBg:             "#193a37",
+		RemovedBg:           "#442130",
 		ContextBg:           p.BgPanel,
 		LineNumber:          p.FgFaint,
-		AddedLineNumberBg:   "#182620",
-		RemovedLineNumberBg: "#271a1f",
+		AddedLineNumberBg:   "#16322f",
+		RemovedLineNumberBg: "#391b28",
 	}
 	p.Markdown = MarkdownPalette{
 		Text:            p.Fg,

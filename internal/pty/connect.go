@@ -23,6 +23,10 @@ func (m *Manager) Connect(ptyID string, cursor int) ([]Frame, *Conn, error) {
 
 func (s *session) connect(cursor int) ([]Frame, *Conn, error) {
 	s.mu.Lock()
+	if s.info.Status == "exited" {
+		s.mu.Unlock()
+		return nil, nil, ErrExited
+	}
 	start, end := s.bufCur, s.cursor
 
 	from := 0

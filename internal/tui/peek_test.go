@@ -3,6 +3,8 @@ package tui
 import (
 	"image"
 	"image/color"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -85,14 +87,30 @@ func TestPeek_LeaderChord(t *testing.T) {
 	}
 }
 
-func TestPeek_ApplyLoadedText(t *testing.T) {
-	m := New(Config{URL: "http://x"})
-	m, _ = m.openPeekPath("foo.go", 0)
-	m = m.applyPeekLoaded(peekLoadedMsg{
-		path: "foo.go",
-		wire: fileContentWire{Type: "text", Content: "hello\nworld"},
-	})
-	if m.peek.kind != peekText || !strings.Contains(m.peek.text, "hello") {
+func TestPeek_ReadsScopedText(t *testing.T) {
+	const directory = "/workspace/project"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/fs/read/foo.go" {
+			t.Errorf("unexpected file read: %s %s", r.Method, r.URL.Path)
+		}
+		if got := r.URL.Query().Get("location[directory]"); got != directory {
+			t.Errorf("file read location = %q, want %q", got, directory)
+		}
+		if got := r.Header.Get("Range"); got != "bytes=0-32768" {
+			t.Errorf("file read range = %q", got)
+		}
+		_, _ = w.Write([]byte("hello\nworld"))
+	}))
+	defer server.Close()
+	m := NewV2(Config{URL: server.URL, Directory: directory})
+	t.Cleanup(m.Close)
+	m.serverVersion = "2.4.5"
+	m, cmd := m.openPeekPath(directory+"/foo.go", 0)
+	if m.peek.kind != peekLoading || cmd == nil {
+		t.Fatal("opening a path should fetch a preview")
+	}
+	m, _ = step(t, m, cmd())
+	if m.peek.kind != peekText || m.peek.text != "hello\nworld" {
 		t.Fatalf("got kind=%v text=%q", m.peek.kind, m.peek.text)
 	}
 }

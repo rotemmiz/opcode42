@@ -73,24 +73,26 @@ class SignedReleaseV2Probe {
 
     private fun click(label: String) = click(text(label))
 
-    private fun openRail() {
-        val open = resource("session-archive-toggle").enabled(true)
-        val menu = description("Navigation menu").enabled(true)
+    private fun revealWithTap(visible: BySelector, control: BySelector) {
         val deadline = SystemClock.uptimeMillis() + 12_000
-        // An in-flight drawer animation can hide both controls until it settles.
         do {
-            if (findFresh(open, 0) != null) return
-            val opener = findFresh(menu, 0) ?: continue
+            if (findFresh(visible, 0) != null) return
+            val target = findFresh(control, 0) ?: continue
             try {
-                opener.click()
+                target.click()
             } catch (_: StaleObjectException) {
                 continue
             }
-            find(open)
-            return
+            // A tap can land during a layout transition. Wait for the opened control before retrying.
+            if (findFresh(visible, 750) != null) return
         } while (SystemClock.uptimeMillis() < deadline)
-        error("The signed release did not show the sessions rail or its navigation control")
+        error("The signed release did not reveal $visible using $control")
     }
+
+    private fun openRail() = revealWithTap(
+        resource("session-archive-toggle").enabled(true),
+        description("Navigation menu").enabled(true),
+    )
 
     private fun reveal(selector: BySelector, list: String, heading: Direction): UiObject2 {
         repeat(12) {
@@ -101,15 +103,16 @@ class SignedReleaseV2Probe {
     }
 
     @Test
-    fun signedReleaseConnectsAndPagesHistory() {
+    fun signedReleaseConnectsPagesAndPrompts() {
         val (url, password) = releaseCredentials()
+        val native = NativeV2(url, password)
         connectRelease(url, password)
         verifyServerBuild(url)
 
         if (args.getString("verifyPushDisabled") == "true") {
             selectSettingsSection("Notifications")
             revealSettings(text("The notification relay and Firebase are unavailable."))
-            check(NativeV2(url, password).devices().length() == 0) {
+            check(native.devices().length() == 0) {
                 "The optional Firebase build registered a native device."
             }
             report("Signed release verified unavailable Firebase notification settings")
@@ -124,13 +127,42 @@ class SignedReleaseV2Probe {
         find(text("primary-project"))
         find(text("Primary V2 session 20"))
         reveal(text("Load more sessions"), "session-list", Direction.DOWN).click()
-        reveal(resource("session-row:ses_android_v2_read"), "session-list", Direction.DOWN).click()
+        val sessionId = "ses_android_v2_read"
+        reveal(resource("session-row:$sessionId"), "session-list", Direction.DOWN).click()
         find(resource("chat-title").text("Primary V2 transcript"))
         find(text("Primary transcript line 22"))
         reveal(text("Load older messages"), "chat-transcript", Direction.UP).click()
         reveal(text("Primary transcript line 01"), "chat-transcript", Direction.UP)
 
         report("Signed release authenticated and paginated its V2 session and history")
+
+        val prompt = "Signed release V2 prompt"
+        val reply = "scripted turn complete"
+        find(resource("chat-prompt").enabled(true)).text = prompt
+        find(resource("chat-prompt").text(prompt))
+        click(description("Send").clickable(true).enabled(true))
+        val session = "/api/session/$sessionId"
+        awaitEvidence("The signed release prompt did not complete.", 12_000) {
+            native.get(session).getJSONObject("data").optString("outcome") == "succeeded"
+        }
+        val history = native.get("$session/message?limit=3&order=desc").getJSONArray("data")
+        val messages = List(history.length(), history::getJSONObject)
+        val user = messages.single { it.getString("type") == "user" }
+        val content = messages.single { it.getString("type") == "assistant" }.getJSONArray("content")
+        val response = List(content.length(), content::getJSONObject)
+            .filter { it.getString("type") == "text" }.joinToString("") { it.getString("text") }
+        check(user.getString("text") == prompt && response == reply) { "The signed release turn did not survive in history." }
+        reveal(text(reply), "chat-transcript", Direction.DOWN)
+        report("Signed release submitted a V2 prompt and verified the stored reply")
+
+        device.executeShellCommand("am force-stop $RELEASE_PACKAGE")
+        launchRelease()
+        find(resource("chat-title").text("New session"))
+        openRail()
+        find(resource("session-search")).text = "Primary V2 transcript"
+        revealWithTap(resource("chat-title").text("Primary V2 transcript"), resource("session-row:$sessionId").enabled(true))
+        reveal(text(reply), "chat-transcript", Direction.DOWN)
+        report("Signed release reopened the reply using the saved server after relaunch")
     }
 
     @Test
@@ -229,7 +261,7 @@ class SignedReleaseV2Probe {
         launchRelease()
         find(text("Connect to server"))
         find(resource("server-url")).text = url
-        click("Show advanced")
+        revealWithTap(resource("server-password"), text("Show advanced"))
         find(resource("server-password")).text = password
         click("Connect")
         find(resource("chat-title").text("New session"))
@@ -239,7 +271,8 @@ class SignedReleaseV2Probe {
         openRail()
         click(description("Settings"))
         selectSettingsSection("Servers")
-        find(text("V2 · 2.4.5"))
+        val serverVersion = args.getString("serverVersion") ?: "2.4.5"
+        find(text("V2 · $serverVersion"))
         saveBuildEvidence(url)
     }
 

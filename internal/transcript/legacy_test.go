@@ -74,10 +74,12 @@ func TestProjectLegacyAssistant(t *testing.T) {
 		"error":{"type":"APIError","message":"try again","status":429,"response":{"body":"upstream"},"retryAfterMs":0},
 		"content":[
 			{"type":"reasoning","text":"Looking","time":{"created":101,"completed":102}},
-			{"type":"tool","id":"call_1","name":"bash","time":{"created":105},"state":{"status":"streaming","input":"{\"cmd\":"}},
+			{"type":"tool","id":"call_1","name":"bash","time":{"created":105},"state":{"status":"error","input":{},
+				"error":{"type":"tool.interrupted","message":"Tool execution was interrupted before V2 migration"}}},
 			{"type":"text","text":"I found it"},
-			{"type":"tool","id":"call_2","name":"running","time":{"created":106,"ran":110},
-				"state":{"status":"running","input":{"large":9007199254740993},"metadata":{}}},
+			{"type":"tool","id":"call_2","name":"running","time":{"created":110},
+				"state":{"status":"error","input":{"large":9007199254740993},
+					"error":{"type":"tool.interrupted","message":"Tool execution was interrupted before V2 migration"}}},
 			{"type":"tool","id":"call_3","name":"successful","executed":true,"time":{"created":107,"ran":111,"completed":123},
 				"state":{"status":"completed","input":{"cmd":"go"},"metadata":{"exit":0},"content":[
 					{"type":"text","text":"stdout\n"},

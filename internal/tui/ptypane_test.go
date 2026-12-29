@@ -7,6 +7,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/hinshun/vt10x"
+
+	openv2 "github.com/rotemmiz/opcode42/sdk/go/v2"
 )
 
 var ansiRe = regexp.MustCompile("\x1b\\[[0-9;]*m")
@@ -15,7 +17,7 @@ func stripANSI(s string) string { return ansiRe.ReplaceAllString(s, "") }
 
 // withPTY builds a model with an open (unfocused, unconnected) terminal pane.
 func withPTY() Model {
-	m := New(Config{URL: "http://x", Directory: "/tmp"})
+	m := NewV2(Config{URL: "http://x", Directory: "/tmp"})
 	m.screen = ScreenSession
 	m.width, m.height = 80, 24
 	cols, rows := m.ptyGridSize()
@@ -147,17 +149,20 @@ func TestRenderGrid_DecodesReverse(t *testing.T) {
 
 func TestPTYOutput_FeedsGrid(t *testing.T) {
 	m := withPTY()
-	m, cmd := step(t, m, ptyOutputMsg{data: []byte("echo hi")})
+	conn := &openv2.PTYConn{}
+	m.pty.nativeConn = conn
+	updated, cmd := m.Update(nativePTYFrameMsg{conn: conn, frame: openv2.PTYFrame{Text: []byte("echo hi")}})
+	m = updated.(Model)
 	if !strings.Contains(stripANSI(m.renderGrid(m.pty.cols)), "echo hi") {
-		t.Fatal("ptyOutputMsg should write into the terminal grid")
+		t.Fatal("terminal output should reach the grid")
 	}
-	if cmd != nil {
-		t.Fatal("without a live conn the pump should not re-issue")
+	if cmd == nil {
+		t.Fatal("a connected pane should keep reading")
 	}
 }
 
 func TestPTY_FocusOpenCloseCycle(t *testing.T) {
-	m := New(Config{URL: "http://x", Directory: "/tmp"})
+	m := NewV2(Config{URL: "http://x", Directory: "/tmp"})
 	m.screen, m.width, m.height = ScreenSession, 80, 24
 
 	// Leader ` opens + focuses + dials.
@@ -212,21 +217,22 @@ func TestResizePTY_Reflows(t *testing.T) {
 	m := withPTY()
 	oldRows := m.pty.rows
 	m.height = 40 // taller screen → more terminal rows
-	cmd := (&m).resizePTY()
+	remote := m.applyPTYGridSize()
 	if m.pty.rows == oldRows {
-		t.Fatalf("resizePTY should reflow rows (still %d)", oldRows)
+		t.Fatalf("grid resize should reflow rows (still %d)", oldRows)
 	}
-	if cmd != nil {
+	if remote {
 		t.Fatal("unconnected pane should not push a resize to the daemon")
 	}
 }
 
 func TestPTYConnected_ClosedWhileDialing(t *testing.T) {
-	m := New(Config{URL: "http://x"}) // pane closed (gen 0)
+	m := NewV2(Config{URL: "http://x"}) // pane closed (gen 0)
 	// A connect result from a prior pane (gen 1) arriving after close is dropped.
-	m, _ = step(t, m, ptyConnectedMsg{gen: 1, id: "pty_1", conn: nil})
-	if m.pty.open || m.pty.id != "" {
-		t.Fatal("a ptyConnectedMsg after close must not revive the pane")
+	next, cleanup := m.Update(nativePTYOpenedMsg{gen: 1, client: m.native, info: openv2.PTYInfo{ID: "pty_1"}})
+	m = next.(Model)
+	if m.pty.open || m.pty.id != "" || cleanup == nil {
+		t.Fatal("a stale open must leave the pane closed and remove the remote terminal")
 	}
 }
 
@@ -234,23 +240,22 @@ func TestPTY_StaleConnectionDiscarded(t *testing.T) {
 	// Open a pane (gen 1), feed it data, then "reopen" by bumping to gen 2.
 	m := withPTY()
 	m.ptyGen, m.pty.gen = 1, 1
-	m, _ = step(t, m, ptyOutputMsg{gen: 1, data: []byte("first")})
-	if !strings.Contains(stripANSI(m.renderGrid(m.pty.cols)), "first") {
-		t.Fatal("matching-generation output should reach the grid")
-	}
+	oldConn := &openv2.PTYConn{}
 	// Simulate a reopen: a newer pane (gen 2) with its own fresh terminal.
 	m.ptyGen = 2
 	m.pty.gen = 2
 	m.pty.term = vt10x.New(vt10x.WithSize(m.pty.cols, m.pty.rows))
+	m.pty.nativeConn = &openv2.PTYConn{}
 	// A late frame from the old connection (gen 1) must NOT touch the new grid.
-	m, _ = step(t, m, ptyOutputMsg{gen: 1, data: []byte("stale")})
-	if strings.Contains(stripANSI(m.renderGrid(m.pty.cols)), "stale") {
+	next, cmd := m.Update(nativePTYFrameMsg{gen: 1, conn: oldConn, frame: openv2.PTYFrame{Text: []byte("stale")}})
+	m = next.(Model)
+	if cmd != nil || strings.Contains(stripANSI(m.renderGrid(m.pty.cols)), "stale") {
 		t.Fatal("output from a prior generation must be discarded")
 	}
 }
 
 func TestPTYOpen_ViaLeader(t *testing.T) {
-	m := New(Config{URL: "http://x", Directory: "/tmp"})
+	m := NewV2(Config{URL: "http://x", Directory: "/tmp"})
 	m.screen, m.width, m.height = ScreenSession, 80, 24
 	m, _ = step(t, m, key("ctrl+x"))
 	m, cmd := step(t, m, key("`"))

@@ -545,7 +545,7 @@ elif [[ "$fixture_profile" == lan ]]; then
 fi
 if [[ -n "$second_url" ]]; then connection_args+=" -e secondUrl $(shell_arg "$second_url")"; fi
 if [[ "$test_class" == OpenCodeV2PushTest ]]; then
-    push_fixture="$(python3 - "$ROOT/conformance/rewrite/fixtures/android-push-v2.4.5.json" <<'PYDATA'
+    push_fixture="$(python3 - "${ANDROID_E2E_PUSH_CAPTURE:-$ROOT/conformance/rewrite/fixtures/android-push-v2.4.5.json}" <<'PYDATA'
 import base64
 import json
 import sys

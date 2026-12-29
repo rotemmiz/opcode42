@@ -17,7 +17,8 @@ type SessionCreate struct {
 
 // LocationReference addresses a workspace directory on the server.
 type LocationReference struct {
-	Directory string `json:"directory"`
+	Directory   string `json:"directory"`
+	WorkspaceID string `json:"workspaceID,omitempty"`
 }
 
 // CreateSession creates or returns an existing session with the same supplied ID.

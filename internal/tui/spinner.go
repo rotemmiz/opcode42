@@ -152,9 +152,7 @@ func (m Model) computeAnimating() bool {
 			// while the part is still streaming (Time.End == 0). Once done
 			// the static "Thought · <duration>" header takes over and no
 			// longer needs the animTick. We require non-empty text so a
-			// freshly-created (empty) reasoning part does not spin up the
-			// tick on its own — the first delta kicks it via
-			// maybeKickAnim in the sseEventMsg handler.
+			// freshly-created (empty) reasoning part does not start a tick.
 			if p.Type == "reasoning" && !p.Time.Done() && strings.TrimSpace(p.Text) != "" {
 				return true
 			}

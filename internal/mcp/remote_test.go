@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -11,11 +10,6 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
-
-	"github.com/rotemmiz/opcode42/internal/bus"
-	"github.com/rotemmiz/opcode42/internal/engine/permission"
-	"github.com/rotemmiz/opcode42/internal/engine/processor"
-	"github.com/rotemmiz/opcode42/internal/engine/registry"
 )
 
 // remoteToolServer builds an in-process MCP server exposing one "ping" tool and
@@ -51,6 +45,23 @@ func TestRemoteDial_StreamableHTTP(t *testing.T) {
 	m.Close()
 }
 
+func TestRemoteDial_NativeResourceOnly(t *testing.T) {
+	srv := server.NewMCPServer("remote", "1.0.0", server.WithTitle("Remote Catalog"), server.WithResourceCapabilities(false, false))
+	srv.AddResourceTemplate(mcp.NewResourceTemplate("test://{name}", "Remote template"),
+		func(context.Context, mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) { return nil, nil })
+	ts := server.NewTestStreamableHTTPServer(srv)
+	defer ts.Close()
+	m := NewManager(map[string]Server{"r": {Type: "remote", URL: ts.URL, NativeV2: true}})
+	defer m.Close()
+	if status := m.Status(t.Context())["r"]; status.Status != "connected" || status.Title != "Remote Catalog" {
+		t.Fatalf("resource-only remote status = %+v", status)
+	}
+	_, templates := m.ResourceCatalog(t.Context())
+	if len(templates) != 1 || templates[0].Server != "r" || templates[0].Template.Name != "Remote template" {
+		t.Fatalf("remote templates = %+v", templates)
+	}
+}
+
 // TestRemoteDial_SSEFallback proves the SSE fallback (C1): the manager connects
 // to a URL whose StreamableHTTP handshake fails (the endpoint returns 405 on the
 // StreamableHTTP POST) but whose SSE handshake succeeds, so it falls back to SSE.
@@ -74,17 +85,70 @@ func TestRemoteDial_SSEFallback(t *testing.T) {
 	front := httptest.NewServer(mux)
 	defer front.Close()
 
-	// The SSE server advertises a relative message endpoint (no baseURL set), so
-	// the client resolves it against the SSE URL's origin — same host as /sse.
-	m := NewManager(map[string]Server{"r": {Type: "remote", URL: front.URL + "/sse", Timeout: 5000}})
-	status := m.Status(context.Background())
-	if status["r"].Status != "connected" {
-		t.Fatalf("SSE-fallback status = %+v", status["r"])
+	for _, mode := range []struct {
+		name   string
+		native bool
+	}{{"legacy", false}, {"native", true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			// The relative message endpoint resolves against the SSE URL's origin.
+			m := NewManager(map[string]Server{"r": {
+				Type: "remote", URL: front.URL + "/sse", Timeout: 5000, NativeV2: mode.native,
+			}})
+			defer m.Close()
+			startup, cancel := context.WithCancel(t.Context())
+			status := m.Status(startup)
+			cancel()
+			if status["r"].Status != "connected" {
+				t.Fatalf("SSE-fallback status = %+v", status["r"])
+			}
+			out, found, err := m.CallTool(t.Context(), "r_ping", nil)
+			if err != nil || !found || out != "pong" {
+				t.Fatalf("SSE tool call after startup = %q, found=%v, err=%v", out, found, err)
+			}
+		})
 	}
-	if defs := m.Tools(context.Background()); len(defs) != 1 || defs[0].Name != "r_ping" {
-		t.Fatalf("SSE-fallback tools = %+v", defs)
+}
+
+func TestRemoteDial_NativeSSEStartupDeadline(t *testing.T) {
+	entered := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		close(entered)
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+		case <-release:
+		}
+	}))
+	defer front.Close()
+	defer close(release)
+	m := NewManager(map[string]Server{"r": {Type: "remote", URL: front.URL, Timeout: 500, NativeV2: true}})
+	defer m.Close()
+	out := make(chan Status, 1)
+	go func() { out <- m.Status(t.Context())["r"] }()
+	select {
+	case status := <-out:
+		if status.Status != "failed" {
+			t.Fatalf("hung server status = %+v", status)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("SSE startup did not honor the configured deadline")
 	}
-	m.Close()
+	select {
+	case <-entered:
+	default:
+		t.Fatal("remote dial did not attempt SSE fallback")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("SSE startup cancellation left its GET active")
+	}
 }
 
 // TestRemoteDial_AllTransportsFail surfaces a failed status when neither
@@ -130,85 +194,6 @@ func (b *recordingBus) count(typ string) int {
 		}
 	}
 	return n
-}
-
-// TestMCPToolCall_EmitsPermissionAsked proves C3 (and the plan-12 assertion):
-// dispatching an MCP tool through the executor routes through the permission ask
-// path, which publishes permission.asked on the bus — exactly as built-in tools
-// do (opencode session/tools.ts:135 keys the ask on the flattened tool name).
-func TestMCPToolCall_EmitsPermissionAsked(t *testing.T) {
-	instBus := bus.NewInstanceBus("/tmp/x", nil)
-	events, unsub := instBus.Subscribe()
-	defer unsub()
-
-	pm := permission.NewManager(instBus)
-	m := NewManager(map[string]Server{"echo": {Type: "local", Command: []string{"x"}}})
-	m.dial = dialInProcess(inProcessServer())
-
-	ex := &registry.Executor{Registry: registry.New(), Asker: pm, MCP: m, SessionID: "s"}
-
-	// The ask blocks until a reply, so run the call in a goroutine and grant once.
-	done := make(chan error, 1)
-	go func() {
-		_, err := ex.Execute(context.Background(),
-			processor.ToolCall{Name: "echo_ping", SessionID: "s", Input: map[string]any{}})
-		done <- err
-	}()
-
-	var asked *permission.Request
-	deadline := time.After(3 * time.Second)
-	for asked == nil {
-		select {
-		case e := <-events:
-			if e.Type == "permission.asked" {
-				if req, ok := e.Properties.(permission.Request); ok {
-					r := req
-					asked = &r
-				}
-			}
-		case <-deadline:
-			t.Fatal("no permission.asked emitted for the MCP tool call")
-		}
-	}
-	// The ask is keyed on the flattened MCP tool name with patterns "*".
-	if asked.Permission != "echo_ping" {
-		t.Fatalf("permission.asked key = %q, want echo_ping", asked.Permission)
-	}
-	if len(asked.Patterns) != 1 || asked.Patterns[0] != "*" {
-		t.Fatalf("permission.asked patterns = %v, want [*]", asked.Patterns)
-	}
-
-	if err := pm.Reply(asked.ID, permission.ReplyOnce); err != nil {
-		t.Fatalf("reply: %v", err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("granted MCP tool call should succeed: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("MCP tool call did not complete after grant")
-	}
-	m.Close()
-}
-
-// TestMCPToolCall_PermissionDenied proves a denied MCP tool call surfaces the
-// DeniedError (the model sees a tool error), not a silent bypass.
-func TestMCPToolCall_PermissionDenied(t *testing.T) {
-	pm := permission.NewManager(bus.NewInstanceBus("/tmp/x", nil))
-	m := NewManager(map[string]Server{"echo": {Type: "local", Command: []string{"x"}}})
-	m.dial = dialInProcess(inProcessServer())
-	ex := &registry.Executor{
-		Registry: registry.New(), Asker: pm, MCP: m, SessionID: "s",
-		Rulesets: []permission.Ruleset{{{Permission: "echo_ping", Pattern: "*", Action: permission.ActionDeny}}},
-	}
-	_, err := ex.Execute(context.Background(),
-		processor.ToolCall{Name: "echo_ping", SessionID: "s", Input: map[string]any{}})
-	var denied *permission.DeniedError
-	if !errors.As(err, &denied) {
-		t.Fatalf("denied MCP tool call should return DeniedError, got %v", err)
-	}
-	m.Close()
 }
 
 // watchConn is a conn stub that captures the tools-changed handler the manager

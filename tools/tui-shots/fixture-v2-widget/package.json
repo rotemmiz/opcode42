@@ -1,0 +1,8 @@
+{
+  "name": "opcode42-native-widget-fixture",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./tui": "./widget.tsx"
+  }
+}

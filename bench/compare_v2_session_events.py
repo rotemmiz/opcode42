@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare verified, explicitly paired OpenCode V2 session/event pilot reports."""
+"""Compare explicitly paired OpenCode V2 performance reports."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -167,7 +167,7 @@ def verify_history(history, workload):
     }
 
 
-def verify_accounting(phase, accounting):
+def verify_accounting(phase, accounting, *, allow_idle=False):
     samples = phase["samples"]
     times = [number(sample["at_ms"]) for sample in samples]
     require(len(times) >= 2 and all(prev < cur for prev, cur in zip(times, times[1:])),
@@ -196,15 +196,13 @@ def verify_accounting(phase, accounting):
         cpu = max(cumulative) - cumulative[0]
 
     median_rss, peak_rss = statistics.median(rss), max(rss)
-    require(cpu > 0 and math.isclose(cpu, number(phase["cpu_seconds_observed"]), abs_tol=1e-9)
+    require((cpu > 0 or allow_idle) and math.isclose(cpu, number(phase["cpu_seconds_observed"]), abs_tol=1e-9)
             and median_rss == number(phase["median_rss_kib"]) and peak_rss == number(phase["peak_rss_kib"]),
             "resource counters do not reproduce the active CPU and RSS summary")
     return cpu, median_rss / 1024, peak_rss / 1024
 
 
-def verify_report(report, workload, workload_digest, oracle, *, reference):
-    require(report["workload"] == workload and report["workload_sha256"] == workload_digest,
-            "workload settings or digest differ from the specified manifest")
+def verify_daemon(report, oracle, *, reference):
     machine, daemon, provenance = report["machine"], report["daemon"], report["oracle"]
     arch = {"amd64": "x64"}.get(machine["arch"], machine["arch"])
     platform = f'{machine["os"]}-{arch}'
@@ -213,8 +211,8 @@ def verify_report(report, workload, workload_digest, oracle, *, reference):
     require(platform in oracle["archives"] and provenance["platform"] == platform
             and provenance["tag"] == ORACLE and provenance["commit"] == oracle["commit"]
             and provenance["schema_sha256"] == oracle["openapi"]["sha256"], "unexpected oracle provenance")
-    require(daemon["readiness"] == "/api/info" and daemon["arguments"] == report["server_arguments"]
-            and re.fullmatch(r"[0-9a-f]{64}", daemon["binary_sha256"]), "invalid measured daemon identity")
+    require(daemon["readiness"] == "/api/info" and re.fullmatch(r"[0-9a-f]{64}", daemon["binary_sha256"]),
+            "invalid measured daemon identity")
     if reference or daemon["source"] == "pinned-release":
         pin = oracle["archives"][platform]
         require(daemon["source"] == "pinned-release" and daemon["version"] == ORACLE.removeprefix("v")
@@ -224,7 +222,14 @@ def verify_report(report, workload, workload_digest, oracle, *, reference):
                 "reference does not match the released archive and binary")
     else:
         require(daemon["source"] == "candidate-executable", "unknown comparison daemon source")
+    return daemon, machine
 
+
+def verify_report(report, workload, workload_digest, oracle, *, reference):
+    require(report["workload"] == workload and report["workload_sha256"] == workload_digest,
+            "workload settings or digest differ from the specified manifest")
+    daemon, machine = verify_daemon(report, oracle, reference=reference)
+    require(daemon["arguments"] == report["server_arguments"], "invalid measured daemon arguments")
     runs = {run["subscribers"]: run for run in report["runs"]}
     require(len(runs) == len(report["runs"]) and set(runs) == set(workload["subscribers"]),
             "subscriber lanes are incomplete or repeated")
@@ -263,6 +268,144 @@ def median_ratio_interval(ratios):
     require(k > 0, "too few pairs for a finite median ratio interval")
     return {"median_ratio": statistics.median(ordered),
             "interval": [ordered[k - 1], ordered[n - k]], "coverage": 1 - 2 * tail / 2**n}
+
+
+def post_work_pss_mib(report):
+    snapshot = report.get("post_work_pss")
+    if snapshot is None:
+        return None
+    processes = report["active"]["samples"][-1]["processes"]
+    expected = {row["pid"]: row["executable"] for row in processes}
+    observed = {row["pid"]: row["executable"] for row in snapshot}
+    require(len(expected) == len(processes) == len(snapshot) and observed == expected,
+            "post-work PSS does not match the final active process sample")
+    if any("pss_kib" not in row for row in snapshot):
+        return None
+    return sum(natural(row["pss_kib"]) for row in snapshot) / 1024
+
+
+def verify_full_install(report, oracle, count, *, reference):
+    daemon, machine = verify_daemon(report, oracle, reference=reference)
+    locations = report["locations"]
+    require(report["passed"] and report["completed_jobs"] == report["requested_locations"] == len(locations) == count
+            and report["listener_closed"] and report["observed_tree_exited"] and not report["shutdown"]["forced_cleanup"],
+            "full-install work or cleanup did not complete")
+    require(all(len({row[key] for row in locations}) == count for key in ("name", "project_id", "session_id")),
+            "full-install jobs reused location, project or session identity")
+    accounting = report["process_accounting"]
+    fixtures = report["fixture_sha256"]
+    typecheck_command = report.get("typecheck_command")
+    config = (machine, report["job_concurrency_limit"], fixtures,
+              report["oracle"]["worktree_plugin"], typecheck_command, accounting)
+    service = [number(row["service_ms"]) for row in locations]
+    completion = [number(row["queue_ms"]) + elapsed for row, elapsed in zip(locations, service)]
+    durations = [("service", service), ("batch_completion", completion)]
+    typecheck_fixtures = ("compile", "typecheck.go")
+    if ("typecheck_command" in report or any(key in fixtures for key in typecheck_fixtures)
+            or any("typecheck_ms" in row or "typecheck_exit" in row for row in locations)):
+        require(isinstance(typecheck_command, str) and typecheck_command.strip(),
+                "missing full-install typecheck command")
+        require(all(isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+                    for digest in map(fixtures.get, typecheck_fixtures)), "missing or invalid typecheck fixture digest")
+        require(all(type(row.get("typecheck_exit")) is int and row["typecheck_exit"] == 0 for row in locations),
+                "missing or failed full-install typecheck exit status")
+        typecheck = [number(row.get("typecheck_ms")) for row in locations]
+        require(all(0 < elapsed <= job for elapsed, job in zip(typecheck, service)),
+                "typecheck latency must be positive and within job service time")
+        durations.append(("typecheck", typecheck))
+    metrics = {"first_ready_ms": number(report["ready_ms"])}
+    for name, rows in durations:
+        for rank in (50, 95, 99):
+            metrics[f"{name}_p{rank}_ms"] = percentile(rows, rank / 100)
+    for name in ("activation", "warm", "active"):
+        phase = report[name]
+        cpu, rss, peak = verify_accounting(phase, accounting, allow_idle=name == "warm")
+        metrics[f"{name}_median_rss_mib"], metrics[f"{name}_peak_rss_mib"] = rss, peak
+        footprints = [sum(natural(p.get("physical_footprint_bytes", 0)) for p in sample["processes"])
+                      for sample in phase["samples"]]
+        charged = [sample.get("cgroup_v2", {}).get("memory_current_bytes") for sample in phase["samples"]]
+        for label, values in (("physical_footprint", [size for size in footprints if size]),
+                              ("cgroup_memory", [natural(size) for size in charged if size is not None])):
+            if values:
+                prefix = "peak_sampled" if label == "cgroup_memory" else "peak"
+                for stat, value in (("median", statistics.median(values)), (prefix, max(values))):
+                    require(value == number(phase[f"{stat}_{label}_bytes"]), "sampled memory summary disagrees with raw samples")
+                    metrics[f"{name}_{stat}_{label}_mib"] = value / 2**20
+        if name == "activation":
+            metrics["activation_ms"] = number(phase["wall_ms"])
+        elif name == "warm":
+            metrics["warm_cpu_seconds_per_second"] = cpu * 1000 / number(phase["wall_ms"])
+        else:
+            metrics["cpu_ms_per_job"] = cpu * 1000 / count
+            metrics["active_jobs_per_second"] = count * 1000 / number(phase["wall_ms"])
+    if (pss := post_work_pss_mib(report)) is not None:
+        metrics["post_work_pss_mib"] = pss
+    return daemon, config, metrics
+
+
+def compare_full_install(pair_file):
+    pairs = json.loads(pair_file.read_bytes())
+    counts = (1, 5, 20)
+    require(isinstance(pairs, list) and pairs and len(pairs) % len(counts) == 0,
+            "provide complete full-install pairs for 1, 5 and 20 locations")
+    oracle = json.loads(ORACLES.read_bytes())[ORACLE]
+    observed, signatures = set(), {}
+    result = {count: {"pairs": []} for count in counts}
+    for index, pair in enumerate(pairs):
+        count = counts[index % len(counts)]
+        first = ("reference", "comparison")[index // len(counts) % 2]
+        require(pair["first"] == first, "full-install pair order must alternate")
+        measurements, artifacts, launches, settings = {}, {}, [], []
+        pss = {}
+        for role in ("reference", "comparison"):
+            path = pair_file.parent / pair[role]
+            raw = path.read_bytes()
+            digest = sha256(raw)
+            require(digest not in observed, "a full-install report is reused")
+            observed.add(digest)
+            daemon, config, metrics = verify_full_install(json.loads(raw), oracle, count, reference=role == "reference")
+            launches.append(daemon)
+            settings.append(config)
+            if "post_work_pss_mib" in metrics:
+                pss[role] = metrics.pop("post_work_pss_mib")
+            measurements[role] = metrics
+            artifacts[role] = {"path": pair[role], "sha256": digest}
+        require(settings[0] == settings[1] and measurements["reference"].keys() == measurements["comparison"].keys(),
+                "full-install host, work or accounting differs across lanes")
+        if signatures:
+            expected_launches, expected_config, _ = signatures[1]
+            require(launches == expected_launches and settings[0] == expected_config,
+                    "full-install hosts, fixtures or launches differ across location counts")
+        signature = (launches, settings[0], list(measurements["reference"]))
+        require(signatures.setdefault(count, signature) == signature, "full-install configuration changed across pairs")
+        paired = {"reports": artifacts, "first": first, **measurements}
+        if pss:
+            paired["post_work_pss_mib"] = pss
+        result[count]["pairs"].append(paired)
+
+    for count, lane in result.items():
+        pairs = lane["pairs"]
+        lane["pair_count"], lane["ratios"] = len(pairs), {}
+        for name in pairs[0]["reference"]:
+            if any(pair["reference"][name] == 0 for pair in pairs):
+                continue
+            ratios = [pair["comparison"][name] / pair["reference"][name] for pair in pairs]
+            lane["ratios"][name] = (median_ratio_interval(ratios) if len(pairs) >= 10
+                                    else {"median_ratio": statistics.median(ratios)})
+        snapshots = [pair["post_work_pss_mib"] for pair in pairs if "post_work_pss_mib" in pair]
+        ratios = [
+            pss["comparison"] / pss["reference"]
+            for pss in snapshots if pss.get("reference") and "comparison" in pss
+        ]
+        if ratios:
+            lane["ratios"]["post_work_pss_mib"] = {
+                "pair_count": len(ratios),
+                **(median_ratio_interval(ratios) if len(ratios) >= 10 else {"median_ratio": statistics.median(ratios)}),
+            }
+        launches, config, _ = signatures[count]
+        lane["daemon_digests"] = dict(zip(("reference", "comparison"), (d["binary_sha256"] for d in launches)))
+        lane["process_accounting"] = config[-1]
+    return {"oracle": ORACLE, "workload": "full-install components", "machine": signatures[1][1][0], "locations": result}
 
 
 def compare(pair_file, workload_file):
@@ -327,10 +470,12 @@ def compare(pair_file, workload_file):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pairs", type=Path, help="JSON array of explicit reference/comparison report path pairs")
-    parser.add_argument("--workload", type=Path, default=DEFAULT_WORKLOAD, help="exact workload JSON used in both lanes")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--workload", type=Path, default=DEFAULT_WORKLOAD, help="exact workload JSON used in both lanes")
+    mode.add_argument("--full-install-components", action="store_true", help="compare paired full-install component reports")
     args = parser.parse_args()
     try:
-        result = compare(args.pairs, args.workload)
+        result = compare_full_install(args.pairs) if args.full_install_components else compare(args.pairs, args.workload)
     except (ValueError, OSError, KeyError, TypeError, ZeroDivisionError) as error:
         parser.exit(1, f"Cannot compare V2 reports: {error}\n")
     print(json.dumps(result, indent=2, allow_nan=False))

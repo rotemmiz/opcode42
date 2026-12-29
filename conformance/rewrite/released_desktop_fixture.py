@@ -33,6 +33,9 @@ GUI_SERVICE_PORT = 44973
 DISPLAY = ":94"
 GUI_PLUGIN = ASSETS / "desktop-gui-rpc"
 GUI_PLUGIN_ID = "opcode42-desktop-gui-rpc-fixture"
+REVIEW_FILE = "desktop-review.txt"
+ORIGINAL_LINE = "Original desktop line"
+UPDATED_LINE = "Changed desktop line"
 
 
 def run(*args, **kwargs):
@@ -191,9 +194,11 @@ def registered_sidecar(binary_version, remote_pid=None, prestarted=None):
 
 
 def verify_packaged_renderer(version):
-    logs = b"\n".join(path.read_bytes() for path in DESKTOP_ROOT.glob("desktop/logs/*/main.log"))
     pattern = rb"app starting\s*\{\s*version: '" + re.escape(version.encode()) + rb"',\s*packaged: true"
-    verify(re.search(pattern, logs), "The native application log did not identify the packaged desktop version")
+    def packaged_startup():
+        return any(re.search(pattern, path.read_bytes()) for path in DESKTOP_ROOT.glob("desktop/logs/*/main.log"))
+
+    wait_for(packaged_startup, "The native application log did not identify the packaged desktop version")
     def packaged_renderer():
         processes = subprocess.run(
             ["runuser", "-u", "fixture", "--", "pgrep", "-a", "-u", "fixture", "-x", "ai.opencode"],
@@ -293,6 +298,8 @@ def attach(window, password):
     window.click(340, 480)
     window.observe("10-project-picker", "Search projects", "Other projects", crop="680x155+300+101")
     window.click(425, 197)
+    window.observe("11-other-projects", "Search other projects", crop="680x40+300+100")
+    window.fill(465, 120, PROJECT.name)
     window.observe("11-remote-project", PROJECT.name, crop="680x38+300+140")
     window.click(515, 162)
     window.observe("12-workspace-selected", PROJECT.name, "Scripted", crop="900x130+199+365")
@@ -355,7 +362,7 @@ class LoopbackPaths:
             self.error = error
 
 
-def verify_routing(paths, session_path, sidecar_port):
+def verify_routing(paths, session_path, sidecar_port, workspace=None):
     prompts = [item["port"] for item in paths if item["method"] == "POST"
                and item["path"] == session_path + "/prompt"]
     completions = [item for item in paths if item == {
@@ -366,6 +373,15 @@ def verify_routing(paths, session_path, sidecar_port):
     verify(prompts == [REMOTE_PORT], "Expected exactly one prompt request to the remote server")
     verify(len(completions) == 1, "Expected exactly one request to the loopback scripted provider")
     verify(not sidecar_writes, "The built-in sidecar received a mutation during the remote turn")
+    if workspace:
+        terminal = workspace["terminal"]["id"]
+        pty = "/api/experimental/persistent-pty/" + terminal
+        owner = "/api/experimental" + session_path.removeprefix("/api") + "/terminal"
+        for method, path in (("POST", owner), ("POST", pty + "/connect-token"), ("GET", pty + "/connect")):
+            verify({"port": REMOTE_PORT, "method": method, "path": path} in paths,
+                   f"Desktop did not send {method} {path} to the remote server")
+        diff = {"port": REMOTE_PORT, "method": "GET", "path": "/api/vcs/diff"}
+        verify(paths.count(diff) >= 2, "Expected a Desktop diff request and an independent remote read")
 
 
 def verify_history(session_path, password, prompt, workload):
@@ -394,6 +410,54 @@ def verify_history(session_path, password, prompt, workload):
             "outcome": idle["outcome"], "tokens": tokens, "cost": reply["cost"]}
 
 
+def seed_review():
+    git = ["runuser", "-u", "remotefixture", "--", "git", "-C", PROJECT]
+    run(*git, "init", "-q", "-b", "main")
+    document = PROJECT / REVIEW_FILE
+    document.write_text(ORIGINAL_LINE + "\n")
+    run(*git, "add", REVIEW_FILE)
+    run(*git, "-c", "user.name=Opcode Fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "-qm", "Desktop review base")
+    document.write_text(UPDATED_LINE + "\n")
+
+
+def verify_workspace(window, session, password):
+    diff_query = urlencode({"location[directory]": str(PROJECT), "mode": "working"})
+    files = data(REMOTE_PORT, "GET", "/api/vcs/diff?" + diff_query, password)["data"]
+    verify(len(files) == 1 and files[0]["file"] == REVIEW_FILE and
+           f"-{ORIGINAL_LINE}" in files[0]["patch"] and f"+{UPDATED_LINE}" in files[0]["patch"],
+           "The remote working-tree diff did not contain the seeded change")
+    window.key("ctrl+alt+r")
+    window.observe("16-working-tree-diff", REVIEW_FILE, ORIGINAL_LINE, UPDATED_LINE)
+
+    route = f"/api/experimental/session/{session}/terminal"
+
+    def terminals():
+        return data(REMOTE_PORT, "GET", route, password)["data"]
+
+    verify(not terminals(), "The fixture session already has a terminal")
+    window.key("ctrl+alt+t")
+    rows = wait_for(terminals, "The Desktop did not create a remote session terminal")
+    verify(len(rows) == 1 and rows[0]["sessionID"] == session and rows[0]["cwd"] == str(PROJECT),
+           "The Desktop terminal opened outside the selected session or workspace")
+    terminal = rows[0]["id"]
+    window.observe("17-terminal-open", "remotefixture", PROJECT.name, crop="760x45+475+94")
+    window.click(870, 115)
+    receipt = PROJECT / ".git" / "desktop-terminal-receipt"
+    command = (r"""printf '%s\n' "$PWD" > .git/desktop-terminal-receipt; """
+               r"printf '%s %s %s\n' Terminal Output Verified")
+    window.command("xdotool", "type", "--clearmodifiers", command)
+    window.key("Return")
+    wait_for(lambda: receipt.is_file() and receipt.read_text().strip() == str(PROJECT),
+             "The Desktop terminal did not execute in the selected workspace")
+    output = "Terminal Output Verified"
+    window.observe("18-terminal-output", output)
+    snapshot = data(REMOTE_PORT, "GET", f"/api/experimental/persistent-pty/{terminal}/snapshot", password)["data"]
+    verify(output in snapshot["text"], "The output was absent from the remote terminal snapshot")
+    return {"terminal": {"id": terminal, "cwd": str(PROJECT), "output": output},
+            "diff": {"file": REVIEW_FILE, "before": ORIGINAL_LINE, "after": UPDATED_LINE}}
+
+
 def scripted_model_config(workload):
     return {
         "model": f'{workload["provider_id"]}/{workload["script"]["model"]}',
@@ -420,6 +484,9 @@ def remote_server(stack, config, password, workload):
     executable = ASSETS / "candidate" if remote["source"] == "candidate-executable" else CLI
     digest = sha256(executable)
     verify(digest == remote.get("binary_sha256", sha256(CLI)), "The remote daemon binary changed in transit")
+    runtime = config.get("workspace", {})
+    for name, expected in runtime.items():
+        verify(sha256(ASSETS / name) == expected, f"The candidate runtime asset {name} changed in transit")
     executable.chmod(0o755)
     args = [str(REMOTE_PORT) if arg == "<port>" else arg for arg in remote["arguments"]]
     model = start(stack, [ASSETS / "scripted-model", "--port", str(MODEL_PORT), "--workload", ASSETS / "workload.json"],
@@ -433,7 +500,10 @@ def remote_server(stack, config, password, workload):
     verify(request(REMOTE_PORT, "GET", remote["readiness"])[0] == 401
            and request(REMOTE_PORT, "GET", remote["readiness"], "deliberately-wrong")[0] == 401,
            "The remote endpoint did not reject anonymous and incorrect credentials")
-    return {**evidence, "source": remote["source"], "binary_sha256": digest}
+    evidence.update(source=remote["source"], binary_sha256=digest)
+    if runtime:
+        evidence["runtime"] = runtime
+    return evidence
 
 
 def desktop(stack, gui=False):
@@ -451,15 +521,24 @@ def desktop(stack, gui=False):
     return NativeWindow()
 
 
-def start_gui_service(stack, config):
+def start_gui_service(stack, config, managed_version):
     executable = ASSETS / "candidate"
     verify(sha256(executable) == config["binary_sha256"], "The managed daemon changed during Docker transfer")
     executable.chmod(0o755)
+    build = run("runuser", "-u", "fixture", "--", executable, "--version", capture_output=True, text=True).stdout
+    verify(build.strip().removeprefix("opencode v") == config["version"], "Unexpected managed daemon executable version")
     env = {
         **environment(DESKTOP_HOME, "fixture"),
         "XDG_STATE_HOME": str(DESKTOP_ROOT / "state"),
         "OPENCODE_CONFIG_CONTENT": json.dumps({"plugins": [str(GUI_PLUGIN)]}),
     }
+    if runtime := config.get("plugin_runtime"):
+        bun = ASSETS / "bun"
+        worker = ASSETS / "opcode42-plugin-host/worker.ts"
+        verify(sha256(bun) == runtime["bun_sha256"] and sha256(worker) == runtime["worker_sha256"],
+               "The managed plugin runtime changed during Docker transfer")
+        bun.chmod(0o755)
+        env["OPCODE42_V2_PLUGIN_RUNTIME"] = str(bun)
     verify(config["password_env"] not in env, "The password variable conflicts with the fixture environment")
     env[config["password_env"]] = secrets.token_hex(24)
     arguments = [str(GUI_SERVICE_PORT) if arg == "<port>" else arg for arg in config["arguments"]]
@@ -470,11 +549,11 @@ def start_gui_service(stack, config):
     metadata = record.lstat()
     verify(stat.S_ISREG(metadata.st_mode) and stat.S_IMODE(metadata.st_mode) == 0o600,
            "The managed daemon did not write a private service registration")
-    verify(registration["pid"] == process.pid and registration["version"] == config["version"]
+    verify(registration["pid"] == process.pid and registration["version"] == managed_version
            and registration["url"] == url(GUI_SERVICE_PORT), "Unexpected managed service registration")
     details = wait_for(lambda: readiness(GUI_SERVICE_PORT, registration["password"]),
                        "The managed daemon did not answer its authenticated readiness probe")
-    check_daemon(details, process.pid, config["version"], GUI_SERVICE_PORT)
+    check_daemon(details, process.pid, managed_version, GUI_SERVICE_PORT)
     verify(request(GUI_SERVICE_PORT, "GET", "/api/info")[0] == 401,
            "The managed daemon accepted anonymous discovery")
     return process.pid, executable
@@ -485,21 +564,28 @@ def verify_gui_rpc(stack, config):
     verify({p.name: sha256(p) for p in GUI_PLUGIN.iterdir() if p.is_file()} == pin,
            "The GUI plugin changed during Docker transfer")
     service = config.get("gui_service")
-    prestarted = start_gui_service(stack, service) if service else None
+    version = config["client_version"]
+    prestarted = start_gui_service(stack, service, version) if service else None
     window = desktop(stack, gui=True)
-    version = service["version"] if service else config["client_version"]
     sidecar, password = registered_sidecar(version, prestarted=prestarted)
     if service:
         verify(sidecar["binary_sha256"] == service["binary_sha256"], "The desktop connected to a different executable")
+        sidecar["build_version"] = service["version"]
     verify_packaged_renderer(config["client_version"])
     port = sidecar["port"]
-    window.observe("gui-probe-ready", "GUI probe ready")
 
-    listing = data(port, "GET", "/api/plugin", password)
-    plugins = [item for item in listing["data"] if item["id"] == GUI_PLUGIN_ID]
-    verify(len(plugins) == 1 and plugins[0]["state"]["status"] == "active"
-           and plugins[0]["features"]["gui"] is True and plugins[0]["features"]["server"] is True,
-           "The built-in daemon did not report the active GUI and server plugin")
+    def gui_plugin():
+        listing = data(port, "GET", "/api/plugin", password)
+        for item in listing["data"]:
+            if item.get("source") == {"type": "local", "path": str(GUI_PLUGIN)} and item["state"]["status"] == "failed":
+                raise RuntimeError("The GUI plugin failed to activate: " + item["state"]["error"])
+            if item.get("id") == GUI_PLUGIN_ID and item["state"]["status"] == "active":
+                return item
+
+    plugin = wait_for(gui_plugin, "The daemon did not report the active GUI plugin")
+    verify(plugin["features"].get("gui") is True and plugin["features"].get("server") is True,
+           "The daemon did not report GUI and server features")
+    window.observe("gui-probe-ready", "GUI probe ready")
     route = "/api/plugin/gui?" + urlencode({"id": GUI_PLUGIN_ID})
     bundle = data(port, "GET", route, password)["data"]
     bundle_digest = hashlib.sha256(bundle["code"].encode()).hexdigest()
@@ -539,6 +625,8 @@ def main():
         verify(sha256(workload_file) == config["workload_sha256"], "The scripted workload changed during Docker transfer")
         workload = json.loads(workload_file.read_text())
         password = secrets.token_hex(24)
+        if "workspace" in config:
+            seed_review()
         remote = remote_server(stack, config, password, workload)
         session = data(REMOTE_PORT, "POST", "/api/session", password, {
             "title": SESSION_TITLE, "location": {"directory": str(PROJECT)},
@@ -559,7 +647,8 @@ def main():
             window.click(978, 757)
             window.observe("15-turn-completed", SESSION_TITLE, workload["expected_reply"], crop="1100x300+10+43")
             history = verify_history(session_path, password, prompt, workload)
-        verify_routing(paths, session_path, sidecar_port)
+            workspace = verify_workspace(window, session["id"], password) if "workspace" in config else None
+        verify_routing(paths, session_path, sidecar_port, workspace)
         current = data(REMOTE_PORT, "GET", session_path, password)["data"]
         verify(current["location"]["directory"] == str(PROJECT), "The remote session moved out of its workspace")
         status, error = request(sidecar_port, "GET", session_path, sidecar_password)
@@ -573,6 +662,8 @@ def main():
             "workspace": str(PROJECT), "session": session["id"], "workload_sha256": config["workload_sha256"],
             "history": history, "request_paths": "request-paths.json",
         }
+        if workspace:
+            report["workspace_checks"] = workspace
         (EVIDENCE / "evidence.json").write_text(json.dumps(report, indent=2) + "\n")
 
 

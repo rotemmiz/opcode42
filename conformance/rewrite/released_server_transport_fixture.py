@@ -14,6 +14,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from released_process_fixture import ProcessOutput, fixture_process, isolated_environment
+from v2_daemon import ORACLE
 
 
 INFO_PATH = "/api/info"
@@ -248,7 +249,7 @@ def verify_server_transport(mode, daemon, released_binary):
             if mode == "stdio":
                 return verify_stdio(process, reader, released_binary, workspace, environment, root, password, version)
             try:
-                return verify_service(process, reader, released_binary, workspace, environment, root, version)
+                return verify_service(process, reader, released_binary, workspace, environment, root, ORACLE.removeprefix("v"))
             finally:
                 if process.poll() is None:
                     process.terminate()
